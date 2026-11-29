@@ -11,6 +11,8 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+## [0.27.0] — 2026-11-29
+
 ### Changed — breaking: Open Synth Descriptors 0.7 gives SysEx ways named numbers and groups controls that claim one message
 
 - A control of OSD 0.7 may carry `possible_meanings`: `list_routes` gives each one, with its
