@@ -406,12 +406,17 @@ Example snippet (the `arturia/minilab3` driver):
     "set_frame": [33, {"arg":"pr"}, {"arg":"p"}, {"arg":"c"}, {"arg":"r"}, {"arg":"val"}],
     "value_type": "u7",
     "entries": [
-      // the numbers of the way fill pr, p, c, r
-      {"osc":"/global/backlight", "ways":[{"ctrlType":"sysex", "ctrlIndex":[7,0,0,0], "range":[0,1]}]}
+      // each number of the way fills the argument of the same name; an absent pr, p, c or r is 0
+      {"osc":"/global/backlight", "ways":[{"ctrlType":"sysex", "pr":7, "range":[0,1]}]}
     ]
   }
 }
 ```
+
+A `sysex` way gives `pr`, `p`, `c`, `r` and `id` (`ctrlIndex` is refused there). A number
+above 127 in an argument with no `encoding`, or with `add`, is refused, never truncated. Controls
+of an earlier driver that claim one same message are read as one control at an address taken from
+the message (`/cc/N`), with its `possible_meanings`; their former addresses are no longer controls.
 
 ## Software targets — DAWs and live coding environments
 

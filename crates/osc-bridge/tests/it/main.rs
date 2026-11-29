@@ -6,6 +6,8 @@ mod control_ways;
 mod descriptor_versions;
 mod emitted_bytes;
 mod port_rules;
+mod possible_meanings;
+mod sysex_way_numbers;
 mod route_ways;
 mod bridge_status_and_broadcast;
 mod checksum;

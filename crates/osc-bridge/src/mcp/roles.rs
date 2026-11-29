@@ -28,7 +28,8 @@ struct Control {
 struct ReadWay {
     entry: osd::ParamEntry,
     way: osd::Way,
-    numbers: [u8; 4],
+    /// The `pr`, `p`, `c` and `r` of the way.
+    numbers: [i64; 4],
 }
 
 impl ReadWay {
@@ -74,7 +75,7 @@ fn controls(dev: &osd::Device) -> Vec<Control> {
                 default: e.default, step_count: e.step_count, priority: e.priority.unwrap_or(u8::MAX),
                 sysex: true,
                 read_way: crate::device::sendable_way(&e.ways, &["sysex"]).ok().map(|way| ReadWay {
-                    entry: e.clone(), way: way.clone(), numbers: crate::frame::sysex_numbers(t, way),
+                    entry: e.clone(), way: way.clone(), numbers: crate::frame::sysex_numbers(way),
                 }),
                 reads,
             });
@@ -170,6 +171,11 @@ pub(super) fn get_by_role(index: &DeviceIndex, args: &Value, target: SocketAddr)
         return Err(format!("{id} does not report the value of '{role}': its driver declares no read request \
             and reply pattern for it."));
     };
+    // `/param/get` takes four numbers of seven bits: a larger one is refused, never truncated.
+    if let Some((name, n)) = ["pr", "p", "c", "r"].iter().zip(read.numbers).find(|(_, n)| !(0..=0x7F).contains(n)) {
+        return Err(format!("{id} cannot be asked for '{role}': its way gives {name} = {n}, and /param/get takes \
+            0 to 127. Nothing sent."));
+    }
     let request = format!("{prefix}/param/get");
     use rosc::{decoder, encoder, OscMessage, OscPacket, OscType};
     let msg = OscPacket::Message(OscMessage { addr: request.clone(),

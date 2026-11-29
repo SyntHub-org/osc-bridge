@@ -20,7 +20,7 @@ fn call(root: &std::path::Path, tool: &str, args: Value) -> Value {
     reply["result"].clone()
 }
 
-fn routes(document: Value) -> Value {
+pub(crate) fn routes(document: Value) -> Value {
     let root = temp("route-ways");
     files(root.path(), &[("acme/box.json", &document.to_string())]);
     let r = call(root.path(), "list_routes", json!({ "device": "acme/box" }));
@@ -53,7 +53,7 @@ fn driver() -> Value {
         ] },
         "params": { "value_type": "u7", "get_frame": [240, 1, { "arg": "p" }, 247], "set_frame": [240, 2, { "arg": "p" }, { "arg": "val" }, 247],
             "entries": [
-                { "osc": "/volume", "ways": [{ "ctrlType": "sysex", "ctrlIndex": [3], "range": [0, 99] }] },
+                { "osc": "/volume", "ways": [{ "ctrlType": "sysex", "p": 3, "range": [0, 99] }] },
                 { "osc": "/unknown", "ways": [] }
             ] }
     })
@@ -66,7 +66,7 @@ fn list_routes_gives_each_control_its_ways_as_0_7_writes_them_in_their_order() {
     assert_eq!(cc[0]["address"], "/box/filter", "{r}");
     assert_eq!(cc[0]["ways"], ways_of_filter(), "{r}");
     assert_eq!(cc[2]["ways"], json!([]), "a control without a way has an empty list: {r}");
-    assert_eq!(r["params"][0]["ways"], json!([{ "ctrlType": "sysex", "ctrlIndex": [3], "range": [0, 99] }]), "{r}");
+    assert_eq!(r["params"][0]["ways"], json!([{ "ctrlType": "sysex", "p": 3, "range": [0, 99] }]), "{r}");
     assert_eq!(r["params"][1]["ways"], json!([]), "{r}");
 }
 

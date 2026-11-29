@@ -366,9 +366,11 @@ pub fn coerce_arg(spec: &osd::Arg, osc_arg: &rosc::OscType) -> Result<Value> {
 
 /// Produce bindings for a parameter SET: the numbers of the SysEx `way` it is
 /// sent by, and the value, bounded to the reference scale of the entry then
-/// scaled to the way.
+/// scaled to the way. A number of the way that an argument of `set_frame` cannot
+/// hold whole is refused.
 pub fn bindings_for_param_set(pt: &osd::Params, entry: &osd::ParamEntry, way: &osd::Way, val: &rosc::OscType) -> Result<Bindings> {
-    let mut b = bindings_for_param_get(pt, way);
+    check_numbers_fit(pt.set_frame.as_deref().unwrap_or_default(), way)?;
+    let mut b = bindings_for_param_get(way);
     let val_int = match val {
         rosc::OscType::Int(i) => *i as i64,
         rosc::OscType::Long(i) => *i,
@@ -388,40 +390,41 @@ pub fn bindings_for_param_set(pt: &osd::Params, entry: &osd::ParamEntry, way: &o
     Ok(b)
 }
 
-/// The arguments of the parameter frames that the numbers of a SysEx way fill.
-const SYSEX_NUMBERS: [&str; 4] = ["pr", "p", "c", "r"];
-
-/// The values of `pr`, `p`, `c` and `r` for a SysEx way: when it has as many
-/// numbers as the frames name of those arguments, they fill the named ones in
-/// that order; else they fill the four in order. The absent ones are 0.
-pub(crate) fn sysex_numbers(pt: &osd::Params, way: &osd::Way) -> [u8; 4] {
-    let numbers = way.ctrl_index.as_deref().unwrap_or_default();
-    let named = |name: &&str| [&pt.get_frame, &pt.set_frame].into_iter().flatten().flatten()
-        .any(|t| matches!(t, FrameToken::Part(FramePart::Arg { name: n, .. }) if n == name));
-    let mut filled: Vec<usize> = (0..SYSEX_NUMBERS.len()).filter(|i| named(&SYSEX_NUMBERS[*i])).collect();
-    if filled.len() != numbers.len() {
-        filled = (0..SYSEX_NUMBERS.len()).collect();
-    }
-    let mut out = [0u8; 4];
-    for (i, number) in filled.into_iter().zip(numbers) {
-        out[i] = (*number & 0x7F) as u8;
-    }
-    out
+/// The values of the arguments `pr`, `p`, `c` and `r` for a SysEx way, each the
+/// number of the same name; an absent one is 0.
+pub(crate) fn sysex_numbers(way: &osd::Way) -> [i64; 4] {
+    [way.pr, way.p, way.c, way.r].map(Option::unwrap_or_default)
 }
 
-/// The numbers of a SysEx way as the parameter frames take them; a number alone
-/// also fills `id`.
-pub fn bindings_for_param_get(pt: &osd::Params, way: &osd::Way) -> Bindings {
-    let mut b = Bindings::new();
-    for (name, number) in SYSEX_NUMBERS.iter().zip(sysex_numbers(pt, way)) {
-        b.set_u7(name, number);
+/// The numbers of a SysEx way under the names of the arguments they fill.
+fn named_numbers(way: &osd::Way) -> impl Iterator<Item = (&'static str, i64)> {
+    let [pr, p, c, r] = sysex_numbers(way);
+    [("pr", pr), ("p", p), ("c", c), ("r", r)].into_iter().chain(way.id.map(|id| ("id", id)))
+}
+
+/// Refuse a number of `way` outside 0 to 127 that an argument of `frame` would
+/// truncate: one with no `encoding`, or with `add`, holds seven bits.
+fn check_numbers_fit(frame: &[FrameToken], way: &osd::Way) -> Result<()> {
+    for token in frame {
+        let FrameToken::Part(FramePart::Arg { name, encoding, add }) = token else { continue };
+        if encoding.is_some() && add.is_none() { continue; }
+        if let Some((_, number)) = named_numbers(way).find(|(n, v)| n == name && !(0..=0x7F).contains(v)) {
+            bail!("the way gives {name} = {number}: the argument '{name}' of the frame holds 0 to 127");
+        }
     }
-    if let Some([id]) = way.ctrl_index.as_deref() {
-        match *id {
-            0..=0x7F => b.set_u7("id", *id as u8),
-            0x80..=0x3FFF => b.set_u14("id", *id as u16),
-            // A number past 32 bits has no coding in a frame: `id` stays unbound.
-            _ => if let Ok(id) = i32::try_from(*id) { b.set_s32("id", id) },
+    Ok(())
+}
+
+/// The numbers of a SysEx way as the parameter frames take them, each as wide as
+/// it is; `id` stays unbound when the way gives none.
+pub fn bindings_for_param_get(way: &osd::Way) -> Bindings {
+    let mut b = Bindings::new();
+    for (name, number) in named_numbers(way) {
+        match number {
+            0..=0x7F => b.set_u7(name, number as u8),
+            0x80..=0x3FFF => b.set_u14(name, number as u16),
+            // A number past 32 bits has no coding in a frame: its argument stays unbound.
+            _ => if let Ok(number) = i32::try_from(number) { b.set_s32(name, number) },
         }
     }
     b

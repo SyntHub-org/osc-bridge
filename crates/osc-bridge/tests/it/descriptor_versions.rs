@@ -29,12 +29,12 @@ fn one(root: &Path, tool: &str, args: Value) -> Value {
     session(root, &[(tool, args)]).remove(0)["result"].clone()
 }
 
-/// Two controls of a 0.5 driver claim the same CC: the converter refuses the second.
-fn twice_claimed() -> String {
+/// A 0.5 driver that writes one control twice, every key equal: the converter refuses the second.
+fn duplicated() -> String {
     format!(r#"{{"$schema":"{D05}","device":{{"name":"Dup","vendor":"Acme","osc_prefix":"/dup"}},
-        "cc_params":{{"entries":[{{"osc":"/a","cc":7}},{{"osc":"/b","cc":7}}]}}}}"#)
+        "cc_params":{{"entries":[{{"osc":"/a","cc":7}},{{"osc":"/a","cc":7}}]}}}}"#)
 }
-const TWICE_AT: &str = "/cc_params/entries/1";
+const DUPLICATE_AT: &str = "/cc_params/entries/1";
 
 /// A 0.7 driver that holds a flat field: the reader refuses it.
 fn flat_in_0_7() -> String {
@@ -50,7 +50,7 @@ fn good() -> String {
 
 fn catalogue() -> tempfile::TempDir {
     let root = temp("versions");
-    files(root.path(), &[("acme/dup.json", &twice_claimed()), ("acme/flat.json", &flat_in_0_7()), ("acme/good.json", &good())]);
+    files(root.path(), &[("acme/dup.json", &duplicated()), ("acme/flat.json", &flat_in_0_7()), ("acme/good.json", &good())]);
     root
 }
 
@@ -59,7 +59,7 @@ fn catalogue() -> tempfile::TempDir {
 #[test]
 fn a_document_the_converter_or_the_reader_refuses_fails_the_load_naming_the_file_and_the_fault() {
     let root = catalogue();
-    for (file, at) in [("dup", TWICE_AT), ("flat", FLAT_AT)] {
+    for (file, at) in [("dup", DUPLICATE_AT), ("flat", FLAT_AT)] {
         let said = format!("{:#}", load(root.path().join(format!("acme/{file}.json"))).expect_err(file));
         assert!(said.contains(&format!("{file}.json")) || said.contains(&format!("acme/{file}")), "{said}");
         assert!(said.contains(at), "{file}: {said}");
@@ -88,7 +88,7 @@ fn list_devices_leaves_a_refused_driver_out_and_lists_the_others() {
 #[test]
 fn every_device_tool_that_names_a_refused_driver_answers_with_the_file_and_the_fault() {
     let root = catalogue();
-    for (file, at) in [("dup", TWICE_AT), ("flat", FLAT_AT)] {
+    for (file, at) in [("dup", DUPLICATE_AT), ("flat", FLAT_AT)] {
         let id = format!("acme/{file}");
         let calls = [
             ("get_device_docs", json!({ "device": id })),
@@ -121,7 +121,7 @@ fn building_the_index_says_one_line_per_refused_file_on_the_standard_error() {
         .stdin(std::process::Stdio::null())
         .output().unwrap();
     let said = String::from_utf8_lossy(&out.stderr);
-    for (file, at) in [("dup", TWICE_AT), ("flat", FLAT_AT)] {
+    for (file, at) in [("dup", DUPLICATE_AT), ("flat", FLAT_AT)] {
         let lines: Vec<&str> = said.lines().filter(|l| l.contains(&format!("acme/{file}"))).collect();
         assert_eq!(lines.len(), 1, "{file}: {said}");
         assert!(lines[0].contains(at), "{file}: {said}");
@@ -156,10 +156,10 @@ fn every_device_tool_that_names_a_driver_of_the_service_that_is_refused_answers_
     let profile = format!(r#"{{"$schema":"{P05}","identity":{{"wat":1}}}}"#);
     let profiled = format!(r#"{{"$schema":"{D05}","device":{{"name":"Box","vendor":"Prof","osc_prefix":"/profiled"}},
         "identity":{{"profile":"prof","ports":["Box"]}}}}"#);
-    files(&server_dir, &[("acme/dup.json", &twice_claimed()), ("acme/flat.json", &flat_in_0_7()), ("acme/good.json", &good()),
+    files(&server_dir, &[("acme/dup.json", &duplicated()), ("acme/flat.json", &flat_in_0_7()), ("acme/good.json", &good()),
         ("prof/_profile.json", &profile), ("prof/box.json", &profiled)]);
     let server = FakeSynthHub::start(&server_dir, None);
-    for (id, at) in [("acme/dup", TWICE_AT), ("acme/flat", FLAT_AT), ("prof/box", "/identity/wat")] {
+    for (id, at) in [("acme/dup", DUPLICATE_AT), ("acme/flat", FLAT_AT), ("prof/box", "/identity/wat")] {
         // One session for all the calls: the driver is refused at each, not at the first only.
         let calls = [
             ("get_device_docs", json!({ "device": id })),

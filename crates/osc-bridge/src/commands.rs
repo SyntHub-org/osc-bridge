@@ -96,7 +96,7 @@ pub fn inspect(path: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Result<
             let [lo, hi] = e.reference_scale();
             match crate::device::sendable_way(&e.ways, &["sysex"]) {
                 Ok(way) => {
-                    let [pr, p, c, r] = crate::frame::sysex_numbers(pt, way);
+                    let [pr, p, c, r] = crate::frame::sysex_numbers(way);
                     writeln!(out, "  {}  ({pr:#04x},{p:#04x},{c:#04x},{r:#04x})  range=[{lo},{hi}]", e.osc)?;
                 }
                 Err(why) => writeln!(out, "  {}  range=[{lo},{hi}]  not sent: {why}", e.osc)?,

@@ -411,7 +411,7 @@ pub fn local_tool_schemas() -> Value {
             },
             {
                 "name": "list_routes",
-                "description": "Return the OSC routes a device exposes: declarative commands (OSC paths it accepts), cc/nrpn params, sysex params, named note triggers (drum sounds), and reply patterns. Each param carries its 'ways' as OSD 0.7 writes them. Use this to discover what a device can do.",
+                "description": "Return the OSC routes a device exposes: declarative commands (OSC paths it accepts), cc/nrpn params, sysex params, named note triggers (drum sounds), and reply patterns. Each param carries its 'ways' as OSD 0.7 writes them. A cc/nrpn param whose message may mean several things also carries 'possible_meanings', each to be confirmed: a value sent to its address goes by the ways of the control, bounded to its 'range'; the 'ways' and 'range' of a meaning inform, no send follows them, and a meaning whose ways do not contain those of the control is not reached by this address. Use this to discover what a device can do.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -433,7 +433,7 @@ pub fn local_tool_schemas() -> Value {
                         },
                         "cc_params": {
                             "type": "array",
-                            "description": "CC / NRPN parameters, each mapped to an OSC address. Every entry carries 'ways' (the messages that reach the control, as OSD 0.7 writes them, in order of preference: ctrlType, ctrlIndex, range, in, slice…; empty when the message is not known), 'range' (the scale a value sent to the address is in), 'usage' (what the values mean, or null) and an 'expects' field (continuous/switch/momentary/trigger/clock/discrete) describing the device-side nature of the control — informative only, the signal realization is the caller's concern. A value is sent by the first way that holds in every context.",
+                            "description": "CC / NRPN parameters, each mapped to an OSC address. Every entry carries 'ways' (the messages that reach the control, as OSD 0.7 writes them, in order of preference: ctrlType, ctrlIndex (pr, p, c, r and id for a sysex way), range, in, slice…; empty when the message is not known), 'range' (the scale a value sent to the address is in), 'usage' (what the values mean, or null) and an 'expects' field (continuous/switch/momentary/trigger/clock/discrete) describing the device-side nature of the control — informative only, the signal realization is the caller's concern. A value is sent by the first way that holds in every context. An entry whose message may mean several things also carries 'possible_meanings', in the driver's order, each with 'title', 'to_confirm': true and those of 'role', 'values', 'polarity', 'range' and 'ways' the driver writes: a value sent to the address goes by the ways of the control, bounded to its 'range'; the ways and range of a meaning inform, no send follows them, and a meaning whose ways do not contain those of the control is not reached by this address. An entry without possible meanings has no such field.",
                             "items": { "type": "object" }
                         },
                         "params": {
@@ -1676,6 +1676,26 @@ fn bank_json(b: &osd::Bank) -> Value {
     o
 }
 
+/// A possible meaning of a control as `list_routes` states it: what the driver writes of
+/// it, its notes apart, to be confirmed.
+fn meaning_json(written: &Value) -> Value {
+    let mut meaning = json!({ "to_confirm": true });
+    for key in ["title", "role", "values", "polarity", "range", "ways"] {
+        if let Some(v) = written.get(key) { meaning[key] = without_notes(v); }
+    }
+    meaning
+}
+
+/// `value` without the notes for people (the `_` keys) at any depth.
+fn without_notes(value: &Value) -> Value {
+    match value {
+        Value::Object(o) => Value::Object(o.iter().filter(|(k, _)| !k.starts_with('_'))
+            .map(|(k, v)| (k.clone(), without_notes(v))).collect()),
+        Value::Array(a) => a.iter().map(without_notes).collect(),
+        other => other.clone(),
+    }
+}
+
 fn list_routes(index: &DeviceIndex, slug: &str) -> Result<Value, String> {
     let dev = load_device_by_slug(index, slug)?;
     let prefix = dev.device.osc_prefix.clone();
@@ -1693,13 +1713,19 @@ fn list_routes(index: &DeviceIndex, slug: &str) -> Result<Value, String> {
     let written: Value = serde_json::from_str(&osd::write(&osd::Descriptor::Device(Box::new(dev.clone()))))
         .map_err(|e| format!("{slug}: {e}"))?;
     let ways = |table: &str, n: usize| written[table]["entries"][n]["ways"].clone();
-    let cc_params: Vec<Value> = dev.cc_params.as_ref().map(|t| t.entries.iter().enumerate().map(|(n, e)| json!({
-        "address": format!("{prefix}{}", e.osc),
-        "ways": ways("cc_params", n),
-        "range": e.reference_scale(),
-        "expects": expects(&e.expects),
-        "usage": e.value_description,
-    })).collect()).unwrap_or_default();
+    let cc_params: Vec<Value> = dev.cc_params.as_ref().map(|t| t.entries.iter().enumerate().map(|(n, e)| {
+        let mut entry = json!({
+            "address": format!("{prefix}{}", e.osc),
+            "ways": ways("cc_params", n),
+            "range": e.reference_scale(),
+            "expects": expects(&e.expects),
+            "usage": e.value_description,
+        });
+        if let Some(meanings) = written["cc_params"]["entries"][n]["possible_meanings"].as_array() {
+            entry["possible_meanings"] = meanings.iter().map(meaning_json).collect();
+        }
+        entry
+    }).collect()).unwrap_or_default();
     let params: Vec<Value> = dev.params.as_ref().map(|t| t.entries.iter().enumerate().map(|(n, e)| json!({
         "address": format!("{prefix}{}", e.osc),
         "ways": ways("params", n),

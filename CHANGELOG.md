@@ -11,6 +11,23 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+### Changed — breaking: Open Synth Descriptors 0.7 gives SysEx ways named numbers and groups controls that claim one message
+
+- A control of OSD 0.7 may carry `possible_meanings`: `list_routes` gives each one, with its
+  `title`, `to_confirm: true` and those of `role`, `values`, `polarity`, `range` and `ways` the
+  driver writes. A value sent to the address goes by the ways of the control, bounded to its range;
+  no send follows the ways or range of a meaning, and the role of a meaning is no role of a control.
+- SysEx ways: `ctrlIndex` is replaced by `pr`, `p`, `c`, `r` and `id`, in the drivers read and in
+  `list_routes`. Each number fills the argument of the same name. A 0.7 text of the earlier
+  candidate is refused: convert it again from its 0.4 to 0.6 source.
+- A number of a SysEx way above 127 that its argument would truncate (no `encoding`, or `add`) is
+  refused with `/bridge/fault` and nothing is sent; `get_by_role` refuses a way whose `pr`, `p`,
+  `c` or `r` is above 127. `/param/get` is unchanged and passes on no `id`.
+- Controls that claim one same message are no longer refused: they are read as one control at an
+  address taken from the message (`/cc/N`), with its possible meanings. Their former addresses are
+  no longer controls (`/bridge/fault`, unknown address), including where a reply or a script still
+  names them. Two identical controls are still refused.
+
 ### Changed — breaking: the recognition reads the devices the SyntHub service names, each once
 
 - A linked `detect`, `detect_hardware` and the learn mode read the `devices` of each port in the

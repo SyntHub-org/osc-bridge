@@ -14,7 +14,7 @@ use rosc::{OscMessage, OscType};
 use serde_json::{json, Value};
 
 /// The driver of `document`, loaded from a catalogue folder as the engine loads it.
-fn loaded(document: Value) -> osc_bridge::Device {
+pub(crate) fn loaded(document: Value) -> osc_bridge::Device {
     let root = temp("ways");
     files(root.path(), &[("acme/box.json", &document.to_string())]);
     osc_bridge::device::load(root.path().join("acme/box.json")).unwrap_or_else(|e| panic!("{e:#}\n{document}"))
@@ -59,14 +59,14 @@ fn call(device: &osc_bridge::Device, address: &str, args: &[i32]) -> (Vec<Vec<u8
 }
 
 /// The frames of a call that is answered with no fault.
-fn sent(device: &osc_bridge::Device, address: &str, args: &[i32]) -> Vec<Vec<u8>> {
+pub(crate) fn sent(device: &osc_bridge::Device, address: &str, args: &[i32]) -> Vec<Vec<u8>> {
     let (frames, faults) = call(device, address, args);
     assert!(faults.is_empty(), "{address} {args:?}: {faults:?}");
     frames
 }
 
 /// The reason of the one fault of a call that queues nothing, answered at its address.
-fn refused(device: &osc_bridge::Device, address: &str, args: &[i32]) -> String {
+pub(crate) fn refused(device: &osc_bridge::Device, address: &str, args: &[i32]) -> String {
     let (frames, faults) = call(device, address, args);
     assert!(frames.is_empty(), "{address} {args:?} sends nothing: {frames:?}");
     assert_eq!(faults.len(), 1, "{address} {args:?}: {faults:?}");
@@ -239,52 +239,7 @@ fn a_0_5_block_converted_with_both_numbers_takes_its_lsb_from_the_call_and_one_w
     refused(&d, "/box/msb_only", &[90, 36]);
 }
 
-// ---- the numbers of a SysEx parameter ---------------------------------------
-
-/// A driver whose parameter `/p` has one SysEx way of `numbers`, its frames naming the
-/// arguments `names` between `F0 7D 02` and the value.
-fn parameter(names: &[&str], numbers: Value) -> osc_bridge::Device {
-    let args: Vec<Value> = names.iter().map(|n| json!({ "arg": n })).collect();
-    let frame = |head: u8, tail: Vec<Value>| -> Vec<Value> {
-        [vec![json!(240), json!(125), json!(head)], args.clone(), tail, vec![json!(247)]].concat()
-    };
-    loaded(json!({
-        "$schema": "https://w3id.org/osd/0.7/device.schema.json",
-        "device": { "name": "Box", "vendor": "Acme", "osc_prefix": "/box" },
-        "params": {
-            "value_type": "u7",
-            "get_frame": frame(1, vec![]),
-            "set_frame": frame(2, vec![json!({ "arg": "val" })]),
-            "entries": [{ "osc": "/p", "ways": [{ "ctrlType": "sysex", "ctrlIndex": numbers }] }]
-        }
-    }))
-}
-
-#[test]
-fn as_many_numbers_as_the_frames_name_arguments_fill_them_in_order() {
-    let d = parameter(&["p", "c", "r"], json!([5, 6, 7]));
-    assert_eq!(sent(&d, "/box/p", &[9]), [vec![0xF0, 0x7D, 2, 5, 6, 7, 9, 0xF7]]);
-    let d = parameter(&["p", "c"], json!([3, 4]));
-    assert_eq!(sent(&d, "/box/p", &[9]), [vec![0xF0, 0x7D, 2, 3, 4, 9, 0xF7]]);
-    let d = parameter(&["pr", "p", "c", "r"], json!([1, 2, 3, 4]));
-    assert_eq!(sent(&d, "/box/p", &[9]), [vec![0xF0, 0x7D, 2, 1, 2, 3, 4, 9, 0xF7]]);
-}
-
-#[test]
-fn otherwise_the_numbers_fill_pr_p_c_r_in_order_and_the_absent_ones_are_zero() {
-    let d = parameter(&["pr", "p", "c", "r"], json!([5, 6]));
-    assert_eq!(sent(&d, "/box/p", &[9]), [vec![0xF0, 0x7D, 2, 5, 6, 0, 0, 9, 0xF7]]);
-    let d = parameter(&["p", "c"], json!([3]));
-    assert_eq!(sent(&d, "/box/p", &[9]), [vec![0xF0, 0x7D, 2, 0, 0, 9, 0xF7]], "3 is pr, which no frame names");
-}
-
-#[test]
-fn a_number_alone_also_fills_the_id_of_the_frames() {
-    let d = parameter(&["id"], json!([42]));
-    assert_eq!(sent(&d, "/box/p", &[9]), [vec![0xF0, 0x7D, 2, 42, 9, 0xF7]]);
-    let d = parameter(&["pr", "p", "id"], json!([42]));
-    assert_eq!(sent(&d, "/box/p", &[9]), [vec![0xF0, 0x7D, 2, 42, 0, 42, 9, 0xF7]]);
-}
+// ---- a SysEx parameter ------------------------------------------------------
 
 #[test]
 fn a_0_5_parameter_that_gives_only_p_c_and_r_emits_the_same_bytes_once_converted() {
@@ -311,7 +266,7 @@ fn a_parameter_without_a_way_the_engine_can_send_answers_a_fault_at_its_address(
             "entries": [{ "osc": "/p", "ways": ways }] }
     }));
     refused(&set(json!([])), "/box/p", &[9]);
-    refused(&set(json!([{ "ctrlType": "sysex", "ctrlIndex": [3], "recognize": "none", "transmit": "absolute" }])), "/box/p", &[9]);
+    refused(&set(json!([{ "ctrlType": "sysex", "p": 3, "recognize": "none", "transmit": "absolute" }])), "/box/p", &[9]);
 }
 
 // ---- parameterMap.get after conversion --------------------------------------

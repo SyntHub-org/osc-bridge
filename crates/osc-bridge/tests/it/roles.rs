@@ -25,15 +25,15 @@ type Seen = Arc<Mutex<Vec<(String, Vec<OscType>)>>>;
 /// A bridge on a free local port: records every message but its own `/bridge/*` ones, answers
 /// `/bridge/done <id>` to a `/bridge/sync <id>`, and, for an address it was told to answer,
 /// then sends back one message (a device's reply) to whoever asked.
-struct FakeBridge {
-    addr: SocketAddr,
+pub(crate) struct FakeBridge {
+    pub(crate) addr: SocketAddr,
     seen: Seen,
     stop: Arc<AtomicBool>,
 }
 
 impl FakeBridge {
     /// `answers`: request address -> (address of the reply, its raw integer value).
-    fn start(answers: &[(&str, &str, i32)]) -> Self {
+    pub(crate) fn start(answers: &[(&str, &str, i32)]) -> Self {
         let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
         sock.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
         let addr = sock.local_addr().unwrap();
@@ -75,7 +75,7 @@ impl FakeBridge {
         FakeBridge { addr, seen, stop }
     }
 
-    fn received(&self) -> Vec<(String, Vec<OscType>)> {
+    pub(crate) fn received(&self) -> Vec<(String, Vec<OscType>)> {
         self.seen.lock().unwrap().clone()
     }
 }
@@ -148,7 +148,7 @@ fn catalogue() -> tempfile::TempDir {
 // ---- the session ----------------------------------------------------------------
 
 /// The result of one tool call, over one offline session on the catalogue, the bridge at `target`.
-fn call(root: &tempfile::TempDir, target: SocketAddr, tool: &str, args: Value) -> Value {
+pub(crate) fn call(root: &tempfile::TempDir, target: SocketAddr, tool: &str, args: Value) -> Value {
     let opts = osc_bridge::mcp::McpOptions {
         devices_dir: Some(root.path().to_path_buf()),
         default_target: target,
@@ -162,7 +162,7 @@ fn call(root: &tempfile::TempDir, target: SocketAddr, tool: &str, args: Value) -
     reply["result"].clone()
 }
 
-fn is_error(r: &Value) -> bool {
+pub(crate) fn is_error(r: &Value) -> bool {
     r["isError"] == json!(true)
 }
 
@@ -170,7 +170,7 @@ fn text(r: &Value) -> String {
     r["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n")
 }
 
-fn roles(r: &Value) -> Vec<String> {
+pub(crate) fn roles(r: &Value) -> Vec<String> {
     r["structuredContent"]["roles"].as_array().unwrap_or_else(|| panic!("no roles in {r}"))
         .iter().map(|e| e["role"].as_str().unwrap().to_string()).collect()
 }
@@ -269,7 +269,7 @@ fn ways_driver() -> tempfile::TempDir {
             "get_frame": [240, 1, { "arg": "p" }, { "arg": "c" }, { "arg": "r" }, 247],
             "set_frame": [240, 2, { "arg": "p" }, { "arg": "c" }, { "arg": "r" }, { "arg": "val", "encoding": "u14_msb" }, { "arg": "val", "encoding": "u14_lsb" }, 247],
             "entries": [{ "osc": "/level", "role": role("filter", "resonance"), "priority": 3,
-                "ways": [{ "ctrlType": "sysex", "ctrlIndex": [5, 6, 7], "range": [0, 200] }] }] },
+                "ways": [{ "ctrlType": "sysex", "p": 5, "c": 6, "r": 7, "range": [0, 200] }] }] },
         "replies": [{ "match_frame": [240, 9, { "capture": "v" }, 247], "emit_osc": "/ways/level", "emit_args": [{ "capture": "v" }] }]
     });
     files(root.path(), &[("acme/ways.json", &driver.to_string())]);
@@ -306,7 +306,7 @@ fn get_by_role_asks_with_the_numbers_of_the_sysex_way_and_normalises_on_the_refe
     assert_eq!(r["structuredContent"]["value"], 0.25, "{r}");
     let sent = bridge.received();
     assert_eq!(sent[0].0, "/ways/param/get");
-    // The four numbers of `/param/get`: pr p c r, filled as the frames name them.
+    // The four numbers of `/param/get`: the pr, p, c and r of the way, the absent one 0.
     assert_eq!(sent[0].1, [0, 5, 6, 7].map(OscType::Int).to_vec(), "{sent:?}");
 }
 
