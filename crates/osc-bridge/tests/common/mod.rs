@@ -34,6 +34,8 @@ pub struct Seen {
 pub struct FakeSynthHub {
     pub base: String,
     pub requests: Arc<Mutex<Vec<Seen>>>,
+    /// The `params` of each tool call forwarded under an account (`/u/<id>/mcp`).
+    pub forwarded: Arc<Mutex<Vec<Value>>>,
 }
 
 impl FakeSynthHub {
@@ -44,8 +46,10 @@ impl FakeSynthHub {
         let base = format!("http://{}", server.server_addr());
         let requests = Arc::new(Mutex::new(Vec::new()));
         let (root, seen, deprecation) = (root.to_path_buf(), requests.clone(), deprecation.map(str::to_string));
+        let forwarded = Arc::new(Mutex::new(Vec::new()));
+        let relayed = forwarded.clone();
         std::thread::spawn(move || {
-            for req in server.incoming_requests() {
+            for mut req in server.incoming_requests() {
                 let url = req.url().to_string();
                 let if_none_match = req.headers().iter().find(|h| h.field.equiv("If-None-Match")).map(|h| h.value.to_string());
                 let (status, body, etag) = if url == "/v1/access/challenge" {
@@ -54,6 +58,13 @@ impl FakeSynthHub {
                 } else if url == "/v1/access/deliver" {
                     let id = "0123456789abcdef0123456789abcdef";
                     (200, serde_json::json!({ "id": id, "user_id": id, "mcp_path": format!("/u/{id}/mcp"), "tier": "free" })
+                        .to_string().into_bytes(), None)
+                } else if url.starts_with("/u/") && url.ends_with("/mcp") {
+                    let mut sent = String::new();
+                    std::io::Read::read_to_string(req.as_reader(), &mut sent).unwrap();
+                    let rpc: Value = serde_json::from_str(&sent).unwrap();
+                    relayed.lock().unwrap().push(rpc["params"].clone());
+                    (200, serde_json::json!({ "jsonrpc": "2.0", "id": 1, "result": { "content": [{ "type": "text", "text": "relayed" }] } })
                         .to_string().into_bytes(), None)
                 } else if url == "/v1/librarian" {
                     // The synths the librarian knows: one, whose messages ask nothing of a port.
@@ -94,7 +105,7 @@ impl FakeSynthHub {
                 let _ = req.respond(resp);
             }
         });
-        Self { base, requests }
+        Self { base, requests, forwarded }
     }
 
     /// The requests received so far for driver files (`/api/v1/devices/…`).

@@ -11,6 +11,13 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+### Added — `find_presets` filters by licence
+
+- A linked `find_presets` takes `license` (an SPDX id, `public-domain` or `NOASSERTION`), as the
+  SyntHub service does, and passes it to the service.
+- Its description and `docs/MCP.md` no longer put every shared sound under CC BY-SA 4.0: each
+  sound carries its own licence, `NOASSERTION` meaning none is declared.
+
 ## [0.27.0] — 2026-11-29
 
 ### Changed — breaking: Open Synth Descriptors 0.7 gives SysEx ways named numbers and groups controls that claim one message

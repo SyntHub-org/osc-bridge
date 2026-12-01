@@ -703,7 +703,7 @@ pub fn linked_tool_schemas() -> Value {
             },
             {
                 "name": "find_presets",
-                "description": "Search what SyntHub users shared (CC BY-SA 4.0): sounds, sequences, kits, projects, banks, MIDI clips. Filter by device, kind, category, genre, tag, author (pseudonym) or words; sort by newest, most stars, most loaded into a device or most trusted (confirmed on real devices). Returns, per preset, its id, name, kind, device, description, author, version, whether it has device data, settings, a MIDI file or an audio preview (URL), and its counts. Get one with get_preset.",
+                "description": "Search what SyntHub users shared: sounds, sequences, kits, projects, banks, MIDI clips. Each sound carries its own licence; NOASSERTION means none is declared. Filter by device, kind, category, genre, tag, author (pseudonym), licence or words; sort by newest, most stars, most loaded into a device or most trusted (confirmed on real devices). Returns, per preset, its id, name, kind, device, description, author, version, license, attribution, whether it has device data, settings, a MIDI file or an audio preview (URL), and its counts. Get one with get_preset.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -713,6 +713,7 @@ pub fn linked_tool_schemas() -> Value {
                         "genre": { "type": "string" },
                         "tag": { "type": "string" },
                         "author": { "type": "string", "description": "An author's pseudonym (e.g. 'u1a2b3c4d')." },
+                        "license": { "type": "string", "description": "SPDX id, public-domain or NOASSERTION." },
                         "query": { "type": "string", "description": "Words that must all appear in the name, description, tags, genres, category or device id ('dx7 piano')." },
                         "sort": { "type": "string", "enum": ["new", "stars", "loads", "trusted"], "description": "new (default), most stars, most loaded into a device, or most confirmed on real devices." },
                         "limit": { "type": "integer", "minimum": 1, "maximum": 50, "description": "At most this many (default 20)." },

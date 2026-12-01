@@ -130,9 +130,10 @@ linked to it.
   `get_trust`, `submit_driver`, `submit_fix` and `get_contribution`. What you
   report improves the drivers for everyone; see
   [API for agents](https://synthub.roomi-fields.com/api/#reports-and-trust).
-- **Shared presets** (CC BY-SA 4.0): sounds, sequences, kits, projects,
-  banks and MIDI clips other users made. `find_presets` and `get_preset`
-  search them, `load_preset` plays one into a device plugged into your
+- **Shared presets**: sounds, sequences, kits, projects, banks and MIDI
+  clips other users made, each sound with its own licence (`NOASSERTION`
+  means none is declared). `find_presets` (which filters by licence too) and
+  `get_preset` search them, `load_preset` plays one into a device plugged into your
   computer (device data only once you agreed), `report_preset` says how it
   went; `take_sound` takes the sound your synth is playing, with its name,
   straight from the synth (about 90 synths, through SyntHub's librarian);
