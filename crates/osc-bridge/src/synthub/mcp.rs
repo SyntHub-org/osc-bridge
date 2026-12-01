@@ -5,6 +5,10 @@
 //! `get_trust` that the service answers — and hands every other request to the local answer
 //! (`crate::mcp::call_local`), giving it what the service knows as values. The dependency goes
 //! from the link to `crate::mcp`, never back.
+//!
+//! `list_routes` is a local tool the link relays on one condition: for a driver of the service whose
+//! four route lists are empty, the service's answer is given when it carries a note, the local one
+//! otherwise.
 
 use anyhow::Result;
 use serde_json::{json, Value};
@@ -253,7 +257,23 @@ fn call_tool_with(name: &str, args: &Value, opts: &McpOptions, index: &DeviceInd
     let status = |id: &str| link.status(id);
     let private = |id: &str| Settings::covers(&link.private, id, id);
     let trust = link.trust.read().map(|t| t.clone()).unwrap_or(Value::Null);
-    crate::mcp::call_local(name, args, opts, index, open, &Known { trust, candidates: Vec::new(), status: &status, private: &private })
+    let local = crate::mcp::call_local(name, args, opts, index, open, &Known { trust, candidates: Vec::new(), status: &status, private: &private })?;
+    match server {
+        Some(server) if name == "list_routes" => Ok(routes_note(server, index, args, &local).unwrap_or(local)),
+        _ => Ok(local),
+    }
+}
+
+/// The service's answer to `list_routes` for the driver `local` answers about, when that answer
+/// has no route, the device is not private and the service gives a note; None otherwise, an
+/// error of the service or a server out of reach included.
+fn routes_note(link: &Link, index: &DeviceIndex, args: &Value, local: &Value) -> Option<Value> {
+    let bare = ["commands", "cc_params", "params", "triggers"].iter()
+        .all(|list| local["structuredContent"][list].as_array().is_some_and(Vec::is_empty));
+    if !bare || private_device(index, &link.private, args).is_some() { return None; }
+    let id = &index.find(device_arg(args).ok()?)?.id;
+    link.forward("list_routes", &json!({ "device": id })).ok()
+        .filter(|reply| reply["isError"] != true && reply["structuredContent"]["note"].is_string())
 }
 
 /// What the service says of each port of `found`, one answer per port, in order.

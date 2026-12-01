@@ -36,6 +36,9 @@ pub struct FakeSynthHub {
     pub requests: Arc<Mutex<Vec<Seen>>>,
     /// The `params` of each tool call forwarded under an account (`/u/<id>/mcp`).
     pub forwarded: Arc<Mutex<Vec<Value>>>,
+    /// What every forwarded tool call is answered with, as an HTTP status and a body; absent, a
+    /// result of one text, `relayed`.
+    pub tool_answer: Arc<Mutex<Option<(u16, Value)>>>,
 }
 
 impl FakeSynthHub {
@@ -48,6 +51,8 @@ impl FakeSynthHub {
         let (root, seen, deprecation) = (root.to_path_buf(), requests.clone(), deprecation.map(str::to_string));
         let forwarded = Arc::new(Mutex::new(Vec::new()));
         let relayed = forwarded.clone();
+        let tool_answer = Arc::new(Mutex::new(None::<(u16, Value)>));
+        let answering = tool_answer.clone();
         std::thread::spawn(move || {
             for mut req in server.incoming_requests() {
                 let url = req.url().to_string();
@@ -64,8 +69,9 @@ impl FakeSynthHub {
                     std::io::Read::read_to_string(req.as_reader(), &mut sent).unwrap();
                     let rpc: Value = serde_json::from_str(&sent).unwrap();
                     relayed.lock().unwrap().push(rpc["params"].clone());
-                    (200, serde_json::json!({ "jsonrpc": "2.0", "id": 1, "result": { "content": [{ "type": "text", "text": "relayed" }] } })
-                        .to_string().into_bytes(), None)
+                    let (status, body) = answering.lock().unwrap().clone().unwrap_or_else(|| (200,
+                        serde_json::json!({ "jsonrpc": "2.0", "id": 1, "result": { "content": [{ "type": "text", "text": "relayed" }] } })));
+                    (status, body.to_string().into_bytes(), None)
                 } else if url == "/v1/librarian" {
                     // The synths the librarian knows: one, whose messages ask nothing of a port.
                     (200, serde_json::json!({ "synths": [{ "synth": "acme-box", "name": "Acme Box", "detect": [], "detect_wait_ms": 100 }] })
@@ -105,7 +111,7 @@ impl FakeSynthHub {
                 let _ = req.respond(resp);
             }
         });
-        Self { base, requests, forwarded }
+        Self { base, requests, forwarded, tool_answer }
     }
 
     /// The requests received so far for driver files (`/api/v1/devices/…`).

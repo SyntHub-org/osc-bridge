@@ -11,6 +11,14 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+### Added — `list_routes` gives the service's note for a device without settings
+
+- In a linked copy without `--devices-dir`, `list_routes` of a device that is not private and whose
+  driver has no command, CC/NRPN parameter, SysEx parameter or trigger gives the SyntHub service's
+  answer, with its `note`. In that answer `device` is the catalogue id, `name` the device's name,
+  `remaining` is given and `identity` has no `profile`.
+- Without a note, on an error or offline, the answer is the local one, as before.
+
 ### Added — `find_presets` filters by licence
 
 - A linked `find_presets` takes `license` (an SPDX id, `public-domain` or `NOASSERTION`), as the

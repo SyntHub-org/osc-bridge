@@ -118,6 +118,14 @@ linked to it.
   delivers one on first use). Offline, or when the server cannot
   be reached, the cached drivers are all there is. (A folder you point to
   with `--devices-dir` is used as it is.)
+- **A device without settings.** When the driver your copy reads has its four
+  lists `commands`, `cc_params`, `params` and `triggers` empty, `list_routes`
+  asks the server, with the driver's id as `device`, and gives its answer as it
+  is when it carries a note saying what to do. That answer has its own shape:
+  `device` is the catalogue id and `name` the device's name, it carries `note`
+  and `remaining`, and `identity` has no `profile`. Without a note, on an error
+  or when the server cannot be reached, you get the local answer, as you do for
+  a private device and with `--devices-dir`.
 - **A newer osc-bridge.** When the server marks your version as deprecated
   (RFC 9745 `Deprecation`), osc-bridge says once, on standard error and in
   the result of the next tool call, that a newer osc-bridge exists and

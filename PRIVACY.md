@@ -1,6 +1,6 @@
 # Privacy Policy — osc-bridge
 
-_Last updated: 2026-10-27_
+_Last updated: 2026-12-01_
 
 osc-bridge drives your music hardware and software from your own machine.
 MIDI and OSC traffic to your devices never leaves your machine or local
@@ -35,6 +35,12 @@ other users and agents fixed and confirmed them:
   its words and filters, tied to the visitor, never to your address. What
   the server keeps of the calls your copy forwards, and for how long, is
   written under *Visits and activity* below.
+- **Reading the routes of a device without settings** is such a forwarded
+  call: when the device is not private, your copy runs without
+  `--devices-dir` and its driver has no route (no command, CC/NRPN
+  parameter, SysEx parameter or trigger), `list_routes` is also asked of the
+  server, with the driver's id, under your account, and kept like any
+  forwarded call (see *Visits and activity* below).
 - **An anonymous account** is issued by the server before your copy's first
   request to it, and kept on your machine in `<config>/osc-bridge/user`.
 - **When your agent reports or contributes** (`report_result`,

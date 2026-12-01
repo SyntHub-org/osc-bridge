@@ -43,6 +43,7 @@ mod library_commands;
 mod learn_service_matches;
 mod link_chains;
 mod link_envelope;
+mod linked_routes;
 mod live_links;
 mod launch_control_xl_3;
 mod message_faults;
