@@ -19,6 +19,16 @@ is tracked explicitly under each release.
   `remaining` is given and `identity` has no `profile`.
 - Without a note, on an error or offline, the answer is the local one, as before.
 
+### Changed — firmwares that answer alike are said tied
+
+- When the identity reply recognises several cards with the same proofs, none is said recognised:
+  each has `state: "tied"`, the label `several firmwares answer alike, confirm yours` and, in
+  `equally_matching`, all the others. All of them are candidates, beyond the three of a ranking.
+- Offline, `detect` and `detect_hardware` give no run command for them, and judge the equality once
+  per device over all its ports; the learn mode's local driver says it too.
+- `equally_matching` of a device whose first card an identity reply recognises now names that
+  equality only.
+
 ### Added — `find_presets` filters by licence
 
 - A linked `find_presets` takes `license` (an SPDX id, `public-domain` or `NOASSERTION`), as the

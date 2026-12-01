@@ -467,6 +467,47 @@ pub struct Proof {
     pub kind: &'static str,
 }
 
+/// What the evidence for a candidate is made of, which says whether two cards answer alike: the
+/// proofs, what of the identity block recognised the device, and how the version read compares
+/// with the card's (`Some(true)` the same, `Some(false)` another, `None` unknown). The points
+/// of a name found in the port are no part of it: they order the cards only.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Evidence {
+    by_reply: bool,
+    by_port: bool,
+    by_usb: bool,
+    own_request: bool,
+    maker: bool,
+    name: bool,
+    version: Option<bool>,
+}
+
+impl Evidence {
+    /// The evidence of two ports of one device, together.
+    pub(crate) fn union(self, o: Self) -> Self {
+        Self {
+            by_reply: self.by_reply || o.by_reply,
+            by_port: self.by_port || o.by_port,
+            by_usb: self.by_usb || o.by_usb,
+            own_request: self.own_request || o.own_request,
+            maker: self.maker || o.maker,
+            name: self.name || o.name,
+            version: self.version.max(o.version),
+        }
+    }
+
+    /// Whether a card resting on `other` is in the equality of the first card, resting on this:
+    /// an identity reply recognised both, with the same evidence.
+    pub(crate) fn ties(self, other: Self) -> bool {
+        self.by_reply && self == other
+    }
+
+    /// Whether an identity reply recognised the card.
+    pub(crate) fn by_reply(self) -> bool {
+        self.by_reply
+    }
+}
+
 /// A candidate driver for a port: its score, its place in the catalogue,
 /// what recognised it and the proofs it rests on.
 #[derive(Debug, Clone)]
@@ -475,9 +516,14 @@ pub struct Ranked {
     pub index: usize,
     pub recognised: Option<Recognised>,
     pub proofs: Vec<Proof>,
-    /// The other recognised candidates with the same score (indexes in the
-    /// catalogue), which the device's replies match as well.
+    /// The other candidates this one matches equally (indexes in the catalogue). When an
+    /// identity reply recognised the first card of the ranking, only its equality lists them:
+    /// the cards resting on the same evidence. Otherwise a recognised card lists the other
+    /// recognised cards of the same score.
     pub equally: Vec<usize>,
+    /// Whether it is in the equality of the first card: the device answers alike for several.
+    pub(crate) tied: bool,
+    pub(crate) evidence: Evidence,
 }
 
 impl Ranked {
@@ -493,7 +539,8 @@ impl Ranked {
 /// source). A driver whose identity block
 /// recognises the device ranks first, the one for the firmware it reported
 /// above the others; drivers matching neither the name nor the identity are
-/// dropped.
+/// dropped. At most `limit` are returned, and every card of the equality of the
+/// first one (`Ranked::equally`), which the limit never cuts.
 pub fn rank(port_name: &str, usb: Option<(u16, u16)>, replies: &[Vec<u8>], catalogue: &[Candidate], limit: usize, order: TierOrder) -> Vec<Ranked> {
     let port_tokens = name_tokens(port_name);
     let port_squashed = squash(port_name);
@@ -542,7 +589,12 @@ pub fn rank(port_name: &str, usb: Option<(u16, u16)>, replies: &[Vec<u8>], catal
                 proofs.push(Proof { nature: Nature::Medium, kind: "maker" });
             }
         }
-        if by_name || recognised.as_ref().is_some_and(|r| r.by_port) {
+        let mut evidence = Evidence {
+            maker: proofs.iter().any(|p| p.kind == "maker"),
+            name: by_name || recognised.as_ref().is_some_and(|r| r.by_port),
+            ..Evidence::default()
+        };
+        if evidence.name {
             proofs.push(Proof { nature: Nature::Weak, kind: "name" });
         }
         if let Some(r) = &recognised {
@@ -550,13 +602,15 @@ pub fn rank(port_name: &str, usb: Option<(u16, u16)>, replies: &[Vec<u8>], catal
             if r.own_request { score += 20; }
             if r.by_port { score += 60; }
             if r.by_usb { score += 80; }
-            match (&r.firmware, &c.firmware) {
-                (Some(got), Some(fw)) if same_version(got, fw) => score += 50,
-                (Some(_), Some(_)) => score = score.saturating_sub(30),
-                _ => {}
+            let version = r.firmware.as_ref().zip(c.firmware.as_ref()).map(|(got, fw)| same_version(got, fw));
+            match version {
+                Some(true) => score += 50,
+                Some(false) => score = score.saturating_sub(30),
+                None => {}
             }
+            evidence = Evidence { by_reply: r.by_reply, by_port: r.by_port, by_usb: r.by_usb, own_request: r.own_request, version, ..evidence };
         }
-        Some(Ranked { score, index: i, recognised, proofs, equally: vec![] })
+        Some(Ranked { score, index: i, recognised, proofs, equally: vec![], tied: false, evidence })
     }).collect();
     // Equal scores: the driver the others share their MIDI with first (they
     // are built on it), then the most trustworthy source, as a slug resolves.
@@ -567,13 +621,20 @@ pub fn rank(port_name: &str, usb: Option<(u16, u16)>, replies: &[Vec<u8>], catal
         .then_with(|| builds_others(a).cmp(&builds_others(b)))
         .then_with(|| order(&catalogue[a.index].tier).cmp(&order(&catalogue[b.index].tier)))
         .then_with(|| catalogue[a.index].id.cmp(&catalogue[b.index].id)));
-    let equally: Vec<Vec<usize>> = scored.iter().map(|r| match r.recognised {
-        Some(_) => scored.iter().filter(|o| o.index != r.index && o.score == r.score && o.recognised.is_some())
-            .map(|o| o.index).collect(),
-        None => vec![],
-    }).collect();
-    for (r, e) in scored.iter_mut().zip(equally) { r.equally = e; }
-    scored.truncate(limit);
+    let first = scored.first().map(|r| r.evidence).unwrap_or_default();
+    let alike = |a: &Ranked, b: &Ranked| if first.by_reply() {
+        first.ties(a.evidence) && first.ties(b.evidence)
+    } else {
+        a.score == b.score && a.recognised.is_some() && b.recognised.is_some()
+    };
+    let equally: Vec<Vec<usize>> = scored.iter()
+        .map(|r| scored.iter().filter(|o| o.index != r.index && alike(r, o)).map(|o| o.index).collect()).collect();
+    for (r, e) in scored.iter_mut().zip(equally) {
+        r.tied = first.by_reply() && !e.is_empty();
+        r.equally = e;
+    }
+    let mut at = 0;
+    scored.retain(|r| { at += 1; at <= limit || r.tied });
     scored
 }
 

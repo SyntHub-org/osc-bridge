@@ -32,7 +32,7 @@
 
 use anyhow::Result;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Write};
 use std::net::{SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
@@ -836,7 +836,7 @@ pub fn local_tool_schemas() -> Value {
             },
             {
                 "name": "detect_hardware",
-                "description": "Find the MIDI devices plugged into this computer and match them to catalogue drivers. Lists MIDI ports and sends each port the standard MIDI Identity Request (universal, read-only by the norm), and nothing else without consent: whatever designates the port (its USB id, its name), no maker request goes out. A maker request may be a load for another maker's device, so every one is held back, port by port, and each device lists held_back, the requests not sent. Consent adds them: pass consent_ports, the ports that may receive every maker request; the person must have been asked and agreed for that port (never pass it on your own). Reads each device's manufacturer, model and firmware. Reads the USB ids (vendor_id, product_id) of each USB device's card (Linux; absent for a virtual or DIN port). Returns, per device, the devices it may be (candidates), each once, with its state_label ('recognised' with a strong proof, 'probable' with a probability and no strong proof, 'possible, to confirm' with the name alone, or the service's own label while it is being confirmed), its proofs (each proof has a nature, strong, medium or weak, and a kind such as identity reply, usb id, maker, name), its card (file) when the local catalogue has it, and its firmware when recognised. When a service matches the ports, it names the devices, each with its probability, the most probable first; offline, the cached drivers are matched, each with a score: a driver whose identity block recognises the reply, the USB ids (usb) or the port name comes first, the variant for the firmware read from it above the others; of drivers matching equally, the one the others share their MIDI with comes first, and each lists the others in equally_matching. A port with no candidate is 'unknown' and the learn mode takes over. A ready-to-run 'osc-bridge run' command with the right port numbers is given only for a candidate with a strong proof and no rival: for the devices a service names, no other holding a strong proof; offline, none of equal score.",
+                "description": "Find the MIDI devices plugged into this computer and match them to catalogue drivers. Lists MIDI ports and sends each port the standard MIDI Identity Request (universal, read-only by the norm), and nothing else without consent: whatever designates the port (its USB id, its name), no maker request goes out. A maker request may be a load for another maker's device, so every one is held back, port by port, and each device lists held_back, the requests not sent. Consent adds them: pass consent_ports, the ports that may receive every maker request; the person must have been asked and agreed for that port (never pass it on your own). Reads each device's manufacturer, model and firmware. Reads the USB ids (vendor_id, product_id) of each USB device's card (Linux; absent for a virtual or DIN port). Returns, per device, the devices it may be (candidates), each once, with its state_label ('recognised' with a strong proof, 'probable' with a probability and no strong proof, 'possible, to confirm' with the name alone, or the service's own label while it is being confirmed), its proofs (each proof has a nature, strong, medium or weak, and a kind such as identity reply, usb id, maker, name), its card (file) when the local catalogue has it, and its firmware when recognised. When a service matches the ports, it names the devices, each with its probability, the most probable first; offline, the cached drivers are matched, each with a score: a driver whose identity block recognises the reply, the USB ids (usb) or the port name comes first, the variant for the firmware read from it above the others; of drivers matching equally, the one the others share their MIDI with comes first, and each lists the others in equally_matching. When an identity reply recognised the first driver and others rest on the same proofs (several firmwares answer alike), none of them is recognised: each has state 'tied', the state_label 'several firmwares answer alike, confirm yours' and the others of the equality in equally_matching, all of them are candidates, and the person must be asked which firmware is theirs. A port with no candidate is 'unknown' and the learn mode takes over. A ready-to-run 'osc-bridge run' command with the right port numbers is given only for a candidate with a strong proof and no rival: for the devices a service names, no other holding a strong proof; offline, none of equal score and no equality.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -870,7 +870,7 @@ pub fn local_tool_schemas() -> Value {
                                     "usb": { "type": "object", "description": "The USB ids of the device's card (Linux), absent when it has none.",
                                         "properties": { "vendor_id": { "type": "integer" }, "product_id": { "type": "integer" } } },
                                     "identity": { "type": ["object", "null"], "description": "Identity Reply, when the device answered." },
-                                    "candidates": { "type": "array", "items": { "type": "object" }, "description": "The devices it may be, each once: device (the catalogue id), name, proofs, state_label, file and source_tier when the local catalogue has its card, firmware when known; from a service, probability (absent for a possible device) and, while it is being confirmed, confirmations, disputed and state; offline, score." },
+                                    "candidates": { "type": "array", "items": { "type": "object" }, "description": "The devices it may be, each once: device (the catalogue id), name, proofs, state_label, file and source_tier when the local catalogue has its card, firmware when known; from a service, probability (absent for a possible device) and, while it is being confirmed, confirmations, disputed and state; offline, score, equally_matching and, in an equality of firmwares that answer alike, state 'tied'." },
                                     "unlisted": { "type": "array", "items": { "type": "object" }, "description": "Only when no candidate: the devices the service names for it without a card (vendor, model, firmware, confirmations, disputed, state, state_label); proposed to the person, never imposed." },
                                     "run_command": { "type": ["string", "null"] },
                                     "fingerprint": { "type": "object", "description": "Learn mode: the OSD 0.7 fingerprint of the device; a field it did not give is absent." },
@@ -1111,6 +1111,14 @@ const RECOGNISED_LABEL: &str = "recognised";
 const PROBABLE_LABEL: &str = "probable";
 const POSSIBLE_LABEL: &str = "possible, to confirm";
 
+/// The state, and its label, of the cards a device answers alike for: none is recognised until
+/// the person confirms the firmware.
+const TIED_STATE: &str = "tied";
+const TIED_LABEL: &str = "several firmwares answer alike, confirm yours";
+
+/// The candidates a port or a device shows when no equality asks for more.
+const CANDIDATES: usize = 3;
+
 /// The proofs of a candidate as published: `{nature, kind}` each.
 pub fn proofs_json(proofs: &[crate::recognition::Proof]) -> Value {
     json!(proofs.iter().map(|p| json!({ "nature": p.nature.as_str(), "kind": p.kind })).collect::<Vec<_>>())
@@ -1149,24 +1157,100 @@ pub(crate) fn state_label(c: &Value) -> String {
 /// port, by its name and the SysEx the device sent back while detected
 /// (`recognition::rank`), best first: id, slug, name, vendor, source tier,
 /// score, and, when its identity block recognised the device, how, the
-/// firmware read from the reply and the drivers matching it equally. The hosted server answers
-/// `POST /v1/detect` with them.
+/// firmware read from the reply and the drivers matching it equally. Three at most, except the
+/// equality of the first one (`Ranked::equally`), given whole, each in the state `tied`. The
+/// hosted server answers `POST /v1/detect` with them.
 pub fn match_port(catalogue: &[crate::recognition::Candidate], port: &str, usb: Option<(u16, u16)>,
                   replies: &[Vec<u8>], order: crate::recognition::TierOrder) -> Vec<Value> {
-    crate::recognition::rank(port, usb, replies, catalogue, 3, order).iter().map(|r| {
-        let c = &catalogue[r.index];
-        let mut out = json!({ "id": c.id, "slug": c.slug, "name": c.name, "vendor": c.vendor, "source_tier": c.tier, "score": r.score });
-        out["proofs"] = proofs_json(&r.proofs);
-        if !r.is_strong() {
-            out["state"] = json!("possible");
-            out["state_label"] = json!(POSSIBLE_LABEL);
-        }
-        if let Some(fw) = r.recognised.as_ref().and_then(|rec| rec.firmware.as_ref()) { out["firmware"] = json!(fw); }
-        if !r.equally.is_empty() {
-            out["equally_matching"] = json!(r.equally.iter().map(|&i| &catalogue[i].id).collect::<Vec<_>>());
+    crate::recognition::rank(port, usb, replies, catalogue, CANDIDATES, order).iter().map(|r| {
+        let mut out = candidate_json(catalogue, r);
+        if r.tied {
+            out["state"] = json!(TIED_STATE);
+            out["state_label"] = json!(TIED_LABEL);
         }
         out
     }).collect()
+}
+
+/// One ranked card as published, before any equality is said.
+fn candidate_json(catalogue: &[crate::recognition::Candidate], r: &crate::recognition::Ranked) -> Value {
+    let c = &catalogue[r.index];
+    let mut out = json!({ "id": c.id, "slug": c.slug, "name": c.name, "vendor": c.vendor, "source_tier": c.tier, "score": r.score });
+    out["proofs"] = proofs_json(&r.proofs);
+    if !r.is_strong() {
+        out["state"] = json!("possible");
+        out["state_label"] = json!(POSSIBLE_LABEL);
+    }
+    if let Some(fw) = r.recognised.as_ref().and_then(|rec| rec.firmware.as_ref()) { out["firmware"] = json!(fw); }
+    if !r.equally.is_empty() {
+        out["equally_matching"] = json!(r.equally.iter().map(|&i| &catalogue[i].id).collect::<Vec<_>>());
+    }
+    out
+}
+
+/// What the cards matched here give to judge the ports of one device together: the evidence of
+/// each card over all its ports, and the cards within the cut of one port at least.
+#[derive(Default)]
+struct LocalRanking {
+    evidence: HashMap<String, crate::recognition::Evidence>,
+    within_cut: HashSet<String>,
+}
+
+impl LocalRanking {
+    /// Every card of `catalogue` matching one port, its evidence added to the device's.
+    fn port(&mut self, catalogue: &[crate::recognition::Candidate], port: &str, usb: Option<(u16, u16)>,
+            replies: &[Vec<u8>], order: crate::recognition::TierOrder) -> Vec<Value> {
+        crate::recognition::rank(port, usb, replies, catalogue, usize::MAX, order).iter().enumerate().map(|(at, r)| {
+            let id = &catalogue[r.index].id;
+            let seen = self.evidence.entry(id.clone()).or_default();
+            *seen = seen.union(r.evidence);
+            if at < CANDIDATES { self.within_cut.insert(id.clone()); }
+            let mut c = candidate_json(catalogue, r);
+            c["kind"] = json!("candidate");
+            c
+        }).collect()
+    }
+
+    /// Judges the equality once over the merged candidates, best first: it is the one of the first
+    /// card, and the cut never stops inside it. When an identity reply recognised that card, only
+    /// the equality is left saying who matches equally.
+    fn judge(&self, merged: &mut Vec<Value>) {
+        let of = |c: &Value| c["id"].as_str().and_then(|id| self.evidence.get(id)).copied().unwrap_or_default();
+        let within = |c: &Value| c["id"].as_str().is_some_and(|id| self.within_cut.contains(id));
+        let first = merged.iter().find(|c| within(c) && has_strong(c))
+            .or_else(|| merged.iter().find(|c| within(c))).map(of).unwrap_or_default();
+        let tied: Vec<String> = merged.iter().filter(|c| first.ties(of(c)))
+            .filter_map(|c| c["id"].as_str().map(str::to_string)).collect();
+        let tied = if tied.len() > 1 { tied } else { Vec::new() };
+        merged.retain(|c| within(c) || tied.iter().any(|id| c["id"] == *id));
+        if !first.by_reply() { return; }
+        for c in merged.iter_mut() {
+            let others: Vec<&String> = tied.iter().filter(|id| c["id"] != **id).collect();
+            if others.len() < tied.len() {
+                c["state"] = json!(TIED_STATE);
+                c["state_label"] = json!(TIED_LABEL);
+                c["equally_matching"] = json!(others);
+            } else if let Some(o) = c.as_object_mut() {
+                o.remove("equally_matching");
+            }
+        }
+    }
+}
+
+/// The equality of the cards of `catalogue` for one device seen on `ports`, when there is one:
+/// the ids of its cards.
+pub(crate) fn tied_cards<'a>(catalogue: &[crate::recognition::Candidate], ports: impl Iterator<Item = &'a String>,
+                             usb: Option<(u16, u16)>, replies: &[Vec<u8>], order: crate::recognition::TierOrder) -> Vec<String> {
+    let mut ranking = LocalRanking::default();
+    let per_port = ports.map(|p| (p.as_str(), ranking.port(catalogue, p, usb, replies, order))).collect();
+    merge_candidates(per_port, Some(&ranking)).iter().filter(|c| c["state"] == TIED_STATE).filter_map(|c| c["id"].as_str().map(str::to_string)).collect()
+}
+
+/// The driver of the learn mode said tied: the label of the equality and its other cards.
+pub(crate) fn say_tied(driver: &mut Value, equality: &[String]) {
+    let others: Vec<&String> = equality.iter().filter(|id| driver["id"] != **id).collect();
+    driver["equally_matching"] = json!(others);
+    driver["state_label"] = json!(TIED_LABEL);
 }
 
 /// What a caller gives to know the requests that recognise devices: asked only when probing.
@@ -1237,11 +1321,11 @@ pub fn detect_capture_held(devices_dir: &Path, capture: &crate::capture::Capture
 /// candidate, at the greatest probability and score of its ports, with the proofs of every port
 /// (each nature and kind once, naming the port that gave it); the entry of a port with a strong
 /// proof leads, so it beats the name alone of the others. The greatest probability first, the
-/// devices without one after, then the best score.
-fn merge_candidates(found: &[crate::detect::Probed], per_port: Vec<(usize, Vec<Value>)>) -> Vec<Value> {
+/// devices without one after, then the best score. `local`, for the cards matched here, judges
+/// their equality over all the ports.
+fn merge_candidates(per_port: Vec<(&str, Vec<Value>)>, local: Option<&LocalRanking>) -> Vec<Value> {
     let mut merged: Vec<Value> = Vec::new();
-    for (i, candidates) in per_port {
-        let port = found[i].label();
+    for (port, candidates) in per_port {
         for mut c in candidates {
             let proofs: Vec<Value> = c["proofs"].as_array().cloned().unwrap_or_default().into_iter()
                 // The service names the port of a proof; one found here was given by this port.
@@ -1270,10 +1354,6 @@ fn merge_candidates(found: &[crate::detect::Probed], per_port: Vec<(usize, Vec<V
             merged[at] = base;
         }
     }
-    // A device recognised by a strong proof is not also offered as a guess on a name.
-    if merged.iter().any(has_strong) {
-        merged.retain(has_strong);
-    }
     let weight = |c: &Value| (c["probability"].as_f64().unwrap_or(f64::NEG_INFINITY), c["score"].as_u64());
     merged.sort_by(|a, b| {
         let ((pa, sa), (pb, sb)) = (weight(a), weight(b));
@@ -1285,6 +1365,13 @@ fn merge_candidates(found: &[crate::detect::Probed], per_port: Vec<(usize, Vec<V
             if let Some(o) = c.as_object_mut() { o.remove("state"); }
         }
         c["state_label"] = json!(label);
+    }
+    if let Some(local) = local {
+        local.judge(&mut merged);
+    }
+    // A device recognised by a strong proof is not also offered as a guess on a name.
+    if merged.iter().any(has_strong) {
+        merged.retain(has_strong);
     }
     merged
 }
@@ -1303,18 +1390,19 @@ fn detection_report(index: &DeviceIndex, answers: &[Value], by_file: bool, probe
                     found: Vec<crate::detect::Probed>, faults: Vec<crate::device::DeviceFault>,
                     plan: &[crate::recognition::PortSends], order: crate::recognition::TierOrder) -> Result<Value, String> {
     let offline = answers.is_empty();
-    let mut matched: Vec<Vec<Value>> = if offline {
-        let catalogue = hardware_candidates(index);
-        found.iter().map(|d| match_port(&catalogue, d.label(), d.usb, &d.replies, order).into_iter().map(|mut c| { c["kind"] = json!("candidate"); c }).collect()).collect()
-    } else {
-        (0..found.len()).map(|i| answers.get(i).map(port_answer).unwrap_or_default()).collect()
-    };
+    let catalogue = if offline { hardware_candidates(index) } else { Vec::new() };
+    let mut matched: Vec<Vec<Value>> = (0..found.len()).map(|i| answers.get(i).map(port_answer).unwrap_or_default()).collect();
+    matched.resize_with(found.len(), Vec::new);
     // One answer per device: the ports of a device are judged together, a candidate keeping the
     // proofs of every port, each naming the port that gave it.
     let devices: Vec<Value> = crate::detect::group_probed(&found).into_iter().map(|group| {
-        let mut per_port: Vec<(usize, Vec<Value>)> = Vec::new();
+        let mut per_port: Vec<(&str, Vec<Value>)> = Vec::new();
+        let mut ranking = LocalRanking::default();
         let mut unlisted: Vec<Value> = Vec::new();
         for &i in &group {
+            if offline {
+                matched[i] = ranking.port(&catalogue, found[i].label(), found[i].usb, &found[i].replies, order);
+            }
             let (mut candidates, mut more): (Vec<Value>, Vec<Value>) =
                 std::mem::take(&mut matched[i]).into_iter().partition(|c| c["kind"] == "candidate");
             if found[i].client_kind == crate::detect::ClientKind::User {
@@ -1322,9 +1410,9 @@ fn detection_report(index: &DeviceIndex, answers: &[Value], by_file: bool, probe
                 more.clear();
             }
             for u in more { if !unlisted.contains(&u) { unlisted.push(u); } }
-            per_port.push((i, candidates));
+            per_port.push((found[i].label(), candidates));
         }
-        let mut candidates = merge_candidates(&found, per_port);
+        let mut candidates = merge_candidates(per_port, offline.then_some(&ranking));
         for c in candidates.iter_mut() {
             c["device"] = c["id"].clone();
             if let Some(e) = c["device"].as_str().and_then(|id| index.find(id)) {
@@ -1340,8 +1428,8 @@ fn detection_report(index: &DeviceIndex, answers: &[Value], by_file: bool, probe
         let main = proof_port.and_then(|n| group.iter().copied().find(|&i| found[i].label() == n)).unwrap_or(group[0]);
         let d = &found[main];
         // A run command needs a strong proof and no rival holding one too: of the service's
-        // devices any other, of the cards matched here one of equal score.
-        let driver = candidates.first().filter(|first| has_strong(first)
+        // devices any other, of the cards matched here one of equal score or of its equality.
+        let driver = candidates.first().filter(|first| has_strong(first) && first["state"] != TIED_STATE
             && !candidates[1..].iter().any(|o| has_strong(o) && (!offline || o["score"] == first["score"])))
             .and_then(|c| if by_file { c["file"].as_str() } else { c["device"].as_str() });
         let run_command = match (driver, d.out_index) {

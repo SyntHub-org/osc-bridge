@@ -80,6 +80,14 @@ Three tools link devices of a running orchestrator, reached by its UDP address (
 
 The `detect` report and `detect_hardware` (without `learn`) return one element per device: the ports sharing an ALSA client number (else a client name) are one device, as in the learn mode. An element lists `ports`, each `{port, out_port, in_port}` in the order of the system; its `port`, `out_port`, `in_port` and `run_command` (`--out-port`, `--in-port`) are those of the port that gave the strong proof, else the first. The candidates are computed over all the ports by one formula: a strong proof on one port beats the name alone of the others, and a device with a strong proof lists no candidate resting on a name only. The command prints `port N of <client>` for a device of several ports. `detect::group_probed(found)` is the grouping.
 
+### Firmwares that answer alike
+
+Two cards are in an equality when the identity reply recognises both with the same proofs: the natures and kinds published, the port recognised by `identity.ports`, the USB id, the reply to the maker's own request, and how the version read compares with the card's (same, other, unknown). The points of a name or a slug found in the port order the cards without telling them apart, and so does the length of the reply text a card declares. The equality that counts is the one of the first card of the ranking (`recognition::rank`).
+
+Each card of that equality carries `state: "tied"`, `state_label: "several firmwares answer alike, confirm yours"` and, in `equally_matching`, the ids of all the others of the equality; its `proofs` are those of any card. All of them are candidates, whatever their number: without an equality, `mcp::match_port` returns three candidates at most. A card outside the equality keeps its `state` and `state_label`. When an identity reply recognises the first card, no card outside its equality carries `equally_matching`; otherwise (USB ids or port name alone) a recognised card lists there the other recognised cards of the same score, and the states are those of their proofs.
+
+Offline, `detect` and `detect_hardware` judge the equality once per device, on the proofs of each card gathered from all its ports: a card that one more proof, from any port, puts first alone is not in an equality, and two cards that get the same one are in an equality with each other alone. No card of an equality is said "recognised", the text names each under the label, and `run_command` is null. In learn mode, a local `driver` in an equality carries the label and `equally_matching` instead of "recognised".
+
 ### The proofs of a detection
 
 A candidate of `detect`, of the learn mode and of `detect_hardware` carries `proofs`, a list of `{nature, kind}` (in `detect` each also names the `port` that gave it) (it replaces `recognised_by`, removed), also printed as "because: …". The library publishes `recognition::Nature` (`Strong`, `Medium`, `Weak`) and `recognition::Proof` (`nature`, `kind`). `score` stays the ranking weight of a candidate; it is no probability.
@@ -88,7 +96,7 @@ A candidate of `detect`, of the learn mode and of `detect_hardware` carries `pro
 
 | Nature | Kinds | What it allows |
 |---|---|---|
-| strong | `identity reply` (recognised by the card), `usb id` (declared by the card); the service's confirmed fingerprint | the device is "recognised"; a run command is proposed when no rival holds a strong proof too (two rivals: no command, both shown with their proofs) |
+| strong | `identity reply` (recognised by the card), `usb id` (declared by the card); the service's confirmed fingerprint | the device is "recognised", unless it is in an equality of firmwares that answer alike; a run command is proposed when no rival holds a strong proof too (two rivals: no command, both shown with their proofs) |
 | medium | `maker` (the maker of the identity reply) | the candidate is shown with its proof; no recognition by itself |
 | weak | `name` | at most "possible, to confirm" (`state: "possible"`), no run command, never the answer of a port |
 

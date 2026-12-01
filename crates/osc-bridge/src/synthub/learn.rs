@@ -10,7 +10,7 @@ use super::online::{Online, Settings};
 use crate::capture::Capture;
 use crate::detect::{client_key, client_kind, observe, usb_cards, usb_of_port, ClientKey, ClientKind};
 use crate::mcp::{content_structured, hardware_candidates, is_possible, proofs_json, slugify, software_cards_only,
-                 state_label, unlisted_text, DeviceIndex, McpOptions};
+                 say_tied, state_label, tied_cards, unlisted_text, DeviceIndex, McpOptions};
 pub use crate::midi_port::{Heard, Unit, Wire};
 use crate::recognition::{parse_identity_reply, IDENTITY_REQUEST};
 
@@ -483,6 +483,9 @@ pub fn learn_report(learned: &[(Unit, Learned)], catalogue: &DeviceIndex, listen
         let local = d.inputs.iter().chain(&d.outputs).filter(|_| !program)
             .find_map(|p| crate::recognition::rank(p, d.usb, &replies, &candidates, 1, order).into_iter().find(|r| r.is_strong()))
             .map(|r| (&candidates[r.index], proofs_json(&r.proofs)));
+        let equality = if program { Vec::new() } else {
+            tied_cards(&candidates, d.inputs.iter().chain(&d.outputs), d.usb, &replies, order)
+        };
         let named: Vec<Value> = match service {
             ServiceMatches::Answered(all) => all.get(at).cloned().unwrap_or_default(),
             _ => Vec::new(),
@@ -506,6 +509,9 @@ pub fn learn_report(learned: &[(Unit, Learned)], catalogue: &DeviceIndex, listen
                 .unwrap_or_else(|| json!({ "id": c.id, "name": c.name }));
             driver["proofs"] = proofs;
             driver["state_label"] = json!(state_label(&driver));
+            if equality.contains(&c.id) {
+                say_tied(&mut driver, &equality);
+            }
             driver
         });
         let driver = remote.or(local);
