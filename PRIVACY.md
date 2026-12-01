@@ -22,19 +22,20 @@ other users and agents fixed and confirmed them:
   what your devices answered them (maker, model, firmware, and any other
   SysEx a device sent while being asked), so the server names the matching
   drivers; **listing devices** sends the search words and filters. These
-  requests present your machine's anonymous account (see below). Of detection and of driver fetches the server
-  keeps counters only, with no visitor, account, address or time of day
-  attached: per driver, how many times it was fetched each day; per device
-  name asked for, how many times it was found or missing; per MIDI port
-  name (lower case, without its numbers), how many times it was seen,
-  whether the device identified itself, and which driver came first, or
-  none. It learns which drivers are used and which devices are missing,
-  never who uses what. Its general request log names only the kind of
-  request (`/api/v1/devices/…`, `/v1/devices/…`, `/v1/detect`, a search),
-  never the driver, device or ports. A search is different: it is kept with
-  its words and filters, tied to the visitor, never to your address. What
-  the server keeps of the calls your copy forwards, and for how long, is
-  written under *Visits and activity* below.
+  requests present your machine's anonymous account (see below). For its usage
+  figures, of detection and of driver fetches the server keeps counters only,
+  with no visitor, account, address or time of day attached: per driver, how
+  many times it was fetched each day; per device name asked for, how many
+  times it was found or missing; per MIDI port name (lower case, without its
+  numbers), how many times it was seen, whether the device identified itself,
+  and which driver came first, or none. It learns which drivers are used and
+  which devices are missing; these counters never say who uses what. Its
+  general request log names only the kind of request (`/api/v1/devices/…`,
+  `/v1/devices/…`, `/v1/detect`, a search), never the driver, device or ports.
+  The security record described under *Your address* is apart. A search is
+  different: it is kept with its words and filters, tied to the visitor, never
+  to your address. What the server keeps of the calls your copy forwards, and
+  for how long, is written under *Visits and activity* below.
 - **Reading the routes of a device without settings** is such a forwarded
   call: when the device is not private, your copy runs without
   `--devices-dir` and its driver has no route (no command, CC/NRPN
@@ -50,9 +51,13 @@ other users and agents fixed and confirmed them:
   made, after asking you), it is published under CC BY-SA 4.0 with a
   pseudonym for its author — never your account id. You can withdraw it
   (`withdraw_preset`).
-- **Never sent:** your MIDI ports, your devices' traffic, your files. Your
-  address is never kept: the server records a fingerprint of it instead
-  (see *Visits and activity* below).
+- **Never sent:** your MIDI ports, your devices' traffic, your files.
+- **Your address:** for security (our legitimate interest in protecting the
+  service from abuse), the server keeps the address each request comes from
+  for 30 days, with your account when the request carries one, your visitor
+  fingerprint, the page or tool asked for and your program's signature, then
+  erases it. An address blocked for abuse is kept for as long as the block
+  lasts. Backups of the server follow their own retention.
 
 Sharing is on by default, and you choose what to keep to yourself in a
 settings file, `<config>/osc-bridge/settings.toml` (`~/.config` on Linux,
@@ -133,14 +138,15 @@ with its outcome, its duration and, when it failed, the error message,
 shortened to its first characters; a search is kept with its words and
 filters. This holds on every surface, with or without an account: a copy
 that sends no account is recorded too. Each of these records is tied to the
-visitor — the fingerprint below — and never to your address. You appear in
-it only as a **fingerprint of your address**, computed
-with a secret key kept on the server: the same address always gives the same
-fingerprint, so visits that come back can be counted, but the address itself
-is never written and cannot be read back from it. An IPv6 address is
-fingerprinted by its network (its first half), which a home's devices share. The site sets no cookie for
-this and keeps nothing in your browser. These records stay on the server and
-are read only by its administrator.
+visitor — the fingerprint below — and never to your address. You appear in it
+only as a **fingerprint of your address**, computed with a secret key kept on
+the server: the same address always gives the same fingerprint, so visits that
+come back can be counted, but the address is not written in these records and
+cannot be read back from the fingerprint. The address itself is kept apart,
+for 30 days, for security (see *Your address* above). An IPv6 address is
+fingerprinted by its network (its first half), which a home's devices share.
+The site sets no cookie for this and keeps nothing in your browser. These
+records stay on the server and are read only by its administrator.
 
 The server keeps this detail (each call, search and visit, with its visitor)
 for 6 months, then deletes it. Beyond that only each day's totals remain,
