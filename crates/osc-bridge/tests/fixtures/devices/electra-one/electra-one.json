@@ -3,7 +3,7 @@
   "device": {
     "name": "Electra One MK2",
     "vendor": "Electra One",
-    "device_id": [],
+    "sysex_product_id": [],
     "osc_prefix": "/electra1",
     "rate_limit_hz": 0
   },

@@ -3,7 +3,7 @@
   "device": {
     "name": "Launch Control XL 3",
     "vendor": "Novation",
-    "device_id": [
+    "sysex_product_id": [
       2,
       21
     ],

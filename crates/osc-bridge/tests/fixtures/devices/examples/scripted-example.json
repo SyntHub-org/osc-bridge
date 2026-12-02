@@ -3,7 +3,7 @@
   "device": {
     "name": "Scripted Example",
     "vendor": "osc-bridge",
-    "device_id": [],
+    "sysex_product_id": [],
     "osc_prefix": "/example",
     "rate_limit_hz": 0
   },

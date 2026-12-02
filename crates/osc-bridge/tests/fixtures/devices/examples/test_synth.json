@@ -3,7 +3,7 @@
   "device": {
     "name": "Test Synth",
     "vendor": "osc-bridge",
-    "device_id": [],
+    "sysex_product_id": [],
     "osc_prefix": "/test_synth"
   },
   "sysex": {

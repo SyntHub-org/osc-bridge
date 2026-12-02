@@ -3,7 +3,7 @@
   "device": {
     "name": "Bass Station II",
     "vendor": "Novation",
-    "device_id": [],
+    "sysex_product_id": [],
     "osc_prefix": "/bass_station_ii",
     "rate_limit_hz": 1000
   },

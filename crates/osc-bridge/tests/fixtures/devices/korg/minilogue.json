@@ -3,7 +3,7 @@
   "device": {
     "name": "minilogue",
     "vendor": "KORG",
-    "device_id": [],
+    "sysex_product_id": [],
     "osc_prefix": "/minilogue",
     "rate_limit_hz": 1000
   },

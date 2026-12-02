@@ -3,7 +3,7 @@
   "device": {
     "name": "DRM1 MKIV",
     "vendor": "Vermona",
-    "device_id": [],
+    "sysex_product_id": [],
     "osc_prefix": "/drm1_mkiv",
     "rate_limit_hz": 1000
   },

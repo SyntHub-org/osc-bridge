@@ -734,7 +734,7 @@ dependencies = [
 [[package]]
 name = "osd"
 version = "0.6.0"
-source = "git+https://github.com/roomi-fields/open-synth-descriptors?rev=d3a51ee7a0a04cc87a0a86b25527f5104d3dcc58#d3a51ee7a0a04cc87a0a86b25527f5104d3dcc58"
+source = "git+https://github.com/roomi-fields/open-synth-descriptors?rev=d636f01b3e4292f108a1a1d93a87ca0c501d340d#d636f01b3e4292f108a1a1d93a87ca0c501d340d"
 dependencies = [
  "regex-syntax",
  "serde_json",
@@ -744,7 +744,7 @@ dependencies = [
 [[package]]
 name = "osd-formats"
 version = "0.6.0"
-source = "git+https://github.com/roomi-fields/open-synth-descriptors?rev=d3a51ee7a0a04cc87a0a86b25527f5104d3dcc58#d3a51ee7a0a04cc87a0a86b25527f5104d3dcc58"
+source = "git+https://github.com/roomi-fields/open-synth-descriptors?rev=d636f01b3e4292f108a1a1d93a87ca0c501d340d#d636f01b3e4292f108a1a1d93a87ca0c501d340d"
 dependencies = [
  "osd",
  "serde_json",

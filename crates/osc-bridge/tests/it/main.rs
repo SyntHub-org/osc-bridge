@@ -36,6 +36,7 @@ mod electra_one_driver;
 mod identity_request_fault;
 mod identity_usb_only;
 mod install_export_fetch;
+mod inspect_sysex_product_id;
 mod isolated_config;
 mod midi_opening;
 mod midi_through_opener;

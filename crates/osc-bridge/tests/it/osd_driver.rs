@@ -179,7 +179,8 @@ fn the_signs_a_device_gives_of_itself_are_kept_as_written() {
     let id: &osd::Identity = dev.identity.as_ref().unwrap();
     let usb = osc_bridge::device::kept(&id.usb).unwrap();
     assert_eq!(usb.iter().map(|u| (u.vendor_id, u.product_id)).collect::<Vec<_>>(), [(4661, 22136), (1, 2)]);
-    assert_eq!(id.sends, None, "0.7 removes identity.sends");
+    let sends = id.sends.as_ref().and_then(|s| s.as_ref()).expect("identity.sends survives the conversion");
+    assert_eq!((sends.active_sensing, sends.clock), (Some(true), Some(false)));
 }
 
 #[test]

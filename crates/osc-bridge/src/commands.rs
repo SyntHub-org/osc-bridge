@@ -83,7 +83,7 @@ pub fn inspect(path: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Result<
     writeln!(out, "OSC prefix: {}", d.osc_prefix)?;
     let maker = dev.identity.as_ref().map(|i| crate::device::kept_list(&i.manufacturer_id)).unwrap_or_default();
     writeln!(out, "MID:      {}", hex_vec(maker))?;
-    writeln!(out, "Dev id:   {}", hex_vec(d.device_id.as_deref().unwrap_or_default()))?;
+    writeln!(out, "Dev id:   {}", hex_vec(d.sysex_product_id.as_deref().unwrap_or_default()))?;
     writeln!(out, "Rate limit: {:?} Hz", d.rate_limit_hz)?;
     let commands = dev.commands.as_deref().unwrap_or_default();
     writeln!(out, "Commands: {} entries", commands.len())?;

@@ -3,7 +3,7 @@
   "device": {
     "name": "Model Samples",
     "vendor": "Elektron",
-    "device_id": [],
+    "sysex_product_id": [],
     "osc_prefix": "/model_samples",
     "rate_limit_hz": 1000
   },
