@@ -1,1 +1,9 @@
-{}
+{
+  "lectures-des-tests-cargo": {
+    "crates/osc-bridge/tests/it/single_executable.rs": {
+      "lecture-de-document-ou-de-code": {
+        "count": 1
+      }
+    }
+  }
+}

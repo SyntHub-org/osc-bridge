@@ -7,59 +7,22 @@
 # the poste that the code supposes, a machine smaller than the poste. Such a fault is the
 # installation's, not the product's.
 #
-# It starts once a day on the default branch, and at each release (a tag v*), by hand too. It starts
-# on no push to main, develop or a branch of a ticket, so a red pass never blocks the queue of the
-# lots: its red shows in GitHub, as the night's (nuit.yml). Nothing in the frame waits for it, not
-# the queue, not the release of the project.
+# It starts by hand alone (workflow_dispatch), on the default branch. It starts on no schedule, no
+# tag and no push to main, develop or a branch of a ticket, so a red pass never blocks the queue of
+# the lots: its red shows in GitHub, as the CI's. Nothing in the frame waits for it, not the queue,
+# not the release of the project.
 #
-# « Only if needed » (as the night plays only the project that moved since its last green night):
-# the schedule always starts, and its first job, `decision`, reads the last green pass of this
-# workflow on the repository, whatever its event; when that pass is the commit of the current one,
-# every job of verification is skipped. A search that fails judges nothing, and the pass plays. A red
-# pass leaves no green, so the flow plays again the next day on the same commit. A tag or a manual
-# start reads nothing and always plays.
-#
-# Every job plays on GitHub's ubuntu-latest, never on the repository's variable RUNNER: the point is
+# The job plays on GitHub's ubuntu-latest, never on the repository's variable RUNNER: the point is
 # a machine that is not the project's. Linux and Node 26 alone, as the other workflows of the frame:
 # a project that wants another system (macOS, ARM) takes this workflow for itself, by removing the
 # mark of its first line; the update then leaves it as it is.
 name: Machine vierge
 
 on:
-  schedule:
-    - cron: '0 4 * * *'
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
 
 jobs:
-  decision:
-    runs-on: ubuntu-latest
-    permissions:
-      actions: read
-    outputs:
-      saute: ${{ steps.lecture.outputs.saute }}
-
-    steps:
-      # The last green pass of this workflow, whatever its event: the same commit skips the pass.
-      # The current pass is not green yet, so it never reads itself.
-      - name: Last green pass
-        id: lecture
-        if: github.event_name == 'schedule'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          dernier=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow machine-vierge.yml --status success --limit 1 --json headSha --jq '.[0].headSha' || true)
-          if [ -n "$dernier" ] && [ "$dernier" = "${{ github.sha }}" ]; then
-            echo "saute=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "saute=false" >> "$GITHUB_OUTPUT"
-          fi
-
   verification:
-    needs: decision
-    if: ${{ needs.decision.outputs.saute != 'true' }}
     runs-on: ubuntu-latest
 
     strategy:

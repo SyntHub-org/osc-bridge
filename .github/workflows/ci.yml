@@ -14,8 +14,8 @@ on:
   # A release plays the CI on the tagged commit before it publishes.
   workflow_call:
 
-# One run at a time on the runner of the project for this repository, the CI of the day and the night
-# (nuit.yml): a run that waits is never cancelled by the next one.
+# One run at a time on the runner of the project for this repository, the CI of the day: a run that waits is never
+# cancelled by the next one.
 concurrency:
   group: pc2
   cancel-in-progress: false
@@ -149,6 +149,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: tranche-${{ matrix.node-version }}-${{ matrix.tranche }}
+          # A job replayed replaces the artifact of its former attempt: the merge reads the last one.
+          overwrite: true
           path: .vitest-reports/
           include-hidden-files: true
           # A pass with no test file writes none.
