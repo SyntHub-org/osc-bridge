@@ -1,0 +1,125 @@
+{
+  "note": "Copy of the definitions the SyntHub service publishes (its tool reference) for the three tools the link falls back on.",
+  "tools": [
+    {
+      "name": "get_trust",
+      "description": "How far a driver has been confirmed by people who used it, per firmware: its status, and the same per OSC address. Check it before relying on a driver.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device": {
+            "type": "string",
+            "description": "Driver id or OSC prefix."
+          }
+        },
+        "required": [
+          "device"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "device": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "addresses": {
+            "type": "array"
+          }
+        },
+        "required": [
+          "device",
+          "status",
+          "addresses"
+        ]
+      }
+    },
+    {
+      "name": "submit_fix",
+      "description": "Propose a correction to a driver: a corrected sheet, published once 3 signed-in people validate it, under the licence of the sheet.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "device": {
+            "type": "string",
+            "description": "Driver id or OSC prefix."
+          },
+          "sheet": {
+            "type": "object",
+            "description": "The corrected driver sheet."
+          },
+          "base": {
+            "type": "string",
+            "description": "The version of the driver the correction starts from."
+          },
+          "firmware": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "device",
+          "sheet",
+          "base"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "contribution": {
+            "type": "integer"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "contribution",
+          "status"
+        ]
+      }
+    },
+    {
+      "name": "get_contribution",
+      "description": "Where one of your contributions stands, and why.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      }
+    }
+  ]
+}

@@ -39,6 +39,14 @@ pub struct FakeSynthHub {
     /// What every forwarded tool call is answered with, as an HTTP status and a body; absent, a
     /// result of one text, `relayed`.
     pub tool_answer: Arc<Mutex<Option<(u16, Value)>>>,
+    /// The tools the service publishes at `tools/list`; absent, its answer to the list carries no tools.
+    pub tools: Arc<Mutex<Option<Vec<Value>>>>,
+    /// How many `tools/list` requests the service received.
+    pub list_requests: Arc<Mutex<usize>>,
+    /// How long the service takes to answer `tools/list`, in milliseconds.
+    pub list_delay_ms: Arc<Mutex<u64>>,
+    /// What `GET /v1/trust` answers.
+    pub trust: Arc<Mutex<Value>>,
 }
 
 impl FakeSynthHub {
@@ -53,6 +61,11 @@ impl FakeSynthHub {
         let relayed = forwarded.clone();
         let tool_answer = Arc::new(Mutex::new(None::<(u16, Value)>));
         let answering = tool_answer.clone();
+        let tools = Arc::new(Mutex::new(None::<Vec<Value>>));
+        let list_requests = Arc::new(Mutex::new(0usize));
+        let list_delay_ms = Arc::new(Mutex::new(0u64));
+        let trust = Arc::new(Mutex::new(serde_json::json!({ "devices": {} })));
+        let (listed, counted, delayed, trusted) = (tools.clone(), list_requests.clone(), list_delay_ms.clone(), trust.clone());
         std::thread::spawn(move || {
             for mut req in server.incoming_requests() {
                 let url = req.url().to_string();
@@ -68,10 +81,20 @@ impl FakeSynthHub {
                     let mut sent = String::new();
                     std::io::Read::read_to_string(req.as_reader(), &mut sent).unwrap();
                     let rpc: Value = serde_json::from_str(&sent).unwrap();
-                    relayed.lock().unwrap().push(rpc["params"].clone());
-                    let (status, body) = answering.lock().unwrap().clone().unwrap_or_else(|| (200,
-                        serde_json::json!({ "jsonrpc": "2.0", "id": 1, "result": { "content": [{ "type": "text", "text": "relayed" }] } })));
-                    (status, body.to_string().into_bytes(), None)
+                    if rpc["method"] == "tools/list" {
+                        *counted.lock().unwrap() += 1;
+                        std::thread::sleep(std::time::Duration::from_millis(*delayed.lock().unwrap()));
+                        let result = match listed.lock().unwrap().clone() {
+                            Some(tools) => serde_json::json!({ "tools": tools }),
+                            None => serde_json::json!({ "content": [{ "type": "text", "text": "relayed" }] }),
+                        };
+                        (200, serde_json::json!({ "jsonrpc": "2.0", "id": rpc["id"], "result": result }).to_string().into_bytes(), None)
+                    } else {
+                        relayed.lock().unwrap().push(rpc["params"].clone());
+                        let (status, body) = answering.lock().unwrap().clone().unwrap_or_else(|| (200,
+                            serde_json::json!({ "jsonrpc": "2.0", "id": 1, "result": { "content": [{ "type": "text", "text": "relayed" }] } })));
+                        (status, body.to_string().into_bytes(), None)
+                    }
                 } else if url == "/v1/librarian" {
                     // The synths the librarian knows: one, whose messages ask nothing of a port.
                     (200, serde_json::json!({ "synths": [{ "synth": "acme-box", "name": "Acme Box", "detect": [], "detect_wait_ms": 100 }] })
@@ -91,7 +114,7 @@ impl FakeSynthHub {
                         }
                         Err(_) => (404, b"not found\n".to_vec(), None),
                     },
-                    None if url == "/v1/trust" => (200, br#"{"devices":{}}"#.to_vec(), None),
+                    None if url == "/v1/trust" => (200, trusted.lock().unwrap().to_string().into_bytes(), None),
                     // A device's variants by its slug: the Acme one only.
                     None => match url.strip_prefix("/v1/devices/").filter(|s| root.join(format!("acme/{s}.json")).is_file()) {
                         Some(slug) => (200, serde_json::json!({ "best": format!("acme/{slug}"),
@@ -111,7 +134,7 @@ impl FakeSynthHub {
                 let _ = req.respond(resp);
             }
         });
-        Self { base, requests, forwarded, tool_answer }
+        Self { base, requests, forwarded, tool_answer, tools, list_requests, list_delay_ms, trust }
     }
 
     /// The requests received so far for driver files (`/api/v1/devices/…`).

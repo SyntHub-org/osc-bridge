@@ -568,6 +568,16 @@ impl Online {
         }
     }
 
+    /// The tools the server publishes at its `tools/list`, as it gives them, read under `user`.
+    pub fn list_tools(&self, user: &str) -> Result<Vec<Value>> {
+        let rpc = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+        let (status, v) = self.post(&format!("/u/{user}/mcp"), &rpc)?;
+        match v["result"]["tools"].as_array() {
+            Some(tools) => Ok(tools.clone()),
+            None => bail!("the server's tool list does not read (HTTP {status})"),
+        }
+    }
+
     /// Attach a preview (`audio` or `image`) to a preset the account shared.
     pub fn upload(&self, user: &str, preset: &str, kind: &str, bytes: &[u8]) -> Result<()> {
         let path = format!("/u/{user}/v1/presets/{preset}/{kind}");

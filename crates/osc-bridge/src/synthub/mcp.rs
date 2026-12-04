@@ -34,12 +34,36 @@ struct Link {
     /// Devices the user keeps private on this machine (ids, slugs or `vendor/*`, see
     /// `Settings`): nothing about them is sent.
     private: Vec<String>,
+    /// What the service publishes for the relayed tools, read once per session at the first
+    /// `tools/list`; empty when it could not be read in time.
+    published: std::sync::OnceLock<Vec<Value>>,
 }
+
+/// How long a `tools/list` waits for the service's list before it serves the copy's own.
+const LIST_WAIT: Duration = Duration::from_secs(3);
 
 impl Link {
     fn new(base: &str) -> Self {
         Self { client: Online::new(base), user: std::sync::Mutex::new(None), trust: std::sync::RwLock::new(Value::Null),
-               private: Vec::new() }
+               private: Vec::new(), published: std::sync::OnceLock::new() }
+    }
+
+    /// The definitions the service publishes for the relayed tools: its list is read on the first
+    /// call, waited for up to `LIST_WAIT`, and not asked again this session.
+    fn published(self: &std::sync::Arc<Self>) -> &[Value] {
+        self.published.get_or_init(|| {
+            let (send, receive) = std::sync::mpsc::channel();
+            let link = self.clone();
+            std::thread::spawn(move || {
+                let read = link.user(false).and_then(|user| link.client.list_tools(&user).map_err(|e| e.to_string()));
+                let _ = send.send(read);
+            });
+            match receive.recv_timeout(LIST_WAIT) {
+                Ok(Ok(tools)) => tools.into_iter().filter(|t| t["name"].as_str().is_some_and(|n| FORWARDED_TOOLS.contains(&n))).collect(),
+                Ok(Err(e)) => { eprintln!("SyntHub tool list not read ({e}): the copy's own definitions"); Vec::new() }
+                Err(_) => { eprintln!("SyntHub tool list too slow: the copy's own definitions"); Vec::new() }
+            }
+        })
     }
 
     /// The account, issued by the server on first use; `forget` replaces one
@@ -179,8 +203,8 @@ pub fn serve_with_midi(opts: McpOptions, base: &str, cache: Option<PathBuf>, pri
 }
 
 /// The reply of the link to one JSON-RPC message: its tools are offered beside the local ones.
-fn handle_request_with(req: &Value, opts: &McpOptions, index: &DeviceIndex, link: &Link, open: crate::midi_port::Opener) -> Option<Value> {
-    crate::mcp::rpc_reply(req, &tool_names(opts), tools_list, |name, args| call_tool_with(name, args, opts, index, link, open))
+fn handle_request_with(req: &Value, opts: &McpOptions, index: &DeviceIndex, link: &std::sync::Arc<Link>, open: crate::midi_port::Opener) -> Option<Value> {
+    crate::mcp::rpc_reply(req, &tool_names(opts), || tools_list(link), |name, args| call_tool_with(name, args, opts, index, link, open))
 }
 
 /// The local tools and the link's.
@@ -193,10 +217,23 @@ fn linked_tool_names() -> impl Iterator<Item = &'static str> {
     FORWARDED_TOOLS.iter().copied().chain(["take_sound", "load_preset"])
 }
 
-fn tools_list() -> Value {
+/// The tools offered: the local ones, then the link's, each relayed tool as the service publishes it
+/// when its list was read, as the copy defines it otherwise.
+fn tools_list(link: &std::sync::Arc<Link>) -> Value {
     let mut all = crate::mcp::local_tool_schemas();
     if let (Some(tools), Some(linked)) = (all["tools"].as_array_mut(), linked_tool_schemas()["tools"].as_array()) {
-        tools.extend(linked.iter().cloned());
+        let published = link.published();
+        tools.extend(linked.iter().map(|own| {
+            let Some(theirs) = published.iter().find(|t| t["name"] == own["name"]) else { return own.clone() };
+            let mut def = own.clone();
+            for key in ["description", "inputSchema", "outputSchema"] {
+                match theirs.get(key) {
+                    Some(v) => def[key] = v.clone(),
+                    None => { if let Some(o) = def.as_object_mut() { o.remove(key); } }
+                }
+            }
+            def
+        }));
     }
     all
 }
@@ -214,8 +251,9 @@ fn call_tool_with(name: &str, args: &Value, opts: &McpOptions, index: &DeviceInd
         if let Some(id) = private_device(index, &link.private, args) {
             if name == "get_trust" {
                 let trust = link.trust.read().map(|t| t["devices"][&id].clone()).unwrap_or(Value::Null);
-                let structured = json!({ "device": id, "private": true,
-                    "overall": if trust.is_null() { json!({ "status": "unreported" }) } else { trust } });
+                let structured = json!({ "device": id,
+                    "status": trust["status"].as_str().unwrap_or("unreported"),
+                    "addresses": trust.get("addresses").filter(|a| a.is_array()).cloned().unwrap_or_else(|| json!([])) });
                 return Ok(content_structured(&format!("{id} is private on this machine: trust as fetched when osc-bridge \
                     started, nothing asked of the server.\n{}", serde_json::to_string_pretty(&structured).unwrap_or_default()), structured));
             }
@@ -634,11 +672,11 @@ pub fn linked_tool_schemas() -> Value {
             },
             {
                 "name": "get_trust",
-                "description": "How far a driver has been confirmed by people who used it, per firmware: status (unreported, unconfirmed, usage-verified, firmware-dependent, failing, disputed), how many users report it works / fails / partly works, each firmware's own status, the device identities seen for each firmware, and the same per OSC address. needs_firmware: true means reports disagree and some have no firmware — identify the device before reporting (see learn). Check it before relying on a driver, together with its source_tier.",
+                "description": "How far a driver has been confirmed by people who used it, per firmware: its status, and the same per OSC address. Check it before relying on a driver.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "device": { "type": "string", "description": "Driver id (e.g. 'korg/minilogue') or OSC prefix, from list_devices." }
+                        "device": { "type": "string", "description": "Driver id or OSC prefix." }
                     },
                     "required": ["device"],
                     "additionalProperties": false
@@ -647,10 +685,10 @@ pub fn linked_tool_schemas() -> Value {
                     "type": "object",
                     "properties": {
                         "device": { "type": "string" },
-                        "overall": { "type": "object" },
-                        "addresses": { "type": "object" }
+                        "status": { "type": "string" },
+                        "addresses": { "type": "array" }
                     },
-                    "required": ["device", "overall", "addresses"]
+                    "required": ["device", "status", "addresses"]
                 },
                 "annotations": {
                     "title": "Get a driver's trust",
@@ -683,7 +721,7 @@ pub fn linked_tool_schemas() -> Value {
             },
             {
                 "name": "submit_driver",
-                "description": "Contribute a driver for a device the catalogue lacks (or a better one): the full driver file as a JSON object, in the Open Synth Descriptors format (device.name, device.vendor, device.osc_prefix, and cc_params / params / commands / triggers — see https://synthub.roomi-fields.com/osd/). It is checked, then merged into the SyntHub catalogue by the merge job if it parses, lints and passes the tests, as its own file of source 'contributed'. Say where the data comes from (manual page, tested on the device). A first driver for a device with no driver: build it from the mappings sent with report_mapping, naming the device by the vendor and model its fingerprint was shared with, and give its source and its licence (e.g. 'mapped on the device by report_mapping; license CC0-1.0').",
+                "description": "Contribute a driver for a device the catalogue lacks (or a better one): the full driver file as a JSON object, in the Open Synth Descriptors format (device.name, device.vendor, device.osc_prefix, and cc_params / params / commands / triggers — see https://synthub.roomi-fields.com/osd/). It is checked, then added to the SyntHub catalogue if it parses, lints and passes the tests, as its own file of source 'contributed'. Say where the data comes from (manual page, tested on the device). A first driver for a device with no driver: build it from the mappings sent with report_mapping, naming the device by the vendor and model its fingerprint was shared with, and give its source and its licence (e.g. 'mapped on the device by report_mapping; license CC0-1.0').",
                 "inputSchema": { "type": "object", "properties": {
                     "driver": { "type": "object", "description": "The driver file." },
                     "firmware": { "type": "string", "description": "Firmware the driver was written or tested for." },
@@ -694,17 +732,27 @@ pub fn linked_tool_schemas() -> Value {
             },
             {
                 "name": "submit_fix",
-                "description": "Contribute a corrected variant of a driver from what the catalogue learned: where learned mappings (get_trust → mappings, differs: true) disagree with the driver on one firmware, builds a copy of the driver with the learned CC / NRPN numbers, as a new file for that firmware, and queues it for the merge job.",
+                "description": "Propose a correction to a driver: a corrected sheet, published once 3 signed-in people validate it, under the licence of the sheet.",
                 "inputSchema": { "type": "object", "properties": {
                     "device": { "type": "string", "description": "Driver id or OSC prefix." },
-                    "firmware": { "type": "string", "description": "Needed when learned mappings differ on several firmwares." } },
-                    "required": ["device"], "additionalProperties": false },
-                "annotations": { "title": "Contribute a fix from learned mappings", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true }
+                    "sheet": { "type": "object", "description": "The corrected driver sheet." },
+                    "base": { "type": "string", "description": "The version of the driver the correction starts from." },
+                    "firmware": { "type": "string" },
+                    "note": { "type": "string" },
+                    "sources": { "type": "array", "items": { "type": "string" } } },
+                    "required": ["device", "sheet", "base"], "additionalProperties": false },
+                "outputSchema": { "type": "object", "properties": {
+                    "contribution": { "type": "integer" }, "status": { "type": "string" } },
+                    "required": ["contribution", "status"] },
+                "annotations": { "title": "Propose a correction to a driver", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true }
             },
             {
                 "name": "get_contribution",
-                "description": "Where a contribution stands: pending (waiting for the merge job), merged (with its pull request), rejected (with the reason), or held (its account is under review).",
+                "description": "Where one of your contributions stands, and why.",
                 "inputSchema": { "type": "object", "properties": { "id": { "type": "integer" } }, "required": ["id"], "additionalProperties": false },
+                "outputSchema": { "type": "object", "properties": {
+                    "status": { "type": "string" }, "why": { "type": "string" } },
+                    "required": ["status"] },
                 "annotations": { "title": "Contribution status", "readOnlyHint": true, "idempotentHint": true, "openWorldHint": false }
             },
             {

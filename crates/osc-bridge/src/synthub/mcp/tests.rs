@@ -60,7 +60,11 @@ fn a_private_device_keeps_its_reports_on_the_machine() {
     let driver = json!({"driver": {"device": {"name": "minilogue", "vendor": "KORG", "osc_prefix": "/minilogue"}}});
     assert!(call_tool("submit_driver", &driver, &opts, &index, &link).unwrap_err().contains("private"));
     let trust = call_tool("get_trust", &json!({"device": "korg/minilogue"}), &opts, &index, &link).unwrap();
-    assert_eq!(trust["structuredContent"]["private"], json!(true), "answered on the machine, the server is never asked");
+    let body = &trust["structuredContent"];
+    assert_eq!(body["device"], json!("korg/minilogue"), "answered on the machine, the server is never asked");
+    assert_eq!(body["status"], json!("unreported"), "{body}");
+    assert_eq!(body["addresses"], json!([]), "{body}");
+    assert!(body.get("overall").is_none() && body.get("private").is_none(), "{body}");
     let vendor = Link { private: vec!["korg/*".into()], ..Link::new("http://127.0.0.1:9") };
     assert!(call_tool("report_result", &json!({"device": "korg/ms2000", "outcome": "works"}), &opts, &index, &vendor)
         .unwrap_err().contains("private"));

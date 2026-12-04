@@ -124,7 +124,7 @@ working driver end to end. Otherwise — three common cases, pick yours:
   3. Check it: `osc-bridge lint my-synth.json`, then `osc-bridge run --device my-synth.json` on the device.
   4. Contribute it: from an MCP client, the `submit_driver` tool (it is checked, then added to the catalogue); or open an issue here with the file.
 
-**A driver is wrong, or you tested it on the hardware** → tell SyntHub: `report_result` and `report_mapping` (MCP) record what works on which firmware, and `submit_fix` turns learned mappings into a corrected driver.
+**A driver is wrong, or you tested it on the hardware** → tell SyntHub: `report_result` and `report_mapping` (MCP) record what works on which firmware, and `submit_fix` proposes a correction of the driver sheet, published once 3 signed-in people validate it (`get_contribution` tells where it stands).
 
 Full contributor guide (schema extensions, bug reports, Lua escape hatch) → [`CONTRIBUTING.md`](CONTRIBUTING.md). For devices whose protocol can't be expressed declaratively, see [`docs/scripting.md`](docs/scripting.md) — use sparingly; `osc-bridge lint` warns on every use.
 

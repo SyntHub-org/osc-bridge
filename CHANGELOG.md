@@ -11,6 +11,18 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+### Changed — a linked copy describes the service's tools as the service does
+
+- In a linked copy, `tools/list` gives, for each of the 18 forwarded tools the service publishes, the definition
+  (description, input and output schemas) read from the service's own `tools/list`, at most once per session and
+  within a bounded wait. A tool the service does not list keeps the copy's fallback; a tool the service publishes
+  outside the 18 is not added.
+- The fallback definitions of `get_trust`, `submit_fix` and `get_contribution` are the service's: `submit_fix` takes
+  `{device, sheet, base, firmware?, note?, sources?}` and is published once 3 signed-in people validate it;
+  `get_contribution` says where a contribution stands. No description speaks of a merge job or a pull request.
+- `get_trust` of a private device answers `{device, status, addresses}` (no `overall`, no `private`), so a client
+  that validates outputs no longer refuses the answer.
+
 ### Fixed — sharing a sound only sends SysEx, MIDI or audio files
 
 - `share_preset` and `update_preset` read `file`, `midi_file` and `audio_file` on the machine and refuse, naming the

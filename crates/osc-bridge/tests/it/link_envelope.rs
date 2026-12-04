@@ -156,7 +156,8 @@ fn the_link_answers_a_private_device_without_asking_the_service_and_refuses_what
         tool_call(1, "get_trust", json!({ "device": "acme/box" })),
         tool_call(2, "report_result", json!({ "device": "acme/box", "outcome": "works" })),
     ]);
-    assert_eq!(replies[0]["result"]["structuredContent"]["private"], json!(true), "{}", replies[0]);
+    assert_eq!(replies[0]["result"]["structuredContent"]["device"], json!("acme/box"), "{}", replies[0]);
+    assert!(replies[0]["result"]["structuredContent"].get("private").is_none(), "{}", replies[0]);
     assert_eq!(replies[1]["result"]["isError"], json!(true));
     let text = replies[1]["result"]["content"][0]["text"].as_str().unwrap();
     assert!(text.contains("private on this machine") && text.contains("private list"), "{text}");
