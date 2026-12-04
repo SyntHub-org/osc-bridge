@@ -416,32 +416,70 @@ fn private_device(index: &DeviceIndex, private: &[String], args: &Value) -> Opti
     covers(&id, slug).then_some(id)
 }
 
+/// The most a SysEx or MIDI file may weigh, and an audio preview: the server's limits.
+const MAX_SYX_OR_MIDI: usize = 64 * 1024;
+const MAX_AUDIO: usize = 1024 * 1024;
+
+/// Whether the first bytes of an audio preview are mp3, ogg, m4a or webm.
+fn is_audio_preview(b: &[u8]) -> bool {
+    let mp3_frame = b.len() >= 3 && b[0] == 0xFF && b[1] & 0xE0 == 0xE0
+        && (b[1] >> 3) & 3 != 1 && (b[1] >> 1) & 3 != 0 && (b[2] >> 4) != 0xF;
+    b.starts_with(b"ID3") || mp3_frame || b.starts_with(b"OggS")
+        || (b.len() >= 8 && &b[4..8] == b"ftyp") || b.starts_with(&[0x1A, 0x45, 0xDF, 0xA3])
+}
+
+/// Whether the first 14 bytes are a standard MIDI file header (format 0, 1 or 2).
+fn is_midi_header(b: &[u8]) -> bool {
+    b.len() >= 14 && &b[..4] == b"MThd" && b[4..8] == [0, 0, 0, 6] && b[8] == 0 && b[9] <= 2
+}
+
+/// The one reader of a local file that goes to the server: at most `max`
+/// bytes, and only of the `expected` type (`ok` judges its bytes); anything
+/// else is refused here, naming the field, before anything is sent.
+fn read_local(field: &str, path: &str, max: usize, expected: &str, ok: impl Fn(&[u8]) -> bool) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).and_then(|f| f.take(max as u64 + 1).read_to_end(&mut bytes)).map_err(|e| format!("{field}: read {path}: {e}"))?;
+    if bytes.len() > max {
+        return Err(format!("{field}: {path} is over the {} limit; nothing was sent", if max >= 1024 * 1024 { "1 MB".to_string() } else { format!("{} KB", max / 1024) }));
+    }
+    if !ok(&bytes) {
+        return Err(format!("{field}: {path} is not {expected}; nothing was sent"));
+    }
+    Ok(bytes)
+}
+
 /// A shared preset's files on this machine, read: `file` (a .syx) sent as
 /// `hex`, `midi_file` as `midi_base64`; `audio_file` read for the upload
-/// that follows the call.
+/// that follows the call. Each is checked by its first bytes and size; one
+/// refusal sends none.
 fn read_local_files(args: &Value) -> Result<(Value, Option<Vec<u8>>), String> {
     use base64::Engine;
     let mut sent = args.clone();
     let Some(o) = sent.as_object_mut() else { return Ok((sent, None)) };
+    let path_of = |v: Value| v.as_str().unwrap_or_default().to_string();
+    let mut hex = None;
     if let Some(file) = o.remove("file") {
         if o.contains_key("hex") {
             return Err("give hex or file, not both".into());
         }
-        let msgs = crate::librarian::read_syx(Path::new(file.as_str().unwrap_or_default())).map_err(|e| e.to_string())?;
-        o.insert("hex".into(), json!(msgs.iter().flatten().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ")));
+        let bytes = read_local("file", &path_of(file), MAX_SYX_OR_MIDI, "a SysEx file (messages F0 … F7)", |b| !crate::librarian::split_sysex(b).is_empty())?;
+        hex = Some(crate::librarian::split_sysex(&bytes).iter().flatten().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" "));
     }
-    if let Some(file) = o.remove("midi_file") {
-        let path = file.as_str().unwrap_or_default();
-        let bytes = std::fs::read(path).map_err(|e| format!("read {path}: {e}"))?;
-        o.insert("midi_base64".into(), json!(base64::engine::general_purpose::STANDARD.encode(bytes)));
-    }
-    let audio = match o.remove("audio_file") {
-        Some(file) => {
-            let path = file.as_str().unwrap_or_default();
-            Some(std::fs::read(path).map_err(|e| format!("read {path}: {e}"))?)
-        }
+    let midi = match o.remove("midi_file") {
+        Some(file) => Some(read_local("midi_file", &path_of(file), MAX_SYX_OR_MIDI, "a standard MIDI file (MThd header)", is_midi_header)?),
         None => None,
     };
+    let audio = match o.remove("audio_file") {
+        Some(file) => Some(read_local("audio_file", &path_of(file), MAX_AUDIO, "an mp3, ogg, m4a or webm audio file", is_audio_preview)?),
+        None => None,
+    };
+    if let Some(hex) = hex {
+        o.insert("hex".into(), json!(hex));
+    }
+    if let Some(bytes) = midi {
+        o.insert("midi_base64".into(), json!(base64::engine::general_purpose::STANDARD.encode(bytes)));
+    }
     Ok((sent, audio))
 }
 
@@ -691,8 +729,8 @@ pub fn linked_tool_schemas() -> Value {
                         "hex": { "type": "string", "description": "The device data as SysEx, in hex (64 KB at most)." },
                         "file": { "type": "string", "description": "A .syx file on this machine (e.g. written by backup_presets), instead of hex." },
                         "settings": { "type": "object", "description": "Settings by driver address: {'/filter/cutoff': [90], '/amp/attack': [12]} (512 at most).", "additionalProperties": true },
-                        "midi_file": { "type": "string", "description": "A standard MIDI file (.mid) on this machine." },
-                        "audio_file": { "type": "string", "description": "A short recording of it (MP3, Ogg, M4A or WebM, 1 MB at most) on this machine, as its preview." },
+                        "midi_file": { "type": "string", "description": "A standard MIDI file (.mid, MThd header, 64 KB at most) on this machine; any other file is refused." },
+                        "audio_file": { "type": "string", "description": "A short recording of it (MP3, Ogg, M4A or WebM, 1 MB at most) on this machine, as its preview; any other file is refused." },
                         "librarian": { "type": "string", "description": "The synth the librarian took it from (take_sound's librarian): loading it then goes through the same exchange, fitted to the receiving synth." }
                     },
                     "required": ["device", "name", "own_sound"],
@@ -713,8 +751,8 @@ pub fn linked_tool_schemas() -> Value {
                         "genres": { "type": "array", "items": { "type": "string" } }, "tags": { "type": "array", "items": { "type": "string" } },
                         "tempo": { "type": "number" }, "key": { "type": "string" }, "firmware": { "type": "string" },
                         "hex": { "type": "string" }, "file": { "type": "string" },
-                        "settings": { "type": "object", "additionalProperties": true }, "midi_file": { "type": "string" },
-                        "audio_file": { "type": "string", "description": "A new preview recording for the current version." }
+                        "settings": { "type": "object", "additionalProperties": true }, "midi_file": { "type": "string", "description": "A standard MIDI file (MThd header, 64 KB at most); any other file is refused." },
+                        "audio_file": { "type": "string", "description": "A new preview recording for the current version (MP3, Ogg, M4A or WebM, 1 MB at most); any other file is refused." }
                     },
                     "required": ["id"],
                     "additionalProperties": false

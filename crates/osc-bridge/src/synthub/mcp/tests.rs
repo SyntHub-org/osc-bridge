@@ -1,5 +1,6 @@
 use super::*;
 use crate::mcp::{catalogue_tool, hardware_candidates, hex_bytes, match_port, probes_json, DeviceIndex, McpOptions};
+use base64::Engine;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -67,17 +68,128 @@ fn a_private_device_keeps_its_reports_on_the_machine() {
     assert!(other.contains("could not be reached"), "another device is shared: {other}");
 }
 
+/// A standard MIDI file header: `MThd`, block length 6, format 1, 2 tracks, 480 ticks.
+const MIDI_HEADER: [u8; 14] = *b"MThd\0\0\0\x06\0\x01\0\x02\x01\xE0";
+const KEY: &[u8] = b"-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE KEY-----\n";
+const TEXT: &[u8] = b"just some notes, not a sound\n";
+
+fn syx_of(len: usize) -> Vec<u8> {
+    let mut v = vec![0xF0];
+    v.resize(len - 1, 0x01);
+    v.push(0xF7);
+    v
+}
+
+/// Read one local file given for `field`, as the tool does.
+fn read_one(field: &str, bytes: &[u8]) -> Result<(Value, Option<Vec<u8>>), String> {
+    let dir = tempfile::Builder::new().prefix("osc-bridge-share-").tempdir().unwrap();
+    let path = dir.path().join("p.dat");
+    std::fs::write(&path, bytes).unwrap();
+    read_local_files(&json!({ field: path.display().to_string() }))
+}
+
+#[test]
+fn a_text_file_or_a_private_key_is_never_sent_for_any_of_the_three_fields() {
+    for field in ["file", "midi_file", "audio_file"] {
+        for bytes in [TEXT, KEY, b"" as &[u8]] {
+            let err = read_one(field, bytes).unwrap_err();
+            assert!(err.contains(field), "{field}: the refusal names the field: {err}");
+        }
+    }
+    assert!(read_one("file", TEXT).unwrap_err().contains("SysEx"));
+    assert!(read_one("midi_file", TEXT).unwrap_err().contains("MIDI"));
+    let audio = read_one("audio_file", KEY).unwrap_err();
+    assert!(audio.contains("mp3") && audio.contains("ogg") && audio.contains("m4a") && audio.contains("webm"), "{audio}");
+}
+
+#[test]
+fn a_midi_file_is_sent_only_with_the_full_standard_header() {
+    for format in [0u8, 1, 2] {
+        let mut h = MIDI_HEADER;
+        h[9] = format;
+        let mut with_track = h.to_vec();
+        with_track.extend_from_slice(b"MTrk\0\0\0\0");
+        assert!(read_one("midi_file", &with_track).is_ok(), "format {format}");
+    }
+    let mut bad_format = MIDI_HEADER;
+    bad_format[9] = 3;
+    let mut bad_length = MIDI_HEADER;
+    bad_length[7] = 7;
+    let mut wrong_magic = MIDI_HEADER;
+    wrong_magic[3] = b'e';
+    for bytes in [&b"MThd"[..], &MIDI_HEADER[..13], &bad_format, &bad_length, &wrong_magic, b"MThd and then some text"] {
+        assert!(read_one("midi_file", bytes).unwrap_err().contains("midi_file"), "{bytes:?}");
+    }
+}
+
+#[test]
+fn an_audio_file_is_recognised_by_its_first_bytes() {
+    let mut m4a = vec![0, 0, 0, 0x18];
+    m4a.extend_from_slice(b"ftypM4A ");
+    for (what, bytes) in [("mp3 tag", b"ID3\x04\0\0\0\0\0\0".to_vec()), ("mp3 frame", vec![0xFF, 0xFB, 0x90, 0x00]),
+                          ("mp3 MPEG 2.5 frame", vec![0xFF, 0xE3, 0x90, 0x00]), ("ogg", b"OggS\0\x02".to_vec()), ("m4a", m4a),
+                          ("webm", vec![0x1A, 0x45, 0xDF, 0xA3, 0x01])] {
+        let (sent, audio) = read_one("audio_file", &bytes).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(sent, json!({}), "{what}");
+        assert_eq!(audio, Some(bytes), "{what}");
+    }
+    let mut ftyp_at_0 = b"ftyp".to_vec();
+    ftyp_at_0.extend_from_slice(&[0; 8]);
+    for (what, bytes) in [("midi", MIDI_HEADER.to_vec()), ("pdf", b"%PDF-1.7\n".to_vec()), ("text", TEXT.to_vec()), ("key", KEY.to_vec()),
+                          ("sync without the E/F nibble", vec![0xFF, 0xC3, 0x90, 0x00]),
+                          ("reserved version", vec![0xFF, 0xEB, 0x90, 0x00]),
+                          ("reserved layer", vec![0xFF, 0xF9, 0x90, 0x00]),
+                          ("bitrate index 1111", vec![0xFF, 0xFB, 0xF0, 0x00]),
+                          ("ftyp at the wrong place", ftyp_at_0), ("lower-case ogg", b"oggs".to_vec())] {
+        assert!(read_one("audio_file", &bytes).unwrap_err().contains("audio_file"), "{what}");
+    }
+}
+
+#[test]
+fn a_file_over_the_servers_size_is_refused_on_the_machine() {
+    const KB64: usize = 64 * 1024;
+    assert!(read_one("file", &syx_of(KB64)).is_ok());
+    let err = read_one("file", &syx_of(KB64 + 1)).unwrap_err();
+    assert!(err.contains("file") && err.contains("64"), "{err}");
+    let mut midi = MIDI_HEADER.to_vec();
+    midi.resize(KB64, 0);
+    assert!(read_one("midi_file", &midi).is_ok());
+    midi.push(0);
+    let err = read_one("midi_file", &midi).unwrap_err();
+    assert!(err.contains("midi_file") && err.contains("64"), "{err}");
+    let mut ogg = b"OggS".to_vec();
+    ogg.resize(1024 * 1024, 0);
+    assert!(read_one("audio_file", &ogg).is_ok(), "an audio preview may reach 1 MB");
+    ogg.push(0);
+    assert!(read_one("audio_file", &ogg).unwrap_err().contains("audio_file"));
+}
+
+#[test]
+fn a_refused_field_sends_nothing_of_the_others() {
+    let dir = tempfile::Builder::new().prefix("osc-bridge-share-").tempdir().unwrap();
+    let w = |name: &str, bytes: &[u8]| { let p = dir.path().join(name); std::fs::write(&p, bytes).unwrap(); p.display().to_string() };
+    let (syx, mid) = (w("p.syx", &[0xF0, 0x42, 0xF7]), w("p.mid", &MIDI_HEADER));
+    let (ogg, junk) = (w("p.ogg", b"OggS"), w("p.txt", TEXT));
+    assert!(read_local_files(&json!({"file": syx, "midi_file": junk, "audio_file": ogg})).unwrap_err().contains("midi_file"));
+    assert!(read_local_files(&json!({"file": junk, "midi_file": mid, "audio_file": ogg})).unwrap_err().contains("file"));
+    assert!(read_local_files(&json!({"file": syx, "midi_file": mid, "audio_file": junk})).unwrap_err().contains("audio_file"));
+    // Through the tool: the refusal comes before any request (the server here is unreachable).
+    let link = Link::new("http://127.0.0.1:9");
+    let err = share_with_files(&link, "share_preset", &json!({"device": "korg/minilogue", "file": syx, "midi_file": mid, "audio_file": junk})).unwrap_err();
+    assert!(err.contains("audio_file") && !err.contains("could not be reached"), "{err}");
+}
+
 #[test]
 fn a_presets_files_on_this_machine_are_read_before_sharing() {
     let dir = tempfile::Builder::new().prefix("osc-bridge-share-").tempdir().unwrap();
     let (syx, mid, ogg) = (dir.path().join("p.syx"), dir.path().join("p.mid"), dir.path().join("p.ogg"));
     std::fs::write(&syx, [0xF0, 0x42, 0x30, 0x01, 0xF7, 0xF0, 0x42, 0x30, 0x02, 0xF7]).unwrap();
-    std::fs::write(&mid, b"MThd").unwrap();
+    std::fs::write(&mid, MIDI_HEADER).unwrap();
     std::fs::write(&ogg, b"OggS").unwrap();
     let p = |f: &PathBuf| f.display().to_string();
     let (sent, audio) = read_local_files(&json!({"device": "korg/minilogue", "file": p(&syx), "midi_file": p(&mid),
         "audio_file": p(&ogg)})).unwrap();
-    assert_eq!(sent, json!({"device": "korg/minilogue", "hex": "F0 42 30 01 F7 F0 42 30 02 F7", "midi_base64": "TVRoZA=="}));
+    assert_eq!(sent, json!({"device": "korg/minilogue", "hex": "F0 42 30 01 F7 F0 42 30 02 F7", "midi_base64": base64::engine::general_purpose::STANDARD.encode(MIDI_HEADER)}));
     assert_eq!(audio.as_deref(), Some(&b"OggS"[..]));
     assert!(read_local_files(&json!({"file": p(&syx), "hex": "F0 F7"})).unwrap_err().contains("not both"));
 }

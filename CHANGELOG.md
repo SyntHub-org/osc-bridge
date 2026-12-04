@@ -11,6 +11,13 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+### Fixed — sharing a sound only sends SysEx, MIDI or audio files
+
+- `share_preset` and `update_preset` read `file`, `midi_file` and `audio_file` on the machine and refuse, naming the
+  field and the expected type, any file that is not one: SysEx messages for `file`, a standard MIDI header
+  (`MThd`, length 6, format 0–2) for `midi_file`, mp3/ogg/m4a/webm for `audio_file`. `file` and `midi_file` are
+  limited to 64 KB, `audio_file` to 1 MB. A refusal sends nothing, of that field or of the others.
+
 ### Added — `list_routes` gives the service's note for a device without settings
 
 - In a linked copy without `--devices-dir`, `list_routes` of a device that is not private and whose

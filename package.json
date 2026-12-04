@@ -37,9 +37,6 @@
       ".github/workflows/docs.yml": [],
       ".github/workflows/machine-vierge.yml": [
         "osc-bridge"
-      ],
-      ".github/workflows/nuit.yml": [
-        "osc-bridge"
       ]
     },
     "groupe": [
