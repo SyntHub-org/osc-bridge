@@ -15,17 +15,14 @@
     "ci:preparer": "bash scripts/ci_preparer.sh"
   },
   "devDependencies": {
-    "@roomi-fields/grillhouse": "^0.55.3",
+    "@roomi-fields/grillhouse": "^0.55.5",
     "jsonc-parser": "3.3.1",
     "smol-toml": "1.9.1",
     "turbo": "2.11.8"
   },
   "grillhouse": {
-    "version": "0.55.3",
+    "version": "0.55.5",
     "flux": {
-      ".github/workflows/ci.yml": [
-        "osc-bridge"
-      ],
       ".github/workflows/cla.yml": [],
       ".github/workflows/platforms.yml": [
         "osc-bridge"
@@ -34,17 +31,9 @@
         "osc-bridge"
       ],
       ".github/workflows/version-mirrors.yml": [],
-      ".github/workflows/docs.yml": [],
-      ".github/workflows/machine-vierge.yml": [
-        "osc-bridge"
-      ]
+      ".github/workflows/docs.yml": []
     },
-    "groupe": [
-      "../osc-bridge",
-      "../synthub-server"
-    ],
-    "circuits": 2,
-    "outil": "0.55.3"
+    "outil": "0.55.5"
   },
   "packageManager": "npm@11.20.0",
   "workspaces": [

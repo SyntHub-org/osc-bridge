@@ -5,5 +5,67 @@
         "count": 1
       }
     }
+  },
+  "tailles-des-tests-cargo": {
+    "crates/osc-bridge/tests/it/checksum_lenient.rs": {
+      "moyen-de-jour": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/cli_help_names_device.rs": {
+      "moyen-de-jour": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/descriptor_versions.rs": {
+      "moyen-de-jour": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/detect_consent.rs": {
+      "moyen-de-jour": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/detection_capture.rs": {
+      "moyen-de-jour": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/export_command.rs": {
+      "moyen-de-jour": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/fingerprint_sharing.rs": {
+      "moyen-de-jour": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/install_export.rs": {
+      "moyen-de-jour": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/midi_through_opener.rs": {
+      "moyen-de-jour": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/newer_version_notice.rs": {
+      "moyen-de-jour": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/presets_with_device.rs": {
+      "moyen-de-jour": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/script_log_and_checksum.rs": {
+      "moyen-de-jour": {
+        "count": 1
+      }
+    }
   }
 }
