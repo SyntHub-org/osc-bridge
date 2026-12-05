@@ -1,6 +1,7 @@
 //! The tool definitions of a copy linked to the service: the 18 tools the link relays are announced
 //! as the service publishes them, read once from its `tools/list`; the fallback is the embedded copy
-//! of the service's tool reference, field for field. `take_sound` and `load_preset`, which the link
+//! of the service's tool reference, field for field. On both, `share_preset` and `update_preset` also
+//! declare the files the link reads on this machine. `take_sound` and `load_preset`, which the link
 //! runs itself, keep a definition of their own. A private device's `get_trust` answer, taken from
 //! the trust read at startup, holds the service's output schema.
 //!
@@ -13,6 +14,28 @@ use std::collections::BTreeMap;
 
 /// The definitions of the two tools of the link that it runs itself.
 const LOCAL: &str = include_str!("../fixtures/linked_local_tools.json");
+
+/// The arguments of files on this machine, as the link declares them on the tools that take them.
+const FILE_ARGUMENTS: &str = include_str!("../fixtures/linked_file_arguments.json");
+
+/// The relayed tools whose files on this machine the link reads.
+const WITH_FILES: [&str; 2] = ["share_preset", "update_preset"];
+
+fn file_arguments() -> serde_json::Map<String, Value> {
+    serde_json::from_str(FILE_ARGUMENTS).unwrap()
+}
+
+/// `def` as the link announces it: the file arguments added to the properties of the two tools that
+/// take them, nothing else changed.
+fn completed(def: &Value) -> Value {
+    let mut def = def.clone();
+    if WITH_FILES.contains(&def["name"].as_str().unwrap()) {
+        let schema = def["inputSchema"].as_object_mut().unwrap();
+        let properties = schema.entry("properties").or_insert_with(|| json!({}));
+        properties.as_object_mut().unwrap().extend(file_arguments());
+    }
+    def
+}
 
 fn options() -> osc_bridge::mcp::McpOptions {
     osc_bridge::mcp::McpOptions {
@@ -78,7 +101,7 @@ fn compact(def: &Value) -> Value {
 }
 
 #[test]
-fn the_link_announces_each_relayed_tool_as_the_service_publishes_it() {
+fn the_link_announces_each_relayed_tool_as_the_service_publishes_it_plus_its_file_arguments() {
     let _home = ConfigHome::new();
     let (server, dir) = service();
     *server.tools.lock().unwrap() = Some(service_definitions());
@@ -86,7 +109,7 @@ fn the_link_announces_each_relayed_tool_as_the_service_publishes_it() {
     let announced = defs(&replies[0]);
     for published in service_definitions() {
         let name = published["name"].as_str().unwrap();
-        assert_eq!(compact(&announced[name]), compact(&published), "{name}");
+        assert_eq!(compact(&announced[name]), compact(&completed(&published)), "{name}");
     }
 }
 
@@ -129,18 +152,19 @@ fn the_tools_of_the_copy_other_than_the_relayed_ones_keep_their_local_definition
         .find(|t| t["name"] == "list_routes").unwrap().clone());
 }
 
-/// Each relayed tool of `announced` is the one of the embedded copy, every field of it and no other.
+/// Each relayed tool of `announced` is the one of the embedded copy, every field of it and no other
+/// than the file arguments of the link.
 fn assert_relayed_as_in_the_copy(announced: &BTreeMap<String, Value>, case: &str) {
     let copy = service_tools::copy();
     let gaps = service_tools::differences(
-        &FORWARDED_TOOLS.iter().map(|n| copy.get(*n).unwrap_or_else(|| panic!("the copy has no {n}")).clone()).collect::<Vec<_>>(),
+        &FORWARDED_TOOLS.iter().map(|n| completed(copy.get(*n).unwrap_or_else(|| panic!("the copy has no {n}")))).collect::<Vec<_>>(),
         &FORWARDED_TOOLS.iter().map(|n| announced.get(*n).unwrap_or_else(|| panic!("{case}: {n} is not announced")).clone()).collect::<Vec<_>>(),
     );
     assert!(gaps.is_empty(), "{case} (the second side is what is announced):\n{}", gaps.join("\n"));
 }
 
 #[test]
-fn offline_each_relayed_tool_is_announced_field_for_field_as_in_the_embedded_copy() {
+fn offline_each_relayed_tool_is_announced_as_in_the_embedded_copy_plus_the_file_arguments_of_the_link() {
     let _home = ConfigHome::new();
     let dir = temp("linked-tool-definitions");
     let announced = defs(&session(&unreachable_base(), dir.path(), &[], lines(&[list(1)]).as_bytes())[0]);
@@ -230,6 +254,159 @@ fn a_fix_made_to_the_announced_schema_is_accepted_by_the_service() {
     let sent = server.forwarded.lock().unwrap().clone();
     assert_eq!(sent.last().unwrap()["name"], json!("submit_fix"));
     assert_eq!(sent.last().unwrap()["arguments"], Value::Object(args));
+}
+
+/// The definitions a linked session announces when the service publishes `published`.
+fn announced_when_the_service_publishes(published: Vec<Value>) -> BTreeMap<String, Value> {
+    let (server, dir) = service();
+    *server.tools.lock().unwrap() = Some(published);
+    defs(&session(&server.base, &dir.path().join("cache"), &[], lines(&[list(1)]).as_bytes())[0])
+}
+
+fn announced_offline() -> BTreeMap<String, Value> {
+    let dir = temp("linked-tool-definitions");
+    defs(&session(&unreachable_base(), dir.path(), &[], lines(&[list(1)]).as_bytes())[0])
+}
+
+/// `def` declares the three file arguments as the link does, each an optional string.
+fn assert_declares_the_file_arguments(def: &Value, case: &str) {
+    let required = def["inputSchema"]["required"].as_array().cloned().unwrap_or_default();
+    for (argument, declared) in file_arguments() {
+        assert_eq!(def["inputSchema"]["properties"][&argument], declared, "{case}: {}.{argument}", def["name"]);
+        assert!(!required.contains(&json!(argument)), "{case}: {}.{argument} is required", def["name"]);
+    }
+}
+
+#[test]
+fn online_and_offline_the_tools_that_share_a_preset_declare_the_files_of_this_machine() {
+    let _home = ConfigHome::new();
+    let online = announced_when_the_service_publishes(service_definitions());
+    let offline = announced_offline();
+    for name in WITH_FILES {
+        assert_declares_the_file_arguments(&online[name], "online");
+        assert_declares_the_file_arguments(&offline[name], "offline");
+        assert_eq!(offline[name]["inputSchema"]["additionalProperties"], json!(false), "{name} offline stays closed");
+        assert!(online[name]["inputSchema"].get("additionalProperties").is_none(), "{name}: the service did not close it");
+    }
+}
+
+#[test]
+fn a_closed_schema_of_the_service_stays_closed_with_the_file_arguments_added() {
+    let _home = ConfigHome::new();
+    let mut published = service_definitions();
+    for def in &mut published {
+        def["inputSchema"]["additionalProperties"] = json!(false);
+    }
+    let announced = announced_when_the_service_publishes(published.clone());
+    for def in published.iter().filter(|t| WITH_FILES.contains(&t["name"].as_str().unwrap())) {
+        let name = def["name"].as_str().unwrap();
+        assert_declares_the_file_arguments(&announced[name], "closed");
+        assert_eq!(compact(&announced[name]), compact(&completed(def)), "{name}");
+    }
+}
+
+#[test]
+fn a_schema_of_the_service_without_properties_gets_the_file_arguments() {
+    let _home = ConfigHome::new();
+    let mut published = service_definitions();
+    for def in &mut published {
+        def["inputSchema"] = json!({ "type": "object" });
+    }
+    let announced = announced_when_the_service_publishes(published);
+    for name in WITH_FILES {
+        assert_eq!(announced[name]["inputSchema"], json!({ "type": "object", "properties": file_arguments() }), "{name}");
+    }
+    assert_eq!(announced["submit_fix"]["inputSchema"], json!({ "type": "object" }));
+}
+
+#[test]
+fn a_file_argument_the_service_declares_itself_is_announced_as_the_link_declares_it() {
+    let _home = ConfigHome::new();
+    // Each of the three alone, then all of them.
+    for taken in [&["file"][..], &["midi_file"], &["audio_file"], &["file", "midi_file", "audio_file"]] {
+        let mut published = service_definitions();
+        for def in &mut published {
+            for argument in taken {
+                def["inputSchema"]["properties"][*argument] = json!({ "type": "object", "description": "The service's own." });
+            }
+        }
+        let announced = announced_when_the_service_publishes(published.clone());
+        for def in &published {
+            let name = def["name"].as_str().unwrap();
+            // `completed` replaces the service's property on the two tools, and leaves the others as published.
+            assert_eq!(compact(&announced[name]), compact(&completed(def)), "{name}, the service declaring {taken:?}");
+        }
+    }
+}
+
+#[test]
+fn the_schemas_of_the_link_are_those_of_the_copy_completed_as_the_announced_ones() {
+    let _home = ConfigHome::new();
+    let copy = service_tools::copy();
+    let held = fallback();
+    let offline = announced_offline();
+    let online = announced_when_the_service_publishes(copy.values().cloned().collect());
+    for name in WITH_FILES {
+        assert_eq!(held[name], completed(&copy[name]), "{name} held by the link");
+        assert_eq!(offline[name], held[name], "{name} offline");
+        assert_eq!(online[name], held[name], "{name} online, the service publishing the copy");
+    }
+}
+
+#[test]
+fn a_tool_sharing_a_preset_the_service_does_not_list_declares_the_file_arguments() {
+    let _home = ConfigHome::new();
+    let published: Vec<Value> = service_definitions().into_iter().filter(|t| !WITH_FILES.contains(&t["name"].as_str().unwrap())).collect();
+    let announced = announced_when_the_service_publishes(published);
+    for name in WITH_FILES {
+        assert_declares_the_file_arguments(&announced[name], "not listed by the service");
+        assert_eq!(announced[name], completed(&service_tools::copy()[name]), "{name}");
+    }
+}
+
+/// What a client applying `schema` refuses in `arguments`: the violations of the declared fields, and
+/// every argument a closed schema does not declare.
+fn refused_by(schema: &Value, arguments: &Value) -> Vec<String> {
+    let mut found = violations(schema, arguments, "arguments");
+    if schema["additionalProperties"] == json!(false) {
+        found.extend(arguments.as_object().unwrap().keys().filter(|k| schema["properties"].get(k.as_str()).is_none())
+            .map(|k| format!("arguments.{k}: not declared")));
+    }
+    found
+}
+
+#[test]
+fn sharing_a_taken_sound_by_its_file_passes_the_announced_schema_and_sends_its_bytes() {
+    let _home = ConfigHome::new();
+    let (server, dir) = service();
+    *server.tools.lock().unwrap() = Some(service_tools::copy().into_values().collect());
+    let syx = dir.path().join("taken.syx");
+    std::fs::write(&syx, [0xF0, 0x42, 0x30, 0x01, 0xF7]).unwrap();
+    // What take_sound says to give: the device, name, file, librarian and firmware it returned, and own_sound.
+    let arguments = json!({ "device": "korg/minilogue", "name": "Warm", "file": syx.display().to_string(),
+        "librarian": "KorgMinilogue", "firmware": "2.10", "own_sound": true });
+    let cache = dir.path().join("cache");
+    let online = defs(&session(&server.base, &cache, &[], lines(&[list(1)]).as_bytes())[0]);
+    assert_eq!(refused_by(&online["share_preset"]["inputSchema"], &arguments), Vec::<String>::new(), "online");
+    assert_eq!(refused_by(&announced_offline()["share_preset"]["inputSchema"], &arguments), Vec::<String>::new(), "offline");
+
+    let reply = &session(&server.base, &cache, &[], lines(&[tool_call(1, "share_preset", arguments)]).as_bytes())[0];
+    assert_ne!(reply["result"]["isError"], json!(true), "{reply}");
+    let sent = server.forwarded.lock().unwrap().last().unwrap().clone();
+    assert_eq!(sent["arguments"]["hex"], json!("F0 42 30 01 F7"), "{sent}");
+    assert!(sent["arguments"].get("file").is_none(), "{sent}");
+}
+
+#[test]
+fn updating_a_preset_by_its_files_passes_the_announced_schema() {
+    let _home = ConfigHome::new();
+    let arguments = json!({ "id": "p1", "file": "a.syx", "midi_file": "a.mid", "audio_file": "a.ogg" });
+    let online = announced_when_the_service_publishes(service_tools::copy().into_values().collect());
+    for (case, announced) in [("online", online), ("offline", announced_offline())] {
+        let schema = &announced["update_preset"]["inputSchema"];
+        assert_eq!(refused_by(schema, &arguments), Vec::<String>::new(), "{case}");
+        assert_eq!(refused_by(schema, &json!({ "id": "p1", "other_file": "x" })), vec!["arguments.other_file: not declared".to_string()], "{case}");
+    }
 }
 
 /// Whether `value` holds what `schema` asks: its type, its required fields, the types of its fields.

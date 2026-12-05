@@ -11,13 +11,21 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+### Fixed — a linked copy announces the files it reads for `share_preset` and `update_preset`
+
+- Online and offline, the input schema of `share_preset` and `update_preset` declares the optional strings `file`
+  (a SysEx file on this machine, sent as `hex`, refused when `hex` is given too), `midi_file` (a standard MIDI file,
+  sent as `midi_base64`, in place of one given with it) and `audio_file` (an audio preview, uploaded after the call),
+  so a client that applies the schema no longer refuses `share_preset` called with `file`, as `take_sound` says to.
+  The link's declaration replaces a property of the same name the service would publish; the rest of the definition
+  is unchanged, and a closed schema stays closed.
+
 ### Changed — offline, the service's tools are described by the service's tool reference
 
 - The definitions a linked copy announces offline, or when the service's list is not read, are now those of the
   service's tool reference: osc-bridge embeds a copy of that file, and each of the 18 forwarded tools is announced
-  field for field as it defines it. The arguments the link reads on this machine (`file`, `midi_file`, `audio_file`
-  of `share_preset` and `update_preset`) are not announced; the link still accepts them. `take_sound` and
-  `load_preset` keep their definitions.
+  field for field as it defines it, `share_preset` and `update_preset` gaining the file arguments above.
+  `take_sound` and `load_preset` keep their definitions.
 - `cargo run -p osc-bridge --example refresh_service_tools [-- <checkout of synthub-server>]`, run at the root of the
   repository, refreshes that copy; a night test compares it with the deployed service's `tools/list`.
 

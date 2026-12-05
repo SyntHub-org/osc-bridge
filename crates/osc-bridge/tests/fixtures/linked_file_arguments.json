@@ -1,0 +1,14 @@
+{
+  "file": {
+    "type": "string",
+    "description": "A SysEx file (.syx) on this machine, read and sent as hex; refused when hex is given too."
+  },
+  "midi_file": {
+    "type": "string",
+    "description": "A standard MIDI file on this machine, read and sent as midi_base64, in place of a midi_base64 given with it."
+  },
+  "audio_file": {
+    "type": "string",
+    "description": "An audio preview (mp3, ogg, m4a or webm) on this machine, read and uploaded after the call."
+  }
+}

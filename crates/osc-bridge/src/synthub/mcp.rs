@@ -220,7 +220,8 @@ fn linked_tool_names() -> impl Iterator<Item = &'static str> {
 }
 
 /// The tools offered: the local ones, then the link's, each relayed tool as the service publishes it
-/// when its list was read, as the copy defines it otherwise.
+/// when its list was read, as the copy defines it otherwise, in both cases with the file arguments
+/// the link reads (`declare_local_files`).
 fn tools_list(link: &std::sync::Arc<Link>) -> Value {
     let mut all = crate::mcp::local_tool_schemas();
     if let (Some(tools), Some(linked)) = (all["tools"].as_array_mut(), linked_tool_schemas()["tools"].as_array()) {
@@ -234,6 +235,7 @@ fn tools_list(link: &std::sync::Arc<Link>) -> Value {
                     None => { if let Some(o) = def.as_object_mut() { o.remove(key); } }
                 }
             }
+            declare_local_files(&mut def);
             def
         }));
     }
@@ -262,7 +264,7 @@ fn call_tool_with(name: &str, args: &Value, opts: &McpOptions, index: &DeviceInd
                     To share it, remove it from the private list (osc-bridge privacy shows the settings file)."));
             }
         }
-        if name == "share_preset" || name == "update_preset" {
+        if WITH_LOCAL_FILES.contains(&name) {
             return share_with_files(link, name, args);
         }
         return link.forward(name, args);
@@ -535,6 +537,26 @@ fn read_local_files(args: &Value) -> Result<(Value, Option<Vec<u8>>), String> {
     Ok((sent, audio))
 }
 
+/// The relayed tools that take files on this machine: their calls go through `share_with_files`.
+const WITH_LOCAL_FILES: [&str; 2] = ["share_preset", "update_preset"];
+
+/// Declares, in the input schema of a tool that takes files on this machine, the arguments
+/// `read_local_files` reads: the link's declaration replaces one of the same name, the rest of the
+/// definition stays.
+fn declare_local_files(def: &mut Value) {
+    if !def["name"].as_str().is_some_and(|name| WITH_LOCAL_FILES.contains(&name)) { return; }
+    let Some(def) = def.as_object_mut() else { return };
+    let Some(schema) = def.entry("inputSchema").or_insert_with(|| json!({ "type": "object" })).as_object_mut() else { return };
+    let Some(properties) = schema.entry("properties").or_insert_with(|| json!({})).as_object_mut() else { return };
+    for (argument, description) in [
+        ("file", "A SysEx file (.syx) on this machine, read and sent as hex; refused when hex is given too."),
+        ("midi_file", "A standard MIDI file on this machine, read and sent as midi_base64, in place of a midi_base64 given with it."),
+        ("audio_file", "An audio preview (mp3, ogg, m4a or webm) on this machine, read and uploaded after the call."),
+    ] {
+        properties.insert(argument.into(), json!({ "type": "string", "description": description }));
+    }
+}
+
 /// Share or update a preset with its files on this machine, then upload its
 /// audio preview, if any.
 fn share_with_files(link: &Link, name: &str, args: &Value) -> Result<Value, String> {
@@ -647,11 +669,13 @@ fn load_preset(args: &Value, link: &Link, open: crate::midi_port::Opener) -> Res
 
 /// The schema of the 20 tools the link answers: the 18 the service serves too
 /// (`online::FORWARDED_TOOLS`), each as the embedded copy of the service's tool reference
-/// defines it (`service_tools`), then `take_sound` and `load_preset`.
+/// defines it (`service_tools`) with the file arguments the link reads (`declare_local_files`),
+/// then `take_sound` and `load_preset`.
 pub fn linked_tool_schemas() -> Value {
     let relayed = service_tools::embedded();
     let tools: Vec<Value> = FORWARDED_TOOLS.iter()
         .filter_map(|name| relayed.iter().find(|t| t["name"] == *name).cloned())
+        .map(|mut def| { declare_local_files(&mut def); def })
         .chain(local_link_tools())
         .collect();
     json!({ "tools": tools })
