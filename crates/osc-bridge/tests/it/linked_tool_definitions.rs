@@ -102,9 +102,13 @@ fn the_link_announces_the_trust_and_fix_tools_with_the_services_reference() {
     *server.tools.lock().unwrap() = Some(service_definitions());
     let announced = defs(&session(&server.base, &dir.path().join("cache"), &[], lines(&[list(1)]).as_bytes())[0]);
     assert_eq!(announced["get_trust"]["outputSchema"]["required"], json!(["device", "status", "addresses"]));
-    assert_eq!(announced["submit_fix"]["inputSchema"]["required"], json!(["device", "sheet", "base"]));
+    assert_eq!(announced["submit_fix"]["inputSchema"]["required"], json!(["device"]));
     assert!(announced["submit_fix"]["description"].as_str().unwrap().contains("3 signed-in people"));
     assert_eq!(announced["get_contribution"]["description"], json!("Where one of your contributions stands, and why."));
+    assert_eq!(announced["submit_fix"]["inputSchema"]["properties"]["sheet"]["description"], json!("Corrected .json, or part."));
+    for name in ["submit_fix", "get_contribution"] {
+        assert_eq!(announced[name], reference()[name], "{name} is announced field for field as the service publishes it");
+    }
 }
 
 #[test]
@@ -154,8 +158,8 @@ fn an_unreachable_service_still_gets_a_tool_list_with_the_reference_definitions(
     for (name, published) in reference() {
         assert_eq!(compact(&announced[&name]), compact(&published), "{name}");
     }
-    assert_eq!(announced["submit_fix"]["inputSchema"]["required"], json!(["device", "sheet", "base"]));
-    for field in ["device", "sheet", "base", "firmware", "note", "sources"] {
+    assert_eq!(announced["submit_fix"]["inputSchema"]["required"], json!(["device"]));
+    for field in ["device", "sheet", "base", "firmware", "note", "sources", "user_id"] {
         assert!(announced["submit_fix"]["inputSchema"]["properties"].get(field).is_some(), "submit_fix takes {field}");
     }
     assert_eq!(announced.len(), defs(&session(&unreachable_base(), dir.path(), &[], lines(&[list(1)]).as_bytes())[0]).len());

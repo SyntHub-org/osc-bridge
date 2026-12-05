@@ -733,26 +733,23 @@ pub fn linked_tool_schemas() -> Value {
             {
                 "name": "submit_fix",
                 "description": "Propose a correction, published once 3 signed-in people validate it, under the sheet's licence, credited to you.",
-                "inputSchema": { "type": "object", "properties": {
-                    "device": { "type": "string", "description": "Driver id or OSC prefix." },
-                    "sheet": { "type": "object", "description": "The corrected driver sheet." },
-                    "base": { "type": "string", "description": "The version of the driver the correction starts from." },
+                "inputSchema": { "type": "object", "required": ["device"], "properties": {
+                    "device": { "type": "string" },
+                    "sheet": { "type": "object", "description": "Corrected .json, or part." },
+                    "base": { "type": "string", "description": "Its ETag (list_fixes)." },
                     "firmware": { "type": "string" },
                     "note": { "type": "string" },
-                    "sources": { "type": "array", "items": { "type": "string" } } },
-                    "required": ["device", "sheet", "base"], "additionalProperties": false },
-                "outputSchema": { "type": "object", "properties": {
-                    "contribution": { "type": "integer" }, "status": { "type": "string" } },
-                    "required": ["contribution", "status"] },
-                "annotations": { "title": "Propose a correction to a driver", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true }
+                    "sources": { "type": "array", "maxItems": 10,
+                        "items": { "required": ["url", "license"], "properties": {
+                            "url": { "type": "string" }, "license": { "type": "string" }, "title": { "type": "string" } } },
+                        "description": "Notices the values come from." },
+                    "user_id": { "type": "string" } } },
+                "annotations": { "title": "Correct a sheet", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true }
             },
             {
                 "name": "get_contribution",
                 "description": "Where one of your contributions stands, and why.",
-                "inputSchema": { "type": "object", "properties": { "id": { "type": "integer" } }, "required": ["id"], "additionalProperties": false },
-                "outputSchema": { "type": "object", "properties": {
-                    "status": { "type": "string" }, "why": { "type": "string" } },
-                    "required": ["status"] },
+                "inputSchema": { "type": "object", "properties": { "id": { "type": "integer" }, "user_id": { "type": "string" } }, "required": ["id"], "additionalProperties": false },
                 "annotations": { "title": "Contribution status", "readOnlyHint": true, "idempotentHint": true, "openWorldHint": false }
             },
             {
