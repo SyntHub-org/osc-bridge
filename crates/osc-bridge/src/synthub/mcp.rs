@@ -732,7 +732,7 @@ pub fn linked_tool_schemas() -> Value {
             },
             {
                 "name": "submit_fix",
-                "description": "Propose a correction to a driver: a corrected sheet, published once 3 signed-in people validate it, under the licence of the sheet.",
+                "description": "Propose a correction, published once 3 signed-in people validate it, under the sheet's licence, credited to you.",
                 "inputSchema": { "type": "object", "properties": {
                     "device": { "type": "string", "description": "Driver id or OSC prefix." },
                     "sheet": { "type": "object", "description": "The corrected driver sheet." },
