@@ -1,18 +1,18 @@
 //! The tool definitions of a copy linked to the service: the 18 tools the link relays are announced
-//! as the service publishes them, read once from its `tools/list`; the copy's own definitions are
-//! the fallback, equal to the service's reference for `get_trust`, `submit_fix` and
-//! `get_contribution`. A private device's `get_trust` answer, taken from the trust read at startup, holds the service's
-//! output schema.
+//! as the service publishes them, read once from its `tools/list`; the fallback is the embedded copy
+//! of the service's tool reference, field for field. `take_sound` and `load_preset`, which the link
+//! runs itself, keep a definition of their own. A private device's `get_trust` answer, taken from
+//! the trust read at startup, holds the service's output schema.
 //!
 //! No network: the service is a fake one on a local port (`common`).
 
-use crate::common::{catalogue, temp, tool_call, ConfigHome, FakeSynthHub};
+use crate::common::{catalogue, service_tools, temp, tool_call, ConfigHome, FakeSynthHub};
 use osc_bridge::synthub::online::FORWARDED_TOOLS;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-/// The service's reference definitions of `get_trust`, `submit_fix` and `get_contribution`.
-const REFERENCE: &str = include_str!("../fixtures/service_tools.json");
+/// The definitions of the two tools of the link that it runs itself.
+const LOCAL: &str = include_str!("../fixtures/linked_local_tools.json");
 
 fn options() -> osc_bridge::mcp::McpOptions {
     osc_bridge::mcp::McpOptions {
@@ -44,21 +44,15 @@ fn defs(reply: &Value) -> BTreeMap<String, Value> {
         .map(|t| (t["name"].as_str().unwrap().to_string(), t.clone())).collect()
 }
 
-fn reference() -> BTreeMap<String, Value> {
-    let doc: Value = serde_json::from_str(REFERENCE).unwrap();
-    doc["tools"].as_array().unwrap().iter().map(|t| (t["name"].as_str().unwrap().to_string(), t.clone())).collect()
-}
-
-/// What the service publishes for each of the 18 relayed tools: its reference for three of them, a
-/// definition of its own for the others.
+/// What the service publishes for each of the 18 relayed tools: a definition of its own, unlike the
+/// embedded copy.
 fn service_definitions() -> Vec<Value> {
-    let reference = reference();
-    FORWARDED_TOOLS.iter().map(|name| reference.get(*name).cloned().unwrap_or_else(|| json!({
+    FORWARDED_TOOLS.iter().map(|name| json!({
         "name": name,
         "description": format!("The service's {name}."),
-        "inputSchema": { "type": "object", "properties": { "marker": { "type": "string" } }, "required": [] },
+        "inputSchema": { "type": "object", "properties": { "device": { "type": "string" } }, "required": ["device"] },
         "outputSchema": { "type": "object", "properties": { "done": { "type": "boolean" } }, "required": ["done"] },
-    }))).collect()
+    })).collect()
 }
 
 /// The copy's own definitions, the fallback.
@@ -93,22 +87,6 @@ fn the_link_announces_each_relayed_tool_as_the_service_publishes_it() {
     for published in service_definitions() {
         let name = published["name"].as_str().unwrap();
         assert_eq!(compact(&announced[name]), compact(&published), "{name}");
-    }
-}
-
-#[test]
-fn the_link_announces_the_trust_and_fix_tools_with_the_services_reference() {
-    let _home = ConfigHome::new();
-    let (server, dir) = service();
-    *server.tools.lock().unwrap() = Some(service_definitions());
-    let announced = defs(&session(&server.base, &dir.path().join("cache"), &[], lines(&[list(1)]).as_bytes())[0]);
-    assert_eq!(announced["get_trust"], reference()["get_trust"], "get_trust is announced field for field as the service publishes it");
-    assert_eq!(announced["submit_fix"]["inputSchema"]["required"], json!(["device"]));
-    assert!(announced["submit_fix"]["description"].as_str().unwrap().contains("3 signed-in people"));
-    assert_eq!(announced["get_contribution"]["description"], json!("Where one of your contributions stands, and why."));
-    assert_eq!(announced["submit_fix"]["inputSchema"]["properties"]["sheet"]["description"], json!("Corrected .json, or part."));
-    for name in ["submit_fix", "get_contribution"] {
-        assert_eq!(announced[name], reference()[name], "{name} is announced field for field as the service publishes it");
     }
 }
 
@@ -151,41 +129,50 @@ fn the_tools_of_the_copy_other_than_the_relayed_ones_keep_their_local_definition
         .find(|t| t["name"] == "list_routes").unwrap().clone());
 }
 
+/// Each relayed tool of `announced` is the one of the embedded copy, every field of it and no other.
+fn assert_relayed_as_in_the_copy(announced: &BTreeMap<String, Value>, case: &str) {
+    let copy = service_tools::copy();
+    let gaps = service_tools::differences(
+        &FORWARDED_TOOLS.iter().map(|n| copy.get(*n).unwrap_or_else(|| panic!("the copy has no {n}")).clone()).collect::<Vec<_>>(),
+        &FORWARDED_TOOLS.iter().map(|n| announced.get(*n).unwrap_or_else(|| panic!("{case}: {n} is not announced")).clone()).collect::<Vec<_>>(),
+    );
+    assert!(gaps.is_empty(), "{case} (the second side is what is announced):\n{}", gaps.join("\n"));
+}
+
 #[test]
-fn an_unreachable_service_still_gets_a_tool_list_with_the_reference_definitions() {
+fn offline_each_relayed_tool_is_announced_field_for_field_as_in_the_embedded_copy() {
     let _home = ConfigHome::new();
     let dir = temp("linked-tool-definitions");
     let announced = defs(&session(&unreachable_base(), dir.path(), &[], lines(&[list(1)]).as_bytes())[0]);
-    for (name, published) in reference() {
-        assert_eq!(compact(&announced[&name]), compact(&published), "{name}");
-    }
-    assert_eq!(announced["submit_fix"]["inputSchema"]["required"], json!(["device"]));
-    for field in ["device", "sheet", "base", "firmware", "note", "sources", "user_id"] {
-        assert!(announced["submit_fix"]["inputSchema"]["properties"].get(field).is_some(), "submit_fix takes {field}");
-    }
-    assert_eq!(announced.len(), defs(&session(&unreachable_base(), dir.path(), &[], lines(&[list(1)]).as_bytes())[0]).len());
+    assert_relayed_as_in_the_copy(&announced, "the service out of reach");
+    assert_relayed_as_in_the_copy(&fallback(), "the fallback the link holds");
 }
 
 #[test]
-fn a_service_list_that_does_not_read_gives_the_reference_definitions() {
+fn a_service_list_that_does_not_read_gives_the_definitions_of_the_embedded_copy() {
     let _home = ConfigHome::new();
     let (server, dir) = service();
     let announced = defs(&session(&server.base, &dir.path().join("cache"), &[], lines(&[list(1)]).as_bytes())[0]);
-    for (name, published) in reference() {
-        assert_eq!(compact(&announced[&name]), compact(&published), "{name}");
-    }
+    assert_relayed_as_in_the_copy(&announced, "a service list that does not read");
 }
 
 #[test]
-fn offline_the_trust_tool_is_defined_field_for_field_as_the_service_publishes_it() {
+fn the_embedded_copy_is_the_whole_tool_reference_of_the_service() {
+    let copy = service_tools::copy();
+    for name in FORWARDED_TOOLS {
+        assert!(copy.contains_key(name), "the copy has no {name}");
+    }
+    assert!(copy.contains_key("list_devices"), "the copy holds only the relayed tools");
+}
+
+#[test]
+fn offline_the_two_tools_the_link_runs_itself_keep_their_own_definition() {
     let _home = ConfigHome::new();
     let dir = temp("linked-tool-definitions");
-    assert_eq!(fallback()["get_trust"], reference()["get_trust"], "the definition the copy holds");
-    let offline = defs(&session(&unreachable_base(), dir.path(), &[], lines(&[list(1)]).as_bytes())[0]);
-    assert_eq!(offline["get_trust"], reference()["get_trust"], "the service out of reach");
-    let (server, dir) = service();
-    let unread = defs(&session(&server.base, &dir.path().join("cache"), &[], lines(&[list(1)]).as_bytes())[0]);
-    assert_eq!(unread["get_trust"], reference()["get_trust"], "a service list that does not read");
+    let announced = defs(&session(&unreachable_base(), dir.path(), &[], lines(&[list(1)]).as_bytes())[0]);
+    for kept in service_tools::tools_of(LOCAL) {
+        assert_eq!(announced[kept["name"].as_str().unwrap()], kept);
+    }
 }
 
 #[test]
@@ -221,7 +208,7 @@ fn a_slow_service_does_not_hold_the_tool_list_beyond_a_bounded_wait() {
     *server.list_delay_ms.lock().unwrap() = 6000;
     let announced = defs(&session(&server.base, &dir.path().join("cache"), &[], lines(&[list(1)]).as_bytes())[0]);
     assert_eq!(announced["follow_author"], fallback()["follow_author"], "the fallback is served, not the late list");
-    assert_eq!(compact(&announced["submit_fix"]), compact(&reference()["submit_fix"]));
+    assert_eq!(announced["submit_fix"], fallback()["submit_fix"]);
 }
 
 #[test]
@@ -295,7 +282,7 @@ fn private_trust_of(device: &str, private: &str, cached: bool, trust: Value) -> 
         .filter(|url| url.ends_with("/mcp") || url.contains("box")).collect();
     assert_eq!(asked, Vec::<String>::new(), "the service is asked nothing about the device");
     let reply = replies[0].clone();
-    let schema = &reference()["get_trust"]["outputSchema"];
+    let schema = &service_tools::copy()["get_trust"]["outputSchema"];
     assert_eq!(violations(schema, &reply["result"]["structuredContent"], "get_trust"), Vec::<String>::new(), "{reply}");
     reply
 }

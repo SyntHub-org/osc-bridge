@@ -14,10 +14,6 @@ fn find_presets() -> Value {
     linked["tools"].as_array().unwrap().iter().find(|t| t["name"] == "find_presets").unwrap().clone()
 }
 
-fn description() -> String {
-    find_presets()["description"].as_str().unwrap().to_string()
-}
-
 #[test]
 fn find_presets_declares_license_as_the_hosted_schema_does() {
     let schema = find_presets()["inputSchema"].clone();
@@ -31,30 +27,6 @@ fn find_presets_keeps_license_optional_and_refuses_unknown_arguments() {
     let required = schema["required"].as_array().cloned().unwrap_or_default();
     assert!(!required.contains(&json!("license")), "{schema}");
     assert_eq!(schema["additionalProperties"], json!(false), "{schema}");
-}
-
-#[test]
-fn the_description_of_find_presets_names_the_licence_among_its_filters() {
-    let text = description();
-    let filters = text.split_once("Filter by").expect(&text).1.split(';').next().unwrap();
-    assert!(filters.contains("licen"), "{text}");
-}
-
-#[test]
-fn the_description_of_find_presets_names_license_and_attribution_among_the_fields_of_each_sound() {
-    let text = description();
-    let returned = text.split_once("Returns").expect(&text).1;
-    for field in ["license", "attribution"] {
-        assert!(returned.contains(field), "{field} is not named among the returned fields: {text}");
-    }
-}
-
-#[test]
-fn the_description_of_find_presets_says_each_sound_carries_its_own_licence() {
-    let text = description();
-    assert!(!text.contains("CC BY-SA 4.0"), "every result is announced under one licence: {text}");
-    assert!(text.contains("own licence") || text.contains("own license"), "{text}");
-    assert!(text.contains("NOASSERTION"), "the description must say what NOASSERTION means: {text}");
 }
 
 #[test]

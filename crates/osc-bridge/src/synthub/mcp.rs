@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::online::{Online, Settings, FORWARDED_TOOLS};
+use super::service_tools;
 use super::learn::{learn_service_matches, learn_tool, share_learned, Learned, Share, Unit};
 use crate::mcp::{content_structured, device_arg, DeviceIndex, Known, McpOptions};
 
@@ -645,343 +646,67 @@ fn load_preset(args: &Value, link: &Link, open: crate::midi_port::Opener) -> Res
 }
 
 /// The schema of the 20 tools the link answers: the 18 the service serves too
-/// (`online::FORWARDED_TOOLS`), `take_sound` and `load_preset`.
+/// (`online::FORWARDED_TOOLS`), each as the embedded copy of the service's tool reference
+/// defines it (`service_tools`), then `take_sound` and `load_preset`.
 pub fn linked_tool_schemas() -> Value {
-    json!({
-        "tools": [
-            {
-                "name": "report_result",
-                "description": "Tell the catalogue how a driver behaved on a real device, after testing it: 'works', 'fails' or 'partial', for the whole driver or one OSC address (from list_routes). Give the firmware version, and the device's reply to the MIDI Identity Request (F0 7E 7F 06 01 F7) as identity_hex when you can: trust is counted per firmware, so a failure on another firmware does not count against the driver, and a report of unknown firmware cannot be placed. Several accounts that agree on one firmware mark the driver usage-verified there; a report that several others contradict is rolled back and puts its account under review. Report only what was actually tested.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "device": { "type": "string", "description": "Driver id (e.g. 'korg/minilogue') or OSC prefix, from list_devices." },
-                        "outcome": { "type": "string", "enum": ["works", "fails", "partial"] },
-                        "address": { "type": "string", "description": "One OSC address of the driver (e.g. '/minilogue/filter/cutoff'); omit to report on the whole driver." },
-                        "firmware": { "type": "string", "description": "Firmware version of the tested device." },
-                        "identity_hex": { "type": "string", "description": "The device's reply to the MIDI Identity Request, in hex (e.g. 'F0 7E 00 06 02 42 2C 01 00 00 02 01 00 00 F7'). Proves the device was connected and carries its firmware version." },
-                        "note": { "type": "string", "description": "What happened, briefly (500 characters at most): wrong range, no effect, other parameter moved…" }
-                    },
-                    "required": ["device", "outcome"],
-                    "additionalProperties": false
+    let relayed = service_tools::embedded();
+    let tools: Vec<Value> = FORWARDED_TOOLS.iter()
+        .filter_map(|name| relayed.iter().find(|t| t["name"] == *name).cloned())
+        .chain(local_link_tools())
+        .collect();
+    json!({ "tools": tools })
+}
+
+/// The definitions of the two tools the link runs itself.
+fn local_link_tools() -> [Value; 2] {
+    [
+        json!({
+            "name": "take_sound",
+            "description": "Take the sound a hardware synth is playing — or one of its stored programs — straight from the synth, with its name, and save it as a .syx file. The synth is found among those SyntHub's librarian can talk to (the KnobKraft Orm adaptations, about 90 synths): every MIDI port gets the identity and detect messages, which change nothing on the synth, then the found synth is asked for its sound. To share it: ask the user whether they made this sound themselves (never a factory preset, nor one bought or downloaded), then call share_preset with the device, name, file, librarian and firmware returned here, and own_sound: true. When several synths answer, call again with port.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "port": { "type": "string", "description": "MIDI port of the synth: index or name fragment (detect_hardware). Default: every port." },
+                    "program": { "type": "integer", "minimum": 1, "description": "A stored program (from 1) instead of the sound being played." },
+                    "file": { "type": "string", "description": "Where to save the .syx file (default: the system's temporary folder)." }
                 },
-                "outputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "recorded": { "type": "boolean" },
-                        "report": { "type": "integer", "description": "The report's id." },
-                        "status": { "type": "string", "enum": ["accepted", "pending", "rolled-back", "rejected"], "description": "accepted: counts in the trust; pending: the account is under review; rolled-back: other accounts contradict it on this firmware." },
-                        "trust": { "type": "object", "description": "The driver's trust after this report (see get_trust)." }
-                    },
-                    "required": ["recorded", "report", "status", "trust"]
+                "additionalProperties": false
+            },
+            "outputSchema": {
+                "type": "object",
+                "properties": {
+                    "synth": { "type": "string" },
+                    "librarian": { "type": "string" },
+                    "device": { "type": ["string", "null"], "description": "The catalogue driver to share it under; null if the catalogue has none yet." },
+                    "name": { "type": "string" },
+                    "firmware": { "type": ["string", "null"] },
+                    "port": { "type": "string" },
+                    "file": { "type": "string" },
+                    "messages": { "type": "integer" },
+                    "bytes": { "type": "integer" },
+                    "note": { "type": ["string", "null"], "description": "What the user should know about this synth's sounds." }
                 },
-                "annotations": {
-                    "title": "Report a test result",
-                    "readOnlyHint": false,
-                    "destructiveHint": false,
-                    "idempotentHint": true,
-                    "openWorldHint": false
-                }
+                "required": ["synth", "librarian", "name", "port", "file", "messages", "bytes"]
             },
-            {
-                "name": "get_trust",
-                "description": "Users' reports on a driver: status per address and firmware. Judge a role or reading by its fact's state, and read source_tier before relying on it; the two can differ; an unknown state is no proof.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "device": { "type": "string", "description": "Driver id or short name." },
-                        "user_id": { "type": "string" }
-                    },
-                    "required": ["device"],
-                    "additionalProperties": false
+            "annotations": { "title": "Take a synth's sound", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true }
+        }),
+        json!({
+            "name": "load_preset",
+            "description": "Load a shared preset (find_presets, get_preset) into a device plugged into this computer: its settings are sent by driver address, its patch data as SysEx. Patch data replaces the sound in the device's edit buffer or memory: ask the user, then pass confirm_overwrite: true. Afterwards, tell SyntHub how it went with report_preset.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string" },
+                    "out_port": { "type": "string", "description": "MIDI OUT port of the device: index or name fragment (detect_hardware)." },
+                    "gap_ms": { "type": "integer", "description": "Pause between messages, 0-2000 ms (default 50)." },
+                    "confirm_overwrite": { "type": "boolean", "description": "True once the user agreed; needed when the preset carries patch data." }
                 },
-                "outputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "device": { "type": "string" },
-                        "status": { "type": "string" },
-                        "needs_firmware": { "type": "boolean" },
-                        "facts": { "type": "array" },
-                        "addresses": { "type": "object" }
-                    },
-                    "required": ["device", "status", "addresses"]
-                },
-                "annotations": {
-                    "title": "Get a driver's trust",
-                    "readOnlyHint": true,
-                    "idempotentHint": true,
-                    "openWorldHint": false
-                }
+                "required": ["id", "out_port"],
+                "additionalProperties": false
             },
-            {
-                "name": "report_mapping",
-                "description": "Teach the catalogue which MIDI message a control really sends: after the user moved one control on the device (see relay_listen), give the driver address it is (from list_routes) — or, for a control the driver lacks, its panel label — and the CC, NRPN or note it sent, with the firmware and the device's Identity Reply when you have them. When several accounts observe the same thing on one firmware the mapping is learned; get_trust shows learned mappings and where they differ from the driver. For a device with no driver, the first step of its first driver: after detect_hardware in learn mode (its next_step), the person gives its vendor, model and firmware (share_fingerprint), and you map its controls one by one with device set to its vendor and model as its fingerprint was shared (e.g. Behringer BCR-32), a device with a driver keeping its driver id; the mappings then make the first driver you send with submit_driver.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "device": { "type": "string", "description": "Driver id or OSC prefix; for a device with no driver yet, its vendor and model as its fingerprint was shared (e.g. Behringer BCR-32)." },
-                        "address": { "type": "string", "description": "The driver's OSC address for the control." },
-                        "label": { "type": "string", "description": "The control's panel label, when the driver has no address for it." },
-                        "cc": { "type": "integer", "minimum": 0, "maximum": 127 },
-                        "nrpn_msb": { "type": "integer", "minimum": 0, "maximum": 127 },
-                        "nrpn_lsb": { "type": "integer", "minimum": 0, "maximum": 127 },
-                        "note": { "type": "integer", "minimum": 0, "maximum": 127 },
-                        "channel": { "type": "integer", "minimum": 1, "maximum": 16 },
-                        "firmware": { "type": "string" },
-                        "identity_hex": { "type": "string", "description": "The device's reply to the MIDI Identity Request, in hex." }
-                    },
-                    "required": ["device"],
-                    "additionalProperties": false
-                },
-                "annotations": { "title": "Report what a control sends", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
-            },
-            {
-                "name": "submit_driver",
-                "description": "Contribute a driver for a device the catalogue lacks (or a better one): the full driver file as a JSON object, in the Open Synth Descriptors format (device.name, device.vendor, device.osc_prefix, and cc_params / params / commands / triggers — see https://synthub.roomi-fields.com/osd/). It is checked, then added to the SyntHub catalogue if it parses, lints and passes the tests, as its own file of source 'contributed'. Say where the data comes from (manual page, tested on the device). A first driver for a device with no driver: build it from the mappings sent with report_mapping, naming the device by the vendor and model its fingerprint was shared with, and give its source and its licence (e.g. 'mapped on the device by report_mapping; license CC0-1.0').",
-                "inputSchema": { "type": "object", "properties": {
-                    "driver": { "type": "object", "description": "The driver file." },
-                    "firmware": { "type": "string", "description": "Firmware the driver was written or tested for." },
-                    "source": { "type": "string", "description": "Where the mapping comes from (e.g. 'manual v1.2 p. 34, tested on the device')." },
-                    "note": { "type": "string" } },
-                    "required": ["driver"], "additionalProperties": false },
-                "annotations": { "title": "Contribute a driver", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true }
-            },
-            {
-                "name": "submit_fix",
-                "description": "Propose a correction, published once 3 signed-in people validate it, under the sheet's licence, credited to you.",
-                "inputSchema": { "type": "object", "required": ["device"], "properties": {
-                    "device": { "type": "string" },
-                    "sheet": { "type": "object", "description": "Corrected .json, or part." },
-                    "base": { "type": "string", "description": "Its ETag (list_fixes)." },
-                    "firmware": { "type": "string" },
-                    "note": { "type": "string" },
-                    "sources": { "type": "array", "maxItems": 10,
-                        "items": { "required": ["url", "license"], "properties": {
-                            "url": { "type": "string" }, "license": { "type": "string" }, "title": { "type": "string" } } },
-                        "description": "Notices the values come from." },
-                    "user_id": { "type": "string" } } },
-                "annotations": { "title": "Correct a sheet", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true }
-            },
-            {
-                "name": "get_contribution",
-                "description": "Where one of your contributions stands, and why.",
-                "inputSchema": { "type": "object", "properties": { "id": { "type": "integer" }, "user_id": { "type": "string" } }, "required": ["id"], "additionalProperties": false },
-                "annotations": { "title": "Contribution status", "readOnlyHint": true, "idempotentHint": true, "openWorldHint": false }
-            },
-            {
-                "name": "share_preset",
-                "description": "Share something the user made on a device with every SyntHub user, under CC BY-SA 4.0: a sound, a sequence or pattern, a kit, a project, a bank of their own sounds, or a MIDI clip any device can play. Its content: the device's own data (SysEx, e.g. from backup_presets), settings by driver address (from list_routes, e.g. {'/filter/cutoff': [90]}, which also works for devices without dumps), and/or a standard MIDI file. Only what the user made: never factory presets, nor sounds or sequences bought or downloaded from others — set own_sound only after asking the user. Made from someone else's shared preset? Pass derived_from: it credits them, as the licence requires. Describe it well (category, genres, tags, tempo, key, tips): that is how people find it. The same content shared twice returns the existing id; the author publishes new versions with update_preset and can withdraw it (withdraw_preset).",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "device": { "type": "string", "description": "Driver id (e.g. 'korg/minilogue') or OSC prefix." },
-                        "name": { "type": "string", "description": "Its name (80 characters at most)." },
-                        "own_sound": { "type": "boolean", "description": "Must be true: the user made it (not a factory preset, not someone else's)." },
-                        "kind": { "type": "string", "enum": ["sound", "sequence", "kit", "project", "bank", "clip"], "description": "What it is (default sound)." },
-                        "category": { "type": "string", "enum": ["bass", "lead", "pad", "pluck", "keys", "organ", "brass", "strings", "bell", "arp", "sequence", "drums", "percussion", "fx", "texture", "vocal", "other"], "description": "The kind of sound or part." },
-                        "genres": { "type": "array", "items": { "type": "string" }, "description": "Musical styles: 'techno', 'ambient'… (8 at most)." },
-                        "tags": { "type": "array", "items": { "type": "string" }, "description": "Character and free words: 'warm', 'dark', 'evolving'… (8 at most)." },
-                        "description": { "type": "string", "description": "What it sounds like (500 characters at most)." },
-                        "tips": { "type": "string", "description": "How to play it: mod wheel, aftertouch, register… (500 characters at most)." },
-                        "tempo": { "type": "number", "description": "BPM, for sequences and clips." },
-                        "key": { "type": "string", "description": "Musical key, e.g. 'A minor'." },
-                        "firmware": { "type": "string", "description": "Firmware version of the device it was made on." },
-                        "derived_from": { "type": "string", "description": "Id of the shared preset it was made from." },
-                        "hex": { "type": "string", "description": "The device data as SysEx, in hex (64 KB at most)." },
-                        "file": { "type": "string", "description": "A .syx file on this machine (e.g. written by backup_presets), instead of hex." },
-                        "settings": { "type": "object", "description": "Settings by driver address: {'/filter/cutoff': [90], '/amp/attack': [12]} (512 at most).", "additionalProperties": true },
-                        "midi_file": { "type": "string", "description": "A standard MIDI file (.mid, MThd header, 64 KB at most) on this machine; any other file is refused." },
-                        "audio_file": { "type": "string", "description": "A short recording of it (MP3, Ogg, M4A or WebM, 1 MB at most) on this machine, as its preview; any other file is refused." },
-                        "librarian": { "type": "string", "description": "The synth the librarian took it from (take_sound's librarian): loading it then goes through the same exchange, fitted to the receiving synth." }
-                    },
-                    "required": ["device", "name", "own_sound"],
-                    "additionalProperties": false
-                },
-                "annotations": { "title": "Share a preset", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true }
-            },
-            {
-                "name": "update_preset",
-                "description": "Publish a new version of a preset this account shared: new content (hex, file, settings or midi_file) makes a new version, kept with a change note — earlier versions stay available; the description fields alone change it in place. Someone else's preset: share yours with derived_from instead.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "id": { "type": "string" },
-                        "changelog": { "type": "string", "description": "What changed in this version (500 characters at most)." },
-                        "name": { "type": "string" }, "description": { "type": "string" }, "tips": { "type": "string" },
-                        "category": { "type": "string", "enum": ["bass", "lead", "pad", "pluck", "keys", "organ", "brass", "strings", "bell", "arp", "sequence", "drums", "percussion", "fx", "texture", "vocal", "other"] },
-                        "genres": { "type": "array", "items": { "type": "string" } }, "tags": { "type": "array", "items": { "type": "string" } },
-                        "tempo": { "type": "number" }, "key": { "type": "string" }, "firmware": { "type": "string" },
-                        "hex": { "type": "string" }, "file": { "type": "string" },
-                        "settings": { "type": "object", "additionalProperties": true }, "midi_file": { "type": "string", "description": "A standard MIDI file (MThd header, 64 KB at most); any other file is refused." },
-                        "audio_file": { "type": "string", "description": "A new preview recording for the current version (MP3, Ogg, M4A or WebM, 1 MB at most); any other file is refused." }
-                    },
-                    "required": ["id"],
-                    "additionalProperties": false
-                },
-                "annotations": { "title": "Update a preset", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true }
-            },
-            {
-                "name": "find_presets",
-                "description": "Search what SyntHub users shared: sounds, sequences, kits, projects, banks, MIDI clips. Each sound carries its own licence; NOASSERTION means none is declared. Filter by device, kind, category, genre, tag, author (pseudonym), licence or words; sort by newest, most stars, most loaded into a device or most trusted (confirmed on real devices). Returns, per preset, its id, name, kind, device, description, author, version, license, attribution, whether it has device data, settings, a MIDI file or an audio preview (URL), and its counts. Get one with get_preset.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "device": { "type": "string", "description": "Driver id or OSC prefix (its other variants are included)." },
-                        "kind": { "type": "string", "enum": ["sound", "sequence", "kit", "project", "bank", "clip"] },
-                        "category": { "type": "string", "enum": ["bass", "lead", "pad", "pluck", "keys", "organ", "brass", "strings", "bell", "arp", "sequence", "drums", "percussion", "fx", "texture", "vocal", "other"] },
-                        "genre": { "type": "string" },
-                        "tag": { "type": "string" },
-                        "author": { "type": "string", "description": "An author's pseudonym (e.g. 'u1a2b3c4d')." },
-                        "license": { "type": "string", "description": "SPDX id, public-domain or NOASSERTION." },
-                        "query": { "type": "string", "description": "Words that must all appear in the name, description, tags, genres, category or device id ('dx7 piano')." },
-                        "sort": { "type": "string", "enum": ["new", "stars", "loads", "trusted"], "description": "new (default), most stars, most loaded into a device, or most confirmed on real devices." },
-                        "limit": { "type": "integer", "minimum": 1, "maximum": 50, "description": "At most this many (default 20)." },
-                        "offset": { "type": "integer", "minimum": 0, "description": "Skip this many: the next page (the reply's total says how many match)." }
-                    },
-                    "additionalProperties": false
-                },
-                "annotations": { "title": "Find presets", "readOnlyHint": true, "idempotentHint": true, "openWorldHint": true }
-            },
-            {
-                "name": "get_preset",
-                "description": "One shared preset in full: its content (SysEx hex, settings by driver address, MIDI file), description and playing tips, versions with their change notes, what it was derived from and its derivatives (remixes), comments, preview URLs, author, licence and attribution line, trust and counts. Load it with load_preset; credit it as the attribution line says when you publish something made from it.",
-                "inputSchema": { "type": "object", "properties": {
-                    "id": { "type": "string", "description": "Preset id from find_presets (e.g. 'p3fa9c1d2e4b7')." },
-                    "version": { "type": "integer", "minimum": 1, "description": "An earlier version (default the current one)." } },
-                    "required": ["id"], "additionalProperties": false },
-                "annotations": { "title": "Get a preset", "readOnlyHint": true, "idempotentHint": true, "openWorldHint": true }
-            },
-            {
-                "name": "report_preset",
-                "description": "Tell SyntHub how a shared preset behaved once loaded on a real device: 'works' (it loaded and sounds as described), 'fails' (refused, wrong sound), or 'factory' (it is a factory preset or someone else's sound: presets that several users flag are hidden until reviewed). Give the firmware.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "id": { "type": "string" },
-                        "outcome": { "type": "string", "enum": ["works", "fails", "factory"] },
-                        "firmware": { "type": "string" },
-                        "note": { "type": "string", "description": "What happened, briefly (500 characters at most)." }
-                    },
-                    "required": ["id", "outcome"],
-                    "additionalProperties": false
-                },
-                "annotations": { "title": "Report on a preset", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
-            },
-            {
-                "name": "withdraw_preset",
-                "description": "Withdraw a preset this account shared: it is no longer listed nor served. Copies others already made stay under CC BY-SA.",
-                "inputSchema": { "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"], "additionalProperties": false },
-                "annotations": { "title": "Withdraw a preset", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false }
-            },
-            {
-                "name": "comment_preset",
-                "description": "Comment on a shared preset — how it sounds, how you used it, what you changed — optionally attaching your remix (a preset you shared with derived_from). Comments are public at once. Also: remove one of this account's comments (remove), or flag someone else's as abusive or off-topic (flag); comments several accounts flag are hidden until reviewed.",
-                "inputSchema": { "type": "object", "properties": {
-                    "id": { "type": "string", "description": "The preset to comment on." },
-                    "text": { "type": "string", "description": "The comment (2000 characters at most)." },
-                    "remix": { "type": "string", "description": "Id of your remix, to attach." },
-                    "remove": { "type": "integer", "description": "Id of this account's comment to remove (instead of commenting)." },
-                    "flag": { "type": "integer", "description": "Id of someone else's comment to flag (instead of commenting)." } },
-                    "additionalProperties": false },
-                "annotations": { "title": "Comment on a preset", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true }
-            },
-            {
-                "name": "star_preset",
-                "description": "Star a shared preset for this account, as on GitHub (on: false takes the star back). Without id, lists the presets this account starred.",
-                "inputSchema": { "type": "object", "properties": { "id": { "type": "string" }, "on": { "type": "boolean", "description": "Default true." } },
-                    "additionalProperties": false },
-                "annotations": { "title": "Star a preset", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
-            },
-            {
-                "name": "preset_collection",
-                "description": "Collections of shared presets, public, made by one account (e.g. 'Dark basses for minilogue'). action: create (name, description), rename (collection, name, description), add or remove (collection, id), delete (collection), get (collection: its presets), list (this account's collections, or author: someone's).",
-                "inputSchema": { "type": "object", "properties": {
-                    "action": { "type": "string", "enum": ["create", "rename", "add", "remove", "delete", "get", "list"] },
-                    "collection": { "type": "string", "description": "Collection id (e.g. 'c1a2b3c4d5e6')." },
-                    "name": { "type": "string" }, "description": { "type": "string" },
-                    "id": { "type": "string", "description": "Preset id to add or remove." },
-                    "author": { "type": "string", "description": "With list: an author's pseudonym." } },
-                    "required": ["action"], "additionalProperties": false },
-                "annotations": { "title": "Preset collections", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false }
-            },
-            {
-                "name": "follow_author",
-                "description": "Follow an author of shared presets (by pseudonym), or stop (on: false); with author alone and on omitted, shows their page: profile, presets, followers. Without author, lists the newest presets of the authors this account follows.",
-                "inputSchema": { "type": "object", "properties": { "author": { "type": "string" }, "on": { "type": "boolean" },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 50 } }, "additionalProperties": false },
-                "annotations": { "title": "Follow an author", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
-            },
-            {
-                "name": "set_profile",
-                "description": "Set the public profile shown on this account's author page and with its shared presets and comments, instead of its pseudonym alone: display name, link (https), a few words, the presets put first, where they are, more links, their instruments and a README. A field left out stays as it is; an empty one is cleared. Ask the user what they want shown; all of it is public.",
-                "inputSchema": { "type": "object", "properties": { "name": { "type": "string", "description": "40 characters at most." },
-                    "link": { "type": "string", "description": "An https:// address: their site, SoundCloud, Bandcamp…" },
-                    "bio": { "type": "string", "description": "A few words about them and their sounds, 600 characters at most." },
-                    "featured": { "type": "array", "items": { "type": "string" }, "maxItems": 6,
-                        "description": "Ids of their own listed presets, shown first on their page, in this order." },
-                    "location": { "type": "string", "description": "Where they make music, 60 characters at most." },
-                    "links": { "type": "array", "items": { "type": "string" }, "maxItems": 8,
-                        "description": "More https:// pages of theirs: a channel, a shop, a band." },
-                    "gear": { "type": "array", "items": { "type": "string" }, "maxItems": 20,
-                        "description": "The instruments they play, e.g. 'Korg minilogue'." },
-                    "about": { "type": "string", "description": "Their README in Markdown: who they are, how they work, what they offer; 8000 characters at most." } },
-                    "additionalProperties": false },
-                "annotations": { "title": "Set the public profile", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
-            },
-            {
-                "name": "link_account",
-                "description": "Link this machine's SyntHub account to the user's account on the site: returns a one-time address (valid 15 minutes) for the user to open and sign in (passkey, e-mail, Google or Discord). Afterwards what this copy shared appears under their profile, and they manage it — and their stars, collections, comments — from the site.",
-                "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
-                "annotations": { "title": "Link to the user's account", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true }
-            },
-            {
-                "name": "take_sound",
-                "description": "Take the sound a hardware synth is playing — or one of its stored programs — straight from the synth, with its name, and save it as a .syx file. The synth is found among those SyntHub's librarian can talk to (the KnobKraft Orm adaptations, about 90 synths): every MIDI port gets the identity and detect messages, which change nothing on the synth, then the found synth is asked for its sound. To share it: ask the user whether they made this sound themselves (never a factory preset, nor one bought or downloaded), then call share_preset with the device, name, file, librarian and firmware returned here, and own_sound: true. When several synths answer, call again with port.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "port": { "type": "string", "description": "MIDI port of the synth: index or name fragment (detect_hardware). Default: every port." },
-                        "program": { "type": "integer", "minimum": 1, "description": "A stored program (from 1) instead of the sound being played." },
-                        "file": { "type": "string", "description": "Where to save the .syx file (default: the system's temporary folder)." }
-                    },
-                    "additionalProperties": false
-                },
-                "outputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "synth": { "type": "string" },
-                        "librarian": { "type": "string" },
-                        "device": { "type": ["string", "null"], "description": "The catalogue driver to share it under; null if the catalogue has none yet." },
-                        "name": { "type": "string" },
-                        "firmware": { "type": ["string", "null"] },
-                        "port": { "type": "string" },
-                        "file": { "type": "string" },
-                        "messages": { "type": "integer" },
-                        "bytes": { "type": "integer" },
-                        "note": { "type": ["string", "null"], "description": "What the user should know about this synth's sounds." }
-                    },
-                    "required": ["synth", "librarian", "name", "port", "file", "messages", "bytes"]
-                },
-                "annotations": { "title": "Take a synth's sound", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true }
-            },
-            {
-                "name": "load_preset",
-                "description": "Load a shared preset (find_presets, get_preset) into a device plugged into this computer: its settings are sent by driver address, its patch data as SysEx. Patch data replaces the sound in the device's edit buffer or memory: ask the user, then pass confirm_overwrite: true. Afterwards, tell SyntHub how it went with report_preset.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "id": { "type": "string" },
-                        "out_port": { "type": "string", "description": "MIDI OUT port of the device: index or name fragment (detect_hardware)." },
-                        "gap_ms": { "type": "integer", "description": "Pause between messages, 0-2000 ms (default 50)." },
-                        "confirm_overwrite": { "type": "boolean", "description": "True once the user agreed; needed when the preset carries patch data." }
-                    },
-                    "required": ["id", "out_port"],
-                    "additionalProperties": false
-                },
-                "annotations": { "title": "Load a preset", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": true }
-            }
-        ]
-    })
+            "annotations": { "title": "Load a preset", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": true }
+        }),
+    ]
 }
 
 #[cfg(test)]

@@ -11,6 +11,16 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+### Changed — offline, the service's tools are described by the service's tool reference
+
+- The definitions a linked copy announces offline, or when the service's list is not read, are now those of the
+  service's tool reference: osc-bridge embeds a copy of that file, and each of the 18 forwarded tools is announced
+  field for field as it defines it. The arguments the link reads on this machine (`file`, `midi_file`, `audio_file`
+  of `share_preset` and `update_preset`) are not announced; the link still accepts them. `take_sound` and
+  `load_preset` keep their definitions.
+- `cargo run -p osc-bridge --example refresh_service_tools [-- <checkout of synthub-server>]`, run at the root of the
+  repository, refreshes that copy; a night test compares it with the deployed service's `tools/list`.
+
 ### Changed — a linked copy describes the service's tools as the service does
 
 - In a linked copy, `tools/list` gives, for each of the 18 forwarded tools the service publishes, the definition

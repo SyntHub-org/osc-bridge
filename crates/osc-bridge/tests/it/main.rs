@@ -46,6 +46,8 @@ mod learn_service_matches;
 mod link_chains;
 mod link_envelope;
 mod linked_tool_definitions;
+mod service_tools_comparison;
+mod service_tools_refresh;
 mod linked_routes;
 mod live_links;
 mod launch_control_xl_3;

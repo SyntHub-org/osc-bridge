@@ -11,6 +11,7 @@
 #![allow(dead_code)]
 
 pub mod orchestrator_rig;
+pub mod service_tools;
 
 use serde_json::Value;
 use std::path::Path;
@@ -39,7 +40,8 @@ pub struct FakeSynthHub {
     /// What every forwarded tool call is answered with, as an HTTP status and a body; absent, a
     /// result of one text, `relayed`.
     pub tool_answer: Arc<Mutex<Option<(u16, Value)>>>,
-    /// The tools the service publishes at `tools/list`; absent, its answer to the list carries no tools.
+    /// The tools the service publishes at `tools/list`, under an account and at its public address
+    /// `/mcp`; absent, its answer under an account carries no tools and `/mcp` is not found.
     pub tools: Arc<Mutex<Option<Vec<Value>>>>,
     /// How many `tools/list` requests the service received.
     pub list_requests: Arc<Mutex<usize>>,
@@ -94,6 +96,16 @@ impl FakeSynthHub {
                         let (status, body) = answering.lock().unwrap().clone().unwrap_or_else(|| (200,
                             serde_json::json!({ "jsonrpc": "2.0", "id": 1, "result": { "content": [{ "type": "text", "text": "relayed" }] } })));
                         (status, body.to_string().into_bytes(), None)
+                    }
+                } else if url == "/mcp" && listed.lock().unwrap().is_some() {
+                    let mut sent = String::new();
+                    std::io::Read::read_to_string(req.as_reader(), &mut sent).unwrap();
+                    let rpc: Value = serde_json::from_str(&sent).unwrap();
+                    if rpc["method"] == "tools/list" {
+                        let tools = listed.lock().unwrap().clone().unwrap_or_default();
+                        (200, serde_json::json!({ "jsonrpc": "2.0", "id": rpc["id"], "result": { "tools": tools } }).to_string().into_bytes(), None)
+                    } else {
+                        (404, b"{}".to_vec(), None)
                     }
                 } else if url == "/v1/librarian" {
                     // The synths the librarian knows: one, whose messages ask nothing of a port.

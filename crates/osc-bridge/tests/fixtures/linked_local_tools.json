@@ -1,0 +1,126 @@
+{
+  "note": "The definitions of the two tools of the link that it runs itself and does not relay.",
+  "tools": [
+    {
+      "name": "take_sound",
+      "description": "Take the sound a hardware synth is playing — or one of its stored programs — straight from the synth, with its name, and save it as a .syx file. The synth is found among those SyntHub's librarian can talk to (the KnobKraft Orm adaptations, about 90 synths): every MIDI port gets the identity and detect messages, which change nothing on the synth, then the found synth is asked for its sound. To share it: ask the user whether they made this sound themselves (never a factory preset, nor one bought or downloaded), then call share_preset with the device, name, file, librarian and firmware returned here, and own_sound: true. When several synths answer, call again with port.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "port": {
+            "type": "string",
+            "description": "MIDI port of the synth: index or name fragment (detect_hardware). Default: every port."
+          },
+          "program": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "A stored program (from 1) instead of the sound being played."
+          },
+          "file": {
+            "type": "string",
+            "description": "Where to save the .syx file (default: the system's temporary folder)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "synth": {
+            "type": "string"
+          },
+          "librarian": {
+            "type": "string"
+          },
+          "device": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The catalogue driver to share it under; null if the catalogue has none yet."
+          },
+          "name": {
+            "type": "string"
+          },
+          "firmware": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "port": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string"
+          },
+          "messages": {
+            "type": "integer"
+          },
+          "bytes": {
+            "type": "integer"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the user should know about this synth's sounds."
+          }
+        },
+        "required": [
+          "synth",
+          "librarian",
+          "name",
+          "port",
+          "file",
+          "messages",
+          "bytes"
+        ]
+      },
+      "annotations": {
+        "title": "Take a synth's sound",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "load_preset",
+      "description": "Load a shared preset (find_presets, get_preset) into a device plugged into this computer: its settings are sent by driver address, its patch data as SysEx. Patch data replaces the sound in the device's edit buffer or memory: ask the user, then pass confirm_overwrite: true. Afterwards, tell SyntHub how it went with report_preset.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "out_port": {
+            "type": "string",
+            "description": "MIDI OUT port of the device: index or name fragment (detect_hardware)."
+          },
+          "gap_ms": {
+            "type": "integer",
+            "description": "Pause between messages, 0-2000 ms (default 50)."
+          },
+          "confirm_overwrite": {
+            "type": "boolean",
+            "description": "True once the user agreed; needed when the preset carries patch data."
+          }
+        },
+        "required": [
+          "id",
+          "out_port"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Load a preset",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    }
+  ]
+}

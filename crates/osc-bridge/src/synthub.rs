@@ -9,4 +9,5 @@ pub mod learn;
 pub mod mcp;
 pub mod online;
 pub mod relay_protocol;
+pub mod service_tools;
 pub mod take;

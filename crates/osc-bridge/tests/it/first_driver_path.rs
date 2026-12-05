@@ -1,7 +1,6 @@
-//! The path of a device with no driver to its first driver, through the MCP server: the two
-//! tools that carry it say so in their descriptions, and a call naming a device by the name the
-//! person gave its fingerprint goes to the service as it is (the local copy does not refuse it
-//! for lacking a driver). The service is a fake one on a local port.
+//! The path of a device with no driver to its first driver, through the MCP server: a call naming a
+//! device by the name the person gave its fingerprint goes to the service as it is (the local copy
+//! does not refuse it for lacking a driver). The service is a fake one on a local port.
 
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
@@ -60,32 +59,6 @@ fn linked_private(request: Value, private: &[&str]) -> (Value, Vec<Value>) {
     let reply: Value = serde_json::from_str(String::from_utf8(out).unwrap().lines().next().unwrap()).unwrap();
     let seen = calls.lock().unwrap().clone();
     (reply, seen)
-}
-
-fn description_of(tool: &str) -> String {
-    let (reply, _) = linked(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }));
-    reply["result"]["tools"].as_array().unwrap().iter()
-        .find(|t| t["name"] == tool).unwrap()["description"].as_str().unwrap().to_lowercase()
-}
-
-#[test]
-fn report_mapping_describes_mapping_the_controls_of_a_device_with_no_driver_by_its_fingerprint_name() {
-    let d = description_of("report_mapping");
-    assert!(d.contains("no driver"), "{d}");
-    assert!(d.contains("fingerprint") && d.contains("vendor") && d.contains("model"), "the device is named by its maker and model as its fingerprint was shared: {d}");
-    assert!(!d.contains("vendor/model") && !d.contains("slug"), "no slugged id is imposed, the service refuses it: {d}");
-    assert!(d.contains("driver id"), "a device with a card keeps its catalogue id: {d}");
-    assert!(!d.contains("device_name"), "{d}");
-    assert!(d.contains("submit_driver"), "the next step is the first driver: {d}");
-}
-
-#[test]
-fn submit_driver_describes_a_first_driver_built_from_the_mappings_with_its_source_and_licence() {
-    let d = description_of("submit_driver");
-    assert!(d.contains("first driver") && d.contains("report_mapping"), "{d}");
-    assert!(d.contains("fingerprint"), "{d}");
-    assert!(d.contains("licen"), "the licence goes with the source: {d}");
-    assert!(d.contains("source"), "{d}");
 }
 
 #[test]
