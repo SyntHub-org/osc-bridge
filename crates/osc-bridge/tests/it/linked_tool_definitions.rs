@@ -1,7 +1,8 @@
 //! The tool definitions of a copy linked to the service: the 18 tools the link relays are announced
 //! as the service publishes them, read once from its `tools/list`; the copy's own definitions are
 //! the fallback, equal to the service's reference for `get_trust`, `submit_fix` and
-//! `get_contribution`. A private device's `get_trust` answer holds the service's output schema.
+//! `get_contribution`. A private device's `get_trust` answer, taken from the trust read at startup, holds the service's
+//! output schema.
 //!
 //! No network: the service is a fake one on a local port (`common`).
 
@@ -101,7 +102,7 @@ fn the_link_announces_the_trust_and_fix_tools_with_the_services_reference() {
     let (server, dir) = service();
     *server.tools.lock().unwrap() = Some(service_definitions());
     let announced = defs(&session(&server.base, &dir.path().join("cache"), &[], lines(&[list(1)]).as_bytes())[0]);
-    assert_eq!(announced["get_trust"]["outputSchema"]["required"], json!(["device", "status", "addresses"]));
+    assert_eq!(announced["get_trust"], reference()["get_trust"], "get_trust is announced field for field as the service publishes it");
     assert_eq!(announced["submit_fix"]["inputSchema"]["required"], json!(["device"]));
     assert!(announced["submit_fix"]["description"].as_str().unwrap().contains("3 signed-in people"));
     assert_eq!(announced["get_contribution"]["description"], json!("Where one of your contributions stands, and why."));
@@ -173,6 +174,18 @@ fn a_service_list_that_does_not_read_gives_the_reference_definitions() {
     for (name, published) in reference() {
         assert_eq!(compact(&announced[&name]), compact(&published), "{name}");
     }
+}
+
+#[test]
+fn offline_the_trust_tool_is_defined_field_for_field_as_the_service_publishes_it() {
+    let _home = ConfigHome::new();
+    let dir = temp("linked-tool-definitions");
+    assert_eq!(fallback()["get_trust"], reference()["get_trust"], "the definition the copy holds");
+    let offline = defs(&session(&unreachable_base(), dir.path(), &[], lines(&[list(1)]).as_bytes())[0]);
+    assert_eq!(offline["get_trust"], reference()["get_trust"], "the service out of reach");
+    let (server, dir) = service();
+    let unread = defs(&session(&server.base, &dir.path().join("cache"), &[], lines(&[list(1)]).as_bytes())[0]);
+    assert_eq!(unread["get_trust"], reference()["get_trust"], "a service list that does not read");
 }
 
 #[test]
@@ -268,39 +281,123 @@ impl std::io::Read for AfterTrust<'_> {
     }
 }
 
-fn private_trust(trust: Value) -> Value {
+/// The reply to `get_trust` on `device`, kept private by `private`, once the copy has read `trust`
+/// from the service; `cached` puts the driver `acme/box` in the copy's cache beforehand. The service
+/// is asked nothing about the device, and the answer holds the service's output schema.
+fn private_trust_of(device: &str, private: &str, cached: bool, trust: Value) -> Value {
     let (server, dir) = service();
+    let cache = dir.path().join("cache");
+    if cached { catalogue(&cache); }
     *server.trust.lock().unwrap() = trust;
-    let input = AfterTrust { server: &server, data: std::io::Cursor::new(lines(&[tool_call(1, "get_trust", json!({ "device": "acme/box" }))]).into_bytes()), waited: false };
-    let replies = session(&server.base, &dir.path().join("cache"), &["acme/box"], std::io::BufReader::new(input));
-    assert!(server.requests.lock().unwrap().iter().all(|s| !s.url.ends_with("/mcp")), "the service was asked nothing");
-    replies[0].clone()
+    let input = AfterTrust { server: &server, data: std::io::Cursor::new(lines(&[tool_call(1, "get_trust", json!({ "device": device }))]).into_bytes()), waited: false };
+    let replies = session(&server.base, &cache, &[private], std::io::BufReader::new(input));
+    let asked: Vec<String> = server.requests.lock().unwrap().iter().map(|s| s.url.clone())
+        .filter(|url| url.ends_with("/mcp") || url.contains("box")).collect();
+    assert_eq!(asked, Vec::<String>::new(), "the service is asked nothing about the device");
+    let reply = replies[0].clone();
+    let schema = &reference()["get_trust"]["outputSchema"];
+    assert_eq!(violations(schema, &reply["result"]["structuredContent"], "get_trust"), Vec::<String>::new(), "{reply}");
+    reply
+}
+
+fn private_trust(trust: Value) -> Value {
+    private_trust_of("acme/box", "acme/box", false, trust)
+}
+
+fn box_addresses() -> Value {
+    json!({ "/box/cutoff": { "status": "usage-verified", "firmware": { "1.2": "usage-verified" } },
+            "/box/resonance": { "status": "unconfirmed" } })
+}
+
+fn structured(reply: &Value) -> &Value {
+    &reply["result"]["structuredContent"]
 }
 
 #[test]
-fn the_trust_of_a_private_device_read_at_startup_holds_the_services_output_schema() {
+fn the_trust_of_a_private_device_gives_the_addresses_object_read_at_startup() {
     let _home = ConfigHome::new();
-    let addresses = json!([{ "address": "/box/cutoff", "status": "usage-verified" }]);
-    let reply = private_trust(json!({ "devices": { "acme/box": { "status": "usage-verified", "addresses": addresses } } }));
-    let structured = &reply["result"]["structuredContent"];
-    let schema = &reference()["get_trust"]["outputSchema"];
-    assert_eq!(violations(schema, structured, "get_trust"), Vec::<String>::new(), "{reply}");
-    assert_eq!(structured["device"], json!("acme/box"));
-    assert_eq!(structured["status"], json!("usage-verified"));
-    assert_eq!(structured["addresses"], addresses);
-    assert!(structured.get("overall").is_none() && structured.get("private").is_none(), "{structured}");
+    let reply = private_trust(json!({ "devices": {
+        "acme/box": { "status": "usage-verified", "addresses": box_addresses(), "overall": "usage-verified" },
+        "acme/other": { "status": "unconfirmed", "addresses": { "/other/level": {} } } } }));
+    assert_eq!(*structured(&reply), json!({ "device": "acme/box", "status": "usage-verified", "addresses": box_addresses() }));
     let text = reply["result"]["content"][0]["text"].as_str().unwrap();
     assert!(text.contains("private") && text.contains("nothing asked of the server"), "{text}");
 }
 
 #[test]
+fn a_private_vendor_gets_the_trust_of_its_device_from_what_was_read_at_startup() {
+    let _home = ConfigHome::new();
+    let reply = private_trust_of("acme/box", "acme/*", false,
+        json!({ "devices": { "acme/box": { "status": "confirmed", "addresses": box_addresses() } } }));
+    assert_eq!(*structured(&reply), json!({ "device": "acme/box", "status": "confirmed", "addresses": box_addresses() }));
+}
+
+#[test]
+fn a_private_short_name_reads_the_trust_under_the_id_of_the_cached_driver() {
+    let _home = ConfigHome::new();
+    let reply = private_trust_of("box", "box", true,
+        json!({ "devices": { "acme/box": { "status": "confirmed", "addresses": box_addresses() } } }));
+    assert_eq!(*structured(&reply), json!({ "device": "acme/box", "status": "confirmed", "addresses": box_addresses() }));
+}
+
+#[test]
+fn a_device_private_by_its_id_and_asked_by_its_short_name_is_not_asked_of_the_service() {
+    let _home = ConfigHome::new();
+    let reply = private_trust_of("box", "acme/box", true,
+        json!({ "devices": { "acme/box": { "status": "confirmed", "addresses": box_addresses() } } }));
+    assert_eq!(*structured(&reply), json!({ "device": "acme/box", "status": "confirmed", "addresses": box_addresses() }));
+}
+
+#[test]
+fn a_private_short_name_no_cached_driver_carries_is_unreported_with_no_address() {
+    let _home = ConfigHome::new();
+    let reply = private_trust_of("box", "box", false,
+        json!({ "devices": { "acme/box": { "status": "confirmed", "addresses": box_addresses(), "needs_firmware": true } } }));
+    assert_eq!(*structured(&reply), json!({ "device": "box", "status": "unreported", "addresses": {} }));
+}
+
+#[test]
 fn the_trust_of_a_private_device_never_read_is_unreported_with_no_address() {
     let _home = ConfigHome::new();
-    let reply = private_trust(json!({ "devices": {} }));
-    let structured = &reply["result"]["structuredContent"];
-    let schema = &reference()["get_trust"]["outputSchema"];
-    assert_eq!(violations(schema, structured, "get_trust"), Vec::<String>::new(), "{reply}");
-    assert_eq!(structured["status"], json!("unreported"));
-    assert_eq!(structured["addresses"], json!([]));
-    assert!(structured.get("overall").is_none() && structured.get("private").is_none(), "{structured}");
+    let reply = private_trust(json!({ "devices": { "acme/other": { "status": "confirmed", "addresses": box_addresses() } } }));
+    assert_eq!(*structured(&reply), json!({ "device": "acme/box", "status": "unreported", "addresses": {} }));
+}
+
+#[test]
+fn a_private_trust_entry_without_an_addresses_object_gives_an_empty_one() {
+    let _home = ConfigHome::new();
+    let reply = private_trust(json!({ "devices": { "acme/box": { "status": "confirmed" } } }));
+    assert_eq!(*structured(&reply), json!({ "device": "acme/box", "status": "confirmed", "addresses": {} }));
+    for read in [json!([{ "address": "/box/cutoff" }]), json!([]), json!("/box/cutoff"), json!(3), json!(true), Value::Null] {
+        let reply = private_trust(json!({ "devices": { "acme/box": { "status": "confirmed", "addresses": read } } }));
+        assert_eq!(*structured(&reply), json!({ "device": "acme/box", "status": "confirmed", "addresses": {} }), "read {read}");
+    }
+}
+
+#[test]
+fn the_trust_of_a_private_device_carries_needs_firmware_facts_and_source_tier_unchanged() {
+    let _home = ConfigHome::new();
+    let facts = json!([{ "role": "cutoff", "state": "usage-verified", "extra": { "n": 2 } }, { "state": "no-such-state" }]);
+    for needs_firmware in [true, false] {
+        let reply = private_trust(json!({ "devices": { "acme/box": { "status": "confirmed", "addresses": box_addresses(),
+            "needs_firmware": needs_firmware, "facts": facts, "source_tier": "vendor-doc", "reports": 4 } } }));
+        assert_eq!(*structured(&reply), json!({ "device": "acme/box", "status": "confirmed", "addresses": box_addresses(),
+            "needs_firmware": needs_firmware, "facts": facts, "source_tier": "vendor-doc" }));
+    }
+    // Each is carried on its own.
+    for (field, value) in [("needs_firmware", json!(true)), ("facts", json!([])), ("source_tier", json!("contributed"))] {
+        let reply = private_trust(json!({ "devices": { "acme/box": { "status": "confirmed", field: value } } }));
+        assert_eq!(*structured(&reply), json!({ "device": "acme/box", "status": "confirmed", "addresses": {}, field: value }), "{field}");
+    }
+}
+
+#[test]
+fn a_private_trust_field_of_another_type_is_left_out() {
+    let _home = ConfigHome::new();
+    for (field, value) in [("needs_firmware", json!("yes")), ("needs_firmware", json!(1)), ("needs_firmware", Value::Null),
+                           ("facts", json!({ "role": "cutoff" })), ("facts", json!("none")), ("facts", Value::Null),
+                           ("source_tier", json!(2)), ("source_tier", json!(["vendor-doc"])), ("source_tier", Value::Null)] {
+        let reply = private_trust(json!({ "devices": { "acme/box": { "status": "confirmed", field: value } } }));
+        assert_eq!(*structured(&reply), json!({ "device": "acme/box", "status": "confirmed", "addresses": {} }), "{field}: {value}");
+    }
 }

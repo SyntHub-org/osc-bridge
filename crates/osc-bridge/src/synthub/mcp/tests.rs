@@ -63,7 +63,7 @@ fn a_private_device_keeps_its_reports_on_the_machine() {
     let body = &trust["structuredContent"];
     assert_eq!(body["device"], json!("korg/minilogue"), "answered on the machine, the server is never asked");
     assert_eq!(body["status"], json!("unreported"), "{body}");
-    assert_eq!(body["addresses"], json!([]), "{body}");
+    assert_eq!(body["addresses"], json!({}), "{body}");
     assert!(body.get("overall").is_none() && body.get("private").is_none(), "{body}");
     let vendor = Link { private: vec!["korg/*".into()], ..Link::new("http://127.0.0.1:9") };
     assert!(call_tool("report_result", &json!({"device": "korg/ms2000", "outcome": "works"}), &opts, &index, &vendor)

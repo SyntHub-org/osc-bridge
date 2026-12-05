@@ -3,13 +3,16 @@
   "tools": [
     {
       "name": "get_trust",
-      "description": "How far a driver has been confirmed by people who used it, per firmware: its status, and the same per OSC address. Check it before relying on a driver.",
+      "description": "Users' reports on a driver: status per address and firmware. Judge a role or reading by its fact's state, and read source_tier before relying on it; the two can differ; an unknown state is no proof.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "device": {
             "type": "string",
-            "description": "Driver id or OSC prefix."
+            "description": "Driver id or short name."
+          },
+          "user_id": {
+            "type": "string"
           }
         },
         "required": [
@@ -26,8 +29,14 @@
           "status": {
             "type": "string"
           },
-          "addresses": {
+          "needs_firmware": {
+            "type": "boolean"
+          },
+          "facts": {
             "type": "array"
+          },
+          "addresses": {
+            "type": "object"
           }
         },
         "required": [
@@ -35,6 +44,12 @@
           "status",
           "addresses"
         ]
+      },
+      "annotations": {
+        "title": "Get a driver's trust",
+        "readOnlyHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
       }
     },
     {

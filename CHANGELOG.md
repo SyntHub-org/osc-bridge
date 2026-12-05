@@ -20,8 +20,11 @@ is tracked explicitly under each release.
 - The fallback definitions of `get_trust`, `submit_fix` and `get_contribution` are the service's: `submit_fix` takes
   `{device, sheet, base, firmware?, note?, sources?}` and is published once 3 signed-in people validate it;
   `get_contribution` says where a contribution stands. No description speaks of a merge job or a pull request.
-- `get_trust` of a private device answers `{device, status, addresses}` (no `overall`, no `private`), so a client
-  that validates outputs no longer refuses the answer.
+- `get_trust` of a private device answers `{device, status, addresses}` (no `overall`, no `private`), `addresses`
+  being the object of the trust read at startup (`{}` when it holds none), with `needs_firmware`, `facts` and
+  `source_tier` when that trust carries them, so a client that validates outputs no longer refuses the answer.
+- A driver kept private by its id is no longer asked of the service when a call names it by the short name of the
+  copy cached on the machine.
 
 ### Fixed — sharing a sound only sends SysEx, MIDI or audio files
 

@@ -168,10 +168,11 @@ pub fn serve_with_midi(opts: McpOptions, base: &str, cache: Option<PathBuf>, pri
 
     let session = crate::mcp::run_session(input, out, |req| {
         // Once a session, the driver a call needs comes from the server; a
-        // device the user keeps private by that very name is not asked for.
+        // device the user keeps private, by that name or by the cached driver it names, is not asked for.
         if let Some(cache) = &cache {
             for name in drivers_wanted(req) {
-                if Settings::covers(&link.private, name, name) || !fetched.insert(name.to_string()) { continue; }
+                let private = index.read().is_ok_and(|g| private_device(&g, &link.private, &json!({ "device": name })).is_some());
+                if private || !fetched.insert(name.to_string()) { continue; }
                 if let Err(e) = super::catalogue::fetch(&link.client, name, cache) {
                     let why = crate::mcp::one_line(&e);
                     eprintln!("{name}: {why}");
@@ -251,9 +252,7 @@ fn call_tool_with(name: &str, args: &Value, opts: &McpOptions, index: &DeviceInd
         if let Some(id) = private_device(index, &link.private, args) {
             if name == "get_trust" {
                 let trust = link.trust.read().map(|t| t["devices"][&id].clone()).unwrap_or(Value::Null);
-                let structured = json!({ "device": id,
-                    "status": trust["status"].as_str().unwrap_or("unreported"),
-                    "addresses": trust.get("addresses").filter(|a| a.is_array()).cloned().unwrap_or_else(|| json!([])) });
+                let structured = private_trust(&id, &trust);
                 return Ok(content_structured(&format!("{id} is private on this machine: trust as fetched when osc-bridge \
                     started, nothing asked of the server.\n{}", serde_json::to_string_pretty(&structured).unwrap_or_default()), structured));
             }
@@ -312,6 +311,20 @@ fn routes_note(link: &Link, index: &DeviceIndex, args: &Value, local: &Value) ->
     let id = &index.find(device_arg(args).ok()?)?.id;
     link.forward("list_routes", &json!({ "device": id })).ok()
         .filter(|reply| reply["isError"] != true && reply["structuredContent"]["note"].is_string())
+}
+
+/// The answer to `get_trust` on the private device `id`, from its `entry` of the trust read at
+/// startup: its `status` and `addresses`, and each of the other fields the entry holds with the
+/// type the service gives it.
+fn private_trust(id: &str, entry: &Value) -> Value {
+    let mut answer = json!({ "device": id,
+        "status": entry["status"].as_str().unwrap_or("unreported"),
+        "addresses": entry.get("addresses").filter(|a| a.is_object()).cloned().unwrap_or_else(|| json!({})) });
+    for (field, typed) in [("needs_firmware", entry["needs_firmware"].is_boolean()),
+                           ("facts", entry["facts"].is_array()), ("source_tier", entry["source_tier"].is_string())] {
+        if typed { answer[field] = entry[field].clone(); }
+    }
+    answer
 }
 
 /// What the service says of each port of `found`, one answer per port, in order.
@@ -672,11 +685,12 @@ pub fn linked_tool_schemas() -> Value {
             },
             {
                 "name": "get_trust",
-                "description": "How far a driver has been confirmed by people who used it, per firmware: its status, and the same per OSC address. Check it before relying on a driver.",
+                "description": "Users' reports on a driver: status per address and firmware. Judge a role or reading by its fact's state, and read source_tier before relying on it; the two can differ; an unknown state is no proof.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "device": { "type": "string", "description": "Driver id or OSC prefix." }
+                        "device": { "type": "string", "description": "Driver id or short name." },
+                        "user_id": { "type": "string" }
                     },
                     "required": ["device"],
                     "additionalProperties": false
@@ -686,7 +700,9 @@ pub fn linked_tool_schemas() -> Value {
                     "properties": {
                         "device": { "type": "string" },
                         "status": { "type": "string" },
-                        "addresses": { "type": "array" }
+                        "needs_firmware": { "type": "boolean" },
+                        "facts": { "type": "array" },
+                        "addresses": { "type": "object" }
                     },
                     "required": ["device", "status", "addresses"]
                 },
