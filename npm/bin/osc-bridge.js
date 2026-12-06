@@ -18,8 +18,8 @@ if (!existsSync(bin)) {
     "[osc-bridge] native binary not found at:\n  " +
       bin +
       "\n" +
-      "The postinstall download likely failed. Re-run `npm install`, or grab\n" +
-      "the binary from https://github.com/roomi-fields/osc-bridge/releases"
+      "The postinstall download likely failed. Re-run `npm install -g @roomi-fields/osc-bridge`,\n" +
+      "or download the binary from https://synthub.org/downloads/osc-bridge/"
   );
   process.exit(1);
 }

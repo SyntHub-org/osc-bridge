@@ -16,7 +16,7 @@ Five minutes from download to a synth answering your first OSC message.
 npm install -g @roomi-fields/osc-bridge     # downloads the prebuilt binary
 ```
 
-Or download a binary from the [releases page](https://github.com/roomi-fields/osc-bridge/releases),
+Or download a binary from the [download page](https://synthub.org/downloads/osc-bridge/),
 or build from source:
 
 ```bash

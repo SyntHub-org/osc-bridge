@@ -6,7 +6,7 @@ The repository publishes a program, an installer, a directory entry and crates. 
 
 | Published thing | Where | Who takes it |
 |---|---|---|
-| the `osc-bridge` program, one file per platform | the GitHub release of the version: `osc-bridge-linux-x86_64`, `osc-bridge-windows-x86_64.exe`, `osc-bridge-macos-arm64`, `osc-bridge-macos-x86_64` | people, the npm installer |
+| the `osc-bridge` program, one file per platform | `https://synthub.org/downloads/osc-bridge/v<version>/` with its `SHA256SUMS` (`<sha256>  <file>` per line): `osc-bridge-linux-x86_64`, `osc-bridge-windows-x86_64.exe`, `osc-bridge-macos-arm64`, `osc-bridge-macos-x86_64` | people, the npm installer |
 | the installer | npm, `@roomi-fields/osc-bridge` (`npx @roomi-fields/osc-bridge`) | people, agents' MCP clients |
 | the directory entry | the MCP registry (`server.json`), the Claude plugin (`.claude-plugin/plugin.json`), the bundle (`mcpb/manifest.json`) | MCP clients and directories |
 | the crates `synth-core`, `synth-io`, `synthhub-protocol`, `osc-bridge` | the git tag `v<version>` of this repository | the SyntHub service and site |
@@ -18,7 +18,7 @@ The version is written once, in `[workspace.package]` of the root `Cargo.toml`; 
 
 | Step | Done by | Result |
 |---|---|---|
-| the owner asks for a version | the owner | the version and its changelog entry on main, the release published on GitHub |
+| the owner asks for a version | the owner | the version and its changelog entry on main, the version published on synthub.org and the release on GitHub |
 | build | the CI (`release`) | the four programs attached to the release |
 | publish | the CI (`npm-publish`), after every build | the npm package, then the registry entry |
 

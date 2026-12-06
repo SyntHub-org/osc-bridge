@@ -1,6 +1,5 @@
 # osc-bridge
 
-[![Release](https://img.shields.io/github/v/release/roomi-fields/osc-bridge?sort=semver&display_name=tag)](https://github.com/roomi-fields/osc-bridge/releases)
 [![CI](https://github.com/roomi-fields/osc-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/roomi-fields/osc-bridge/actions/workflows/ci.yml)
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue.svg)](LICENSE)
 [![mcptry](https://mcptry.com/badge/io.github.roomi-fields/osc-bridge)](https://mcptry.com/servers/io.github.roomi-fields/osc-bridge)
@@ -225,8 +224,8 @@ the device JSON that calls `ob.register_cc_route` per control. No core changes.
 ## Install & quick start
 
 ### Prebuilt binaries
-Grab the latest `osc-bridge.exe` (Windows), `osc-bridge` (Linux/macOS) from
-the [Releases page](https://github.com/roomi-fields/osc-bridge/releases).
+Download the binary of your platform from
+[synthub.org/downloads/osc-bridge/](https://synthub.org/downloads/osc-bridge/) (one folder per version, with its `SHA256SUMS`), or run `npm install -g @roomi-fields/osc-bridge`.
 
 ### From source
 ```
