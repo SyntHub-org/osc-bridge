@@ -28,8 +28,8 @@
   "remotes": [
     {
       "type": "streamable-http",
-      "url": "https://mcp.synthub.roomi-fields.com/mcp"
+      "url": "https://mcp.synthub.org/mcp"
     }
   ],
-  "websiteUrl": "https://synthub.roomi-fields.com/"
+  "websiteUrl": "https://synthub.org/"
 }

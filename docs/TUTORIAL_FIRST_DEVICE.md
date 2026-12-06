@@ -211,7 +211,7 @@ dispatches.
 
 ## Step 8 — Send it to SyntHub (1 min)
 
-The catalogue lives on [SyntHub](https://synthub.roomi-fields.com/). From an
+The catalogue lives on [SyntHub](https://synthub.org/). From an
 MCP client linked to it (`osc-bridge mcp`, or the hosted server), ask your
 agent to contribute the driver: the `submit_driver` tool takes the file and
 where its mapping comes from. It is parsed, linted and tested, then added to

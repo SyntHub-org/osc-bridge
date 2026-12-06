@@ -2,7 +2,7 @@
 
 Thanks for wanting to help. This repository is the engine: the bridge, its
 driver schema, the MCP server and the tools around them. The catalogue of
-drivers lives on [SyntHub](https://synthub.roomi-fields.com/), which hands
+drivers lives on [SyntHub](https://synthub.org/), which hands
 them out one at a time; drivers are contributed there, not here.
 
 Ways to contribute:

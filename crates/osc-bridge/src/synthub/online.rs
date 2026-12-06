@@ -41,7 +41,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-pub const SERVER: &str = "https://mcp.synthub.roomi-fields.com";
+/// The host of the service, written once: the server and the default relay derive from it.
+macro_rules! service_host {
+    () => {
+        "mcp.synthub.org"
+    };
+}
+pub(crate) use service_host;
+
+pub const SERVER: &str = concat!("https://", service_host!());
 
 /// The tools a local copy forwards to the server.
 pub const FORWARDED_TOOLS: [&str; 18] = ["report_result", "report_mapping", "get_trust",
@@ -357,6 +365,21 @@ pub struct Online {
     delivered: std::sync::Mutex<Option<String>>,
 }
 
+/// The sentence the person reads when the service answers 426: its own message (the `error` of a
+/// JSON body, or a plain text), or, when the body is empty or unreadable, the request to install the current version.
+fn retired_message(body: &str) -> String {
+    let body = body.trim();
+    let message = match serde_json::from_str::<Value>(body) {
+        Ok(v) => v["error"].as_str().or_else(|| v["message"].as_str()).map(|s| s.trim().to_string()),
+        Err(_) if !body.is_empty() && !body.chars().any(|c| c.is_control() && !c.is_whitespace()) => Some(body.to_string()),
+        Err(_) => None,
+    };
+    match message.filter(|m| !m.is_empty()) {
+        Some(m) => m,
+        None => "this copy of osc-bridge is too old for the service (HTTP 426): install the current version".to_string(),
+    }
+}
+
 impl Online {
     pub fn new(base: &str) -> Self {
         Self::keeping_account_in(base, account_file())
@@ -382,6 +405,7 @@ impl Online {
     fn read_text(&self, mut resp: ureq::http::Response<ureq::Body>) -> Result<(u16, String)> {
         let status = resp.status().as_u16();
         let text = resp.body_mut().with_config().limit(64 << 20).read_to_string()?;
+        if status == 426 { bail!(retired_message(&text)); }
         Ok((status, text))
     }
 
@@ -434,6 +458,10 @@ impl Online {
                 replayed = true;
                 if !delivered_now { id = Some(self.renew(id.as_deref())?); }
                 continue;
+            }
+            if status == 426 {
+                let text = resp.body_mut().with_config().limit(1 << 16).read_to_string().unwrap_or_default();
+                bail!(retired_message(&text));
             }
             if status == 429 && same {
                 let text = resp.body_mut().with_config().limit(1 << 16).read_to_string().unwrap_or_default();

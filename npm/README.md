@@ -12,7 +12,7 @@ the music world:
   SuperCollider, Pure Data, TouchDesigner, VCV Rack.
 
 Each device is one declarative JSON file — no recompile to add a synth. The
-catalogue of drivers lives on [SyntHub](https://synthub.roomi-fields.com/):
+catalogue of drivers lives on [SyntHub](https://synthub.org/):
 osc-bridge fetches each driver when it needs it and keeps it in a cache
 (offline, the cached ones). Drive it
 from a live-coding environment, a DAW, a script, the CLI — or from **Claude (or
@@ -21,10 +21,10 @@ any MCP client) via the built-in MCP server**.
 ## Install
 
 **Hosted MCP server, nothing to install** — add
-`https://mcp.synthub.roomi-fields.com/mcp` as a remote MCP server (a custom
-connector in Claude; `claude mcp add --transport http synthub https://mcp.synthub.roomi-fields.com/mcp`
+`https://mcp.synthub.org/mcp` as a remote MCP server (a custom
+connector in Claude; `claude mcp add --transport http synthub https://mcp.synthub.org/mcp`
 in Claude Code). It serves the catalogue, trust from real use, and
-a relay to your own hardware: <https://synthub.roomi-fields.com/>.
+a relay to your own hardware: <https://synthub.org/>.
 
 **On your machine**, as an MCP server over stdio:
 

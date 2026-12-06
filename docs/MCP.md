@@ -24,13 +24,13 @@ The SyntHub server runs this MCP server for you, with the catalogue, trust
 from real use, and a relay to the hardware on your machine:
 
 - **Claude** (web, desktop): Settings → Connectors → *Add custom connector* →
-  `https://mcp.synthub.roomi-fields.com/mcp`
-- **Claude Code**: `claude mcp add --transport http synthub https://mcp.synthub.roomi-fields.com/mcp`
-- **Cursor and other clients**: `{"mcpServers": {"synthub": {"url": "https://mcp.synthub.roomi-fields.com/mcp"}}}`
+  `https://mcp.synthub.org/mcp`
+- **Claude Code**: `claude mcp add --transport http synthub https://mcp.synthub.org/mcp`
+- **Cursor and other clients**: `{"mcpServers": {"synthub": {"url": "https://mcp.synthub.org/mcp"}}}`
 
 Your synth joins through the relay page,
-[synthub.roomi-fields.com/connect](https://synthub.roomi-fields.com/connect/).
-Tools and what the server records: [API for agents](https://synthub.roomi-fields.com/api/).
+[synthub.org/connect](https://synthub.org/connect/).
+Tools and what the server records: [API for agents](https://synthub.org/api/).
 
 ## On your machine
 
@@ -137,7 +137,7 @@ linked to it.
   firmware?), `report_mapping` (which message a control really sends),
   `get_trust`, `submit_driver`, `submit_fix` and `get_contribution`. What you
   report improves the drivers for everyone; see
-  [API for agents](https://synthub.roomi-fields.com/api/#reports-and-trust).
+  [API for agents](https://synthub.org/api/#reports-and-trust).
 - **Shared presets**: sounds, sequences, kits, projects, banks and MIDI
   clips other users made, each sound with its own licence (`NOASSERTION`
   means none is declared). `find_presets` (which filters by licence too) and
@@ -150,7 +150,7 @@ linked to it.
   publishes a new version, `withdraw_preset` takes it back; `comment_preset`,
   `star_preset`, `preset_collection`, `follow_author` and `set_profile`
   for the rest. See
-  [shared presets](https://synthub.roomi-fields.com/api/#shared-presets).
+  [shared presets](https://synthub.org/api/#shared-presets).
 
 Your MIDI ports and your devices' traffic never leave your machine. Sharing
 is on by default; you choose what stays on your machine in a commented
@@ -200,4 +200,4 @@ DrivenByMoss, Reaper's OSC control surface, etc.
 - [Open Synth Descriptors](https://github.com/roomi-fields/open-synth-descriptors) — how device drivers are written.
 - [`TUTORIAL_FIRST_DEVICE.md`](TUTORIAL_FIRST_DEVICE.md) — write your first driver in 30 minutes.
 - [Main README](../README.md) — osc-bridge as a standalone bridge, the orchestrator, the device catalogue.
-- Interactive device browser: <https://synthub.roomi-fields.com/>
+- Interactive device browser: <https://synthub.org/>

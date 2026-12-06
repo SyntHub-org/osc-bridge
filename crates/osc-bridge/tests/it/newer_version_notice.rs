@@ -12,7 +12,7 @@ use crate::common;
 use common::{catalogue, mcp_session, temp, texts, tool_call, FakeSynthHub};
 use serde_json::json;
 
-const NEWER: &str = "https://synthub.roomi-fields.com/osc-bridge/";
+const NEWER: &str = "https://synthub.org/osc-bridge/";
 
 #[test]
 fn a_newer_osc_bridge_is_announced_once_per_run() {

@@ -159,7 +159,7 @@
   "sources": [
     {
       "type": "test-fixture",
-      "url": "https://synthub.roomi-fields.com/connect/",
+      "url": "https://synthub.org/connect/",
       "firmware": "1.0",
       "note": "Not a real device: the virtual synth of osc-bridge connect --test-synth and of the connect page, for testing the relay, detection, reports, learned mappings and contributions without hardware."
     }

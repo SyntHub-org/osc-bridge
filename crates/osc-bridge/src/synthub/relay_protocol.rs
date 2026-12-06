@@ -1,5 +1,5 @@
 //! The relay protocol: how a "door" — the browser door (Web MIDI), which is
-//! the SyntHub service's, on its page https://synthub.roomi-fields.com/connect ;
+//! the SyntHub service's, on its page https://synthub.org/connect ;
 //! `osc-bridge connect` (`crate::synthub::connect`), a plugin, any program
 //! speaking it — lets an agent reach the MIDI ports of a machine it does not
 //! run on, through the SyntHub server.

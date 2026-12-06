@@ -10,7 +10,7 @@ Hardware synthesizers over MIDI / SysEx, plus DAWs and live-coding
 environments over OSC (Ableton, Bitwig, Reaper, Sonic Pi, SuperCollider, Pure
 Data, TouchDesigner, VCV Rack). Every device gets a clean, named OSC surface
 described by one JSON file, its driver; the catalogue of drivers lives on
-[SyntHub](https://synthub.roomi-fields.com/), which hands them out one at a
+[SyntHub](https://synthub.org/), which hands them out one at a
 time. Drive it from a live-coding client, a DAW, a
 script, the CLI — or from Claude via the built-in **MCP server** (a **MIDI MCP**
 *and* **OSC MCP**).
@@ -24,9 +24,9 @@ maintainer of osc-bridge, with the catalogue, trust from real use and the
 relay to your own hardware:
 
 - **Claude** (web, desktop): Settings → Connectors → *Add custom connector* →
-  `https://mcp.synthub.roomi-fields.com/mcp`
-- **Claude Code**: `claude mcp add --transport http synthub https://mcp.synthub.roomi-fields.com/mcp`
-- **Cursor and other clients**: `{"mcpServers": {"synthub": {"url": "https://mcp.synthub.roomi-fields.com/mcp"}}}`
+  `https://mcp.synthub.org/mcp`
+- **Claude Code**: `claude mcp add --transport http synthub https://mcp.synthub.org/mcp`
+- **Cursor and other clients**: `{"mcpServers": {"synthub": {"url": "https://mcp.synthub.org/mcp"}}}`
 
 **On your machine** — the MCP server over stdio, with hardware detection and
 OSC to a running bridge (each driver fetched from SyntHub when needed and
@@ -71,7 +71,7 @@ Each synth is described by one JSON file. No Rust recompile required to add a de
 ## Where the drivers come from
 
 The catalogue lives on SyntHub, not in this repository: browse and search it
-at [synthub.roomi-fields.com](https://synthub.roomi-fields.com/). osc-bridge
+at [synthub.org](https://synthub.org/). osc-bridge
 asks the SyntHub server for one driver at a time, when it needs it:
 
 - `osc-bridge run --device korg/minilogue` (a driver id) or `--device minilogue`
@@ -91,7 +91,7 @@ These requests present the anonymous account of this machine. A JSON file on you
 ## What makes it different
 
 - **One JSON = one driver.** Adding a synth is ~30 lines of declarative JSON — CC numbers, SysEx frame templates, optional parameter tables. No Rust, no bindings, no build step. Ship a PR, `osc-bridge run` picks it up.
-- **A shared catalogue.** Prophets, Oberheims, the Yamaha DX family, MatrixBrute, Hydrasynth, Virus TI, Digitone, Matrix-1000… the SyntHub catalogue covers most synths, drum machines and DAWs, and grows with what users and agents contribute. Searchable at [synthub.roomi-fields.com](https://synthub.roomi-fields.com/).
+- **A shared catalogue.** Prophets, Oberheims, the Yamaha DX family, MatrixBrute, Hydrasynth, Virus TI, Digitone, Matrix-1000… the SyntHub catalogue covers most synths, drum machines and DAWs, and grows with what users and agents contribute. Searchable at [synthub.org](https://synthub.org/).
 - **Hardware *and* software.** The same named OSC surface drives a hardware synth over MIDI/SysEx *or* a DAW / live-coding environment over OSC — Ableton, Bitwig, Reaper, Sonic Pi, SuperCollider, Pure Data, TouchDesigner, VCV Rack. See [§ Software targets](#software-targets--daws-and-live-coding-environments).
 - **An MCP server built in.** `osc-bridge mcp` exposes the SyntHub catalogue to Claude (or any MCP client) — a MIDI MCP *and* OSC MCP. Discover devices, read a device's OSC surface, send OSC to synths and DAWs. See [`docs/MCP.md`](docs/MCP.md).
 - **Honest provenance.** Each device declares its source in `sources[]`: `✅ hardware-verified`, `✅ software-verified`, `📘 vendor-doc`, `📡 vendor-osc-api` / `📡 third-party-osc`, `🎛️ electra-preset`, `📦 pencilresearch` (a `contributed` source whose `provider` is `electra-one` or `pencilresearch`). You always know whether a mapping was tested on the device or lifted from a spec sheet.
@@ -107,8 +107,8 @@ The catalogue — synths, drum machines, controllers, DAWs and live-coding
 environments, with each driver's source and how far users confirmed it — is
 on SyntHub:
 
-- 🔎 Interactive browser → **<https://synthub.roomi-fields.com/>** (live search by vendor / model / author / source).
-- 🤖 For scripts and AI agents → JSON API at <https://synthub.roomi-fields.com/api/v1/index.json> (each driver at `/api/v1/devices/<vendor>/<driver>.json`), or the hosted MCP server at <https://mcp.synthub.roomi-fields.com/mcp> — see [API for agents](https://synthub.roomi-fields.com/api/).
+- 🔎 Interactive browser → **<https://synthub.org/>** (live search by vendor / model / author / source).
+- 🤖 For scripts and AI agents → JSON API at <https://synthub.org/api/v1/index.json> (each driver at `/api/v1/devices/<vendor>/<driver>.json`), or the hosted MCP server at <https://mcp.synthub.org/mcp> — see [API for agents](https://synthub.org/api/).
 
 Each driver declares its source in `sources[]`: `✅ hardware-verified`, `✅ software-verified`, `📘 vendor-doc`, `📡 vendor-osc-api` / `📡 third-party-osc`, `🎛️ electra-preset`, `📦 pencilresearch` (a `contributed` source whose `provider` is `electra-one` or `pencilresearch`).
 
@@ -489,9 +489,9 @@ server — a **MIDI MCP** *and* **OSC MCP**. Point any MCP client at it and the
 model can browse the SyntHub catalogue, read a device's OSC surface, and
 send OSC to synths and DAWs.
 
-**Hosted** — add `https://mcp.synthub.roomi-fields.com/mcp` as a remote MCP server (see
+**Hosted** — add `https://mcp.synthub.org/mcp` as a remote MCP server (see
 [Install](#install)). Nothing to install; your synth joins through the relay
-page, [synthub.roomi-fields.com/connect](https://synthub.roomi-fields.com/connect/).
+page, [synthub.org/connect](https://synthub.org/connect/).
 
 **On your machine**:
 

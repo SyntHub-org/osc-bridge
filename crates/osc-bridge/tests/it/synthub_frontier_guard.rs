@@ -38,7 +38,7 @@ const INSCRIBED: &[(&str, &str, &str)] = &[
 ];
 
 /// The host name of the service, as `online::SERVER` writes it.
-const HOST: &str = "mcp.synthub.roomi-fields.com";
+const HOST: &str = "mcp.synthub.org";
 
 /// The names of the service, lower-cased: its name, and its former spelling.
 const NAMES: &[&str] = &["synthub", "synthhub"];
@@ -270,9 +270,9 @@ fn guard_refuses_a_name_of_the_service_in_any_case_in_code_comments_and_strings(
 #[test]
 fn guard_refuses_the_host_name_of_the_service() {
     for (file, body) in [
-        ("orchestrator.rs", "const S: &str = \"https://mcp.synthub.roomi-fields.com\";\n"),
-        ("main.rs", "const S: &str = \"https://mcp.synthub.roomi-fields.com\";\n"),
-        ("mcp.rs", "// see mcp.synthub.roomi-fields.com\n"),
+        ("orchestrator.rs", "const S: &str = \"https://mcp.synthub.org\";\n"),
+        ("main.rs", "const S: &str = \"https://mcp.synthub.org\";\n"),
+        ("mcp.rs", "// see mcp.synthub.org\n"),
     ] {
         let found = refused(&[(file, body)]);
         assert!(found.iter().any(|f| f.contains("host name")), "{file}: {found:?}");
@@ -283,7 +283,7 @@ fn guard_refuses_the_host_name_of_the_service() {
 fn guard_leaves_the_link_itself_unread() {
     let found = refused(&[
         ("synthub.rs", "//! The link to SyntHub.\npub mod online;\nuse crate::synthub::online::X;\n"),
-        ("synthub/online.rs", "pub const SERVER: &str = \"https://mcp.synthub.roomi-fields.com\";\n"),
+        ("synthub/online.rs", "pub const SERVER: &str = \"https://mcp.synthub.org\";\n"),
         ("synthub/take.rs", "use crate::synthub::catalogue::y;\n"),
     ]);
     assert!(found.is_empty(), "{found:?}");

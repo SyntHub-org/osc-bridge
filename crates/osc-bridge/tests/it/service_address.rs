@@ -18,8 +18,8 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-const SERVER: &str = "https://mcp.synthub.roomi-fields.com";
-const RELAY: &str = "wss://mcp.synthub.roomi-fields.com/relay";
+const SERVER: &str = "https://mcp.synthub.org";
+const RELAY: &str = "wss://mcp.synthub.org/relay";
 const FORMER_DOMAIN: &str = "synthhub.roomi-fields.com";
 /// The former spelling of the product, its domain and its header, lower-cased.
 const FORMER: &str = "synthhub";
@@ -97,7 +97,7 @@ fn the_contribution_tool_links_the_format_page_of_the_site() {
     let tools = osc_bridge::synthub::mcp::linked_tool_schemas();
     let submit = tools["tools"].as_array().unwrap().iter().find(|t| t["name"] == "submit_driver").unwrap();
     let text = submit.to_string();
-    assert!(text.contains("https://synthub.roomi-fields.com/osd/"), "{text}");
+    assert!(text.contains("https://synthub.org/osd/"), "{text}");
 }
 
 #[test]
@@ -105,7 +105,7 @@ fn the_virtual_synth_card_and_its_notes_link_the_connect_page_of_the_site() {
     let examples = krate().join("tests/fixtures/devices/examples");
     for file in ["test_synth.json", "test_synth.md"] {
         let text = read(&examples.join(file));
-        assert!(text.contains("https://synthub.roomi-fields.com/connect/"), "{file}:\n{text}");
+        assert!(text.contains("https://synthub.org/connect/"), "{file}:\n{text}");
     }
 }
 
@@ -113,8 +113,134 @@ fn the_virtual_synth_card_and_its_notes_link_the_connect_page_of_the_site() {
 fn the_relay_protocol_and_the_connect_door_cite_the_connect_page_of_the_site() {
     for file in ["src/synthub/relay_protocol.rs", "src/synthub/connect.rs"] {
         let text = read(&krate().join(file));
-        assert!(text.contains("https://synthub.roomi-fields.com/connect"), "{file}");
+        assert!(text.contains("https://synthub.org/connect"), "{file}");
     }
+}
+
+// ---- the former hosts ----
+
+/// The two hosts the service left, written in two parts so that this file does not carry them.
+fn left_hosts() -> [String; 2] {
+    let site = ["synthub", "roomi-fields", "com"].join(".");
+    [site.clone(), format!("mcp.{site}")]
+}
+
+fn scan(dir: &Path, out: &mut Vec<String>, hosts: &[String; 2]) {
+    let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
+    entries.sort();
+    for path in entries {
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if path.is_dir() {
+            if ![".git", "target", "node_modules", ".beads", ".claude", ".turbo"].contains(&name.as_str()) {
+                scan(&path, out, hosts);
+            }
+            continue;
+        }
+        if ["CHANGELOG.md", "RENAME-SYNTHUB.md", "SYNTHUB-BIRTH.md", "FRONTIER.md"].contains(&name.as_str()) {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&path) else { continue };
+        let text = String::from_utf8_lossy(&bytes).to_lowercase();
+        if text.contains(&hosts[0]) {
+            out.push(path.display().to_string());
+        }
+    }
+}
+
+#[test]
+fn no_file_of_the_repository_names_the_hosts_the_service_left_outside_the_history() {
+    let hosts = left_hosts();
+    let mut found = Vec::new();
+    scan(&root(), &mut found, &hosts);
+    assert!(found.is_empty(), "the former hosts are named in:\n{}", found.join("\n"));
+}
+
+#[test]
+fn the_default_relay_is_the_default_server_in_wss_at_the_relay_path() {
+    let relay = osc_bridge::synthub::connect::DEFAULT_RELAY;
+    let server = osc_bridge::synthub::online::SERVER;
+    assert_eq!(relay, format!("wss://{}/relay", server.strip_prefix("https://").unwrap()));
+    assert_eq!(server, "https://mcp.synthub.org");
+}
+
+// ---- a copy too old for the service ----
+
+/// A service that answers `426` to every request, with `body`.
+fn retired(body: &'static str) -> String {
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", server.server_addr());
+    std::thread::spawn(move || {
+        for req in server.incoming_requests() {
+            let _ = req.respond(tiny_http::Response::from_string(body).with_status_code(426));
+        }
+    });
+    base
+}
+
+fn every_family(online: &Online) -> Vec<(&'static str, String)> {
+    let err = |r: anyhow::Result<()>| r.err().map(|e| format!("{e:#}")).unwrap_or_default();
+    vec![
+        ("trust", err(online.trust().map(|_| ()))),
+        ("librarian_synths", err(online.librarian_synths().map(|_| ()))),
+        ("librarian", err(online.librarian("recognize", &json!({})).map(|_| ()))),
+        ("preset_messages", err(online.preset_messages("abc", None).map(|_| ()))),
+        ("call_tool", err(online.call_tool(ACCOUNT, "get_trust", &json!({})).map(|_| ()))),
+        ("upload", err(online.upload(ACCOUNT, "abc", "image", b"x"))),
+    ]
+}
+
+#[test]
+fn a_426_from_the_service_is_rendered_with_its_message_on_every_request_family() {
+    let (base, dir) = (retired(r#"{"error":"Install osc-bridge 9.9 to reach the service."}"#), temp("retired-message"));
+    let online = Online::keeping_account_in(&base, Some(dir.path().join("user")));
+    std::fs::write(dir.path().join("user"), ACCOUNT).unwrap();
+    for (family, error) in every_family(&online) {
+        assert!(error.contains("Install osc-bridge 9.9 to reach the service."), "{family}: {error}");
+    }
+}
+
+#[test]
+fn a_426_with_a_plain_text_message_is_rendered_with_that_message() {
+    let (base, dir) = (retired("Please update osc-bridge."), temp("retired-plain"));
+    let online = Online::keeping_account_in(&base, Some(dir.path().join("user")));
+    std::fs::write(dir.path().join("user"), ACCOUNT).unwrap();
+    for (family, error) in every_family(&online) {
+        assert!(error.contains("Please update osc-bridge."), "{family}: {error}");
+    }
+}
+
+#[test]
+fn a_426_with_an_empty_body_asks_to_install_the_current_version() {
+    let (base, dir) = (retired(""), temp("retired-empty"));
+    let online = Online::keeping_account_in(&base, Some(dir.path().join("user")));
+    std::fs::write(dir.path().join("user"), ACCOUNT).unwrap();
+    for (family, error) in every_family(&online) {
+        assert!(error.to_lowercase().contains("install the current version"), "{family}: {error}");
+    }
+}
+
+#[test]
+fn a_426_with_an_unreadable_body_asks_to_install_the_current_version() {
+    let (base, dir) = (retired("\u{1}\u{2}{not json"), temp("retired-garbled"));
+    let online = Online::keeping_account_in(&base, Some(dir.path().join("user")));
+    std::fs::write(dir.path().join("user"), ACCOUNT).unwrap();
+    let error = online.trust().unwrap_err();
+    assert!(format!("{error:#}").to_lowercase().contains("install the current version"), "{error:#}");
+}
+
+#[test]
+fn a_426_met_by_a_new_machine_still_reaches_the_person() {
+    let (base, dir) = (retired(r#"{"error":"Install the current osc-bridge."}"#), temp("retired-new"));
+    let online = Online::keeping_account_in(&base, Some(dir.path().join("user")));
+    let error = online.trust().unwrap_err();
+    assert!(format!("{error:#}").contains("Install the current osc-bridge."), "{error:#}");
+}
+
+#[test]
+fn a_linked_session_hands_the_426_message_of_the_service_to_the_person() {
+    let (base, dir) = (retired(r#"{"error":"Install osc-bridge 9.9 to reach the service."}"#), temp("retired-session"));
+    let replies = mcp_session(&base, &dir.path().join("cache"), &[initialize(), tool_call(1, "get_trust", json!({}))]);
+    assert!(replies[1].to_string().contains("Install osc-bridge 9.9 to reach the service."), "{}", replies[1]);
 }
 
 // ---- the identifier header ----
@@ -329,16 +455,16 @@ fn no_published_text_of_the_root_writes_the_former_name_or_address() {
 
 #[test]
 fn the_published_texts_give_the_service_address_and_the_site_pages_at_the_same_paths() {
-    const MCP: &str = "https://mcp.synthub.roomi-fields.com/mcp";
-    const SITE: &str = "https://synthub.roomi-fields.com/";
+    const MCP: &str = "https://mcp.synthub.org/mcp";
+    const SITE: &str = "https://synthub.org/";
     let expected: &[(&str, &[&str])] = &[
-        ("README.md", &[MCP, SITE, "https://synthub.roomi-fields.com/api/v1/index.json", "https://synthub.roomi-fields.com/connect/"]),
+        ("README.md", &[MCP, SITE, "https://synthub.org/api/v1/index.json", "https://synthub.org/connect/"]),
         ("CONTRIBUTING.md", &[SITE]),
-        ("PRIVACY.md", &["mcp.synthub.roomi-fields.com", "https://synthub.roomi-fields.com/api/"]),
-        ("docs/MCP.md", &[MCP, SITE, "https://synthub.roomi-fields.com/connect/",
-            "https://synthub.roomi-fields.com/api/#reports-and-trust", "https://synthub.roomi-fields.com/api/#shared-presets"]),
-        ("docs/getting-started.md", &["https://synthub.roomi-fields.com/catalogue/",
-            "https://synthub.roomi-fields.com/connect/", "https://synthub.roomi-fields.com/blog/"]),
+        ("PRIVACY.md", &["mcp.synthub.org", "https://synthub.org/api/"]),
+        ("docs/MCP.md", &[MCP, SITE, "https://synthub.org/connect/",
+            "https://synthub.org/api/#reports-and-trust", "https://synthub.org/api/#shared-presets"]),
+        ("docs/getting-started.md", &["https://synthub.org/catalogue/",
+            "https://synthub.org/connect/", "https://synthub.org/blog/"]),
         ("docs/TUTORIAL_FIRST_DEVICE.md", &[SITE]),
         ("npm/README.md", &[MCP, SITE]),
         (".github/workflows/docs.yml", &[SITE]),
@@ -355,11 +481,11 @@ fn the_published_texts_give_the_service_address_and_the_site_pages_at_the_same_p
 fn the_published_manifests_point_to_the_site_and_the_server() {
     let json_of = |file: &str| -> Value { serde_json::from_str(&read(&root().join(file))).unwrap() };
     let server = json_of("server.json");
-    assert_eq!(server["websiteUrl"], "https://synthub.roomi-fields.com/");
+    assert_eq!(server["websiteUrl"], "https://synthub.org/");
     let remotes = server["remotes"].to_string();
-    assert!(remotes.contains("https://mcp.synthub.roomi-fields.com/mcp"), "{remotes}");
+    assert!(remotes.contains("https://mcp.synthub.org/mcp"), "{remotes}");
     for file in ["npm/package.json", "mcpb/manifest.json"] {
-        assert_eq!(json_of(file)["homepage"], "https://synthub.roomi-fields.com/", "{file}");
+        assert_eq!(json_of(file)["homepage"], "https://synthub.org/", "{file}");
     }
     for file in ["server.json", "npm/package.json", "mcpb/manifest.json", ".claude-plugin/plugin.json"] {
         assert!(read(&root().join(file)).contains("SyntHub"), "{file} writes SyntHub");

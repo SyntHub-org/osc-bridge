@@ -11,6 +11,10 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+### Changed — the default service address is `mcp.synthub.org`
+
+A fresh copy reaches the API, the MCP server and the relay at `mcp.synthub.org` (the relay at `wss://mcp.synthub.org/relay`, derived from the same address), and the site pages at `https://synthub.org/`. When the service answers 426, the person reads its message, or a request to install the current version when the body is empty or unreadable.
+
 ### Fixed — a linked copy announces the files it reads for `share_preset` and `update_preset`
 
 - Online and offline, the input schema of `share_preset` and `update_preset` declares the optional strings `file`

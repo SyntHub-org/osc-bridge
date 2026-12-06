@@ -487,7 +487,7 @@
   },
   {
     "name": "submit_driver",
-    "description": "Contribute a driver (Open Synth Descriptors, https://synthub.roomi-fields.com/osd/) with its source and licence.",
+    "description": "Contribute a driver (Open Synth Descriptors, https://synthub.org/osd/) with its source and licence.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1278,7 +1278,7 @@
       "idempotentHint": true,
       "openWorldHint": true
     },
-    "description": "The relay the user opened at https://synthub.roomi-fields.com/connect/: ports and confirmed drivers. Sends nothing."
+    "description": "The relay the user opened at https://synthub.org/connect/: ports and confirmed drivers. Sends nothing."
   },
   {
     "name": "relay_detect",
