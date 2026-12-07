@@ -15,7 +15,7 @@ use anyhow::{anyhow, Result};
 use crate::device::{kept, kept_list};
 use osd::{FirmwareRule, FrameToken, PortRule};
 use std::sync::LazyLock;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub const IDENTITY_REQUEST: [u8; 6] = [0xF0, 0x7E, 0x7F, 0x06, 0x01, 0xF7];
 
@@ -496,6 +496,17 @@ impl Evidence {
         }
     }
 
+    /// Whether this holds a proof `other` does not: the version read counts only when it is the
+    /// card's own.
+    fn adds_to(self, other: Self) -> bool {
+        (self.by_reply && !other.by_reply)
+            || (self.by_port && !other.by_port)
+            || (self.by_usb && !other.by_usb)
+            || (self.own_request && !other.own_request)
+            || (self.maker && !other.maker)
+            || (self.version == Some(true) && other.version != Some(true))
+    }
+
     /// Whether a card resting on `other` is in the equality of the first card, resting on this:
     /// an identity reply recognised both, with the same evidence.
     pub(crate) fn ties(self, other: Self) -> bool {
@@ -533,6 +544,51 @@ impl Ranked {
     }
 }
 
+/// Weighs the cards built on a device (`midi_of`, directly or through other cards) against
+/// that device, when it is a candidate too. A card goes before it only on a proof the device
+/// does not carry, and then scores above it; the device takes the best score of the others,
+/// which what they share with it never puts before it. Returns, per card of the catalogue, how
+/// many cards it is built on.
+fn put_devices_first(scored: &mut [Ranked], catalogue: &[Candidate], named: &[u32]) -> Vec<usize> {
+    let ids: HashMap<&str, usize> = catalogue.iter().enumerate().map(|(i, c)| (c.id.as_str(), i)).collect();
+    let matched: HashMap<usize, usize> = scored.iter().enumerate().map(|(at, r)| (r.index, at)).collect();
+    let mut depth = vec![0; catalogue.len()];
+    // Per device (its place in `scored`), the cards built on it.
+    let mut built: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (at, r) in scored.iter().enumerate() {
+        let mut root = r.index;
+        // Bounded by the catalogue, so cards naming each other end.
+        while depth[r.index] < catalogue.len() {
+            let Some(&of) = catalogue[root].midi_of.as_deref().and_then(|m| ids.get(m)) else { break };
+            root = of;
+            depth[r.index] += 1;
+        }
+        if root != r.index {
+            if let Some(&device) = matched.get(&root) { built.entry(device).or_default().push(at); }
+        }
+    }
+    for (device, cards) in built {
+        let own = (scored[device].score, scored[device].evidence, named[scored[device].index]);
+        let (mut ahead, behind): (Vec<usize>, Vec<usize>) = cards.into_iter().partition(|&at| {
+            let r = &scored[at];
+            r.evidence.adds_to(own.1) || named[r.index] > own.2
+        });
+        let top = behind.iter().map(|&at| scored[at].score).fold(own.0, u32::max);
+        scored[device].score = top;
+        // Lifted above the device, they keep their order and their equalities among themselves.
+        ahead.sort_by_key(|&at| scored[at].score);
+        let (mut raw, mut lifted) = (None, top);
+        for at in ahead {
+            let score = scored[at].score;
+            if raw != Some(score) {
+                (raw, lifted) = (Some(score), score.max(lifted + 1));
+            }
+            scored[at].score = lifted;
+        }
+    }
+    depth
+}
+
 /// Score every candidate against a port name and the SysEx the device sent
 /// back while detected (its Identity Reply, its answers to maker requests);
 /// return the best ones, highest score first (then the most trustworthy
@@ -546,6 +602,8 @@ pub fn rank(port_name: &str, usb: Option<(u16, u16)>, replies: &[Vec<u8>], catal
     let port_squashed = squash(port_name);
     let identity = replies.iter().find_map(|r| parse_identity_reply(r));
     let id_vendor = identity.as_ref().and_then(|i| manufacturer_name(&i.manufacturer)).map(squash);
+    // The points each card draws from its name found in the port.
+    let mut named = vec![0u32; catalogue.len()];
     let mut scored: Vec<Ranked> = catalogue.iter().enumerate().filter_map(|(i, c)| {
         let mut score = 0u32;
         let card_tokens = name_tokens(&c.name);
@@ -567,10 +625,12 @@ pub fn rank(port_name: &str, usb: Option<(u16, u16)>, replies: &[Vec<u8>], catal
             score += 10 + 3 * len as u32;
         }
         let by_name = score > 0;
+        let name_points = score;
         let recognised = c.identity.as_ref().and_then(|id| recognise(id, port_name, usb, replies));
         if !by_name && recognised.is_none() {
             return None;
         }
+        named[i] = name_points;
         let vendor = vendor_sq;
         if !vendor.is_empty() && port_squashed.contains(&vendor) {
             score += 5;
@@ -612,13 +672,11 @@ pub fn rank(port_name: &str, usb: Option<(u16, u16)>, replies: &[Vec<u8>], catal
         }
         Some(Ranked { score, index: i, recognised, proofs, equally: vec![], tied: false, evidence })
     }).collect();
-    // Equal scores: the driver the others share their MIDI with first (they
-    // are built on it), then the most trustworthy source, as a slug resolves.
-    let shared: HashSet<(u32, &str)> = scored.iter()
-        .filter_map(|r| catalogue[r.index].midi_of.as_deref().map(|m| (r.score, m))).collect();
-    let builds_others = |r: &Ranked| !shared.contains(&(r.score, catalogue[r.index].id.as_str()));
+    // Equal scores: a device before the cards built on it, then the most
+    // trustworthy source, as a slug resolves.
+    let depth = put_devices_first(&mut scored, catalogue, &named);
     scored.sort_by(|a, b| b.score.cmp(&a.score)
-        .then_with(|| builds_others(a).cmp(&builds_others(b)))
+        .then_with(|| depth[a.index].cmp(&depth[b.index]))
         .then_with(|| order(&catalogue[a.index].tier).cmp(&order(&catalogue[b.index].tier)))
         .then_with(|| catalogue[a.index].id.cmp(&catalogue[b.index].id)));
     let first = scored.first().map(|r| r.evidence).unwrap_or_default();

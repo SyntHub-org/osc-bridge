@@ -1,6 +1,7 @@
 use super::*;
 
 mod consent;
+mod firmwares;
 
 /// The order of two cards of one device, as a caller would give it: the tier "a" before "b".
 fn a_before_b(tier: &str) -> u8 { if tier == "a" { 0 } else { 1 } }

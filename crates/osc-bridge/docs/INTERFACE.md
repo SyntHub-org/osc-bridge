@@ -80,6 +80,10 @@ Three tools link devices of a running orchestrator, reached by its UDP address (
 
 The `detect` report and `detect_hardware` (without `learn`) return one element per device: the ports sharing an ALSA client number (else a client name) are one device, as in the learn mode. An element lists `ports`, each `{port, out_port, in_port}` in the order of the system; its `port`, `out_port`, `in_port` and `run_command` (`--out-port`, `--in-port`) are those of the port that gave the strong proof, else the first. The candidates are computed over all the ports by one formula: a strong proof on one port beats the name alone of the others, and a device with a strong proof lists no candidate resting on a name only. The command prints `port N of <client>` for a device of several ports. `detect::group_probed(found)` is the grouping.
 
+### A device and the cards built on it
+
+`recognition::rank` weighs a card built on a device (`midi_of`, directly or through other cards) against that device, when both are candidates. The device comes first, whatever the number and the identifiers of those cards: a proof it carries too puts none of them before it. A card comes before its device only on a proof the device does not carry (identity reply, USB ids, port name, reply to the maker's own request, maker, the version read being the card's own, a name found in the port); the cards sharing such a proof all come before it. Their `score` follows this order: the device takes the best score of the cards behind it, and a card before it scores above it.
+
 ### Firmwares that answer alike
 
 Two cards are in an equality when the identity reply recognises both with the same proofs: the natures and kinds published, the port recognised by `identity.ports`, the USB id, the reply to the maker's own request, and how the version read compares with the card's (same, other, unknown). The points of a name or a slug found in the port order the cards without telling them apart, and so does the length of the reply text a card declares. The equality that counts is the one of the first card of the ranking (`recognition::rank`).
