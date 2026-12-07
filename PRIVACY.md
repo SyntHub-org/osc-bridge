@@ -115,6 +115,28 @@ in for 30 days. You choose what your author page shows — a display name, a
 link, a few words, a picture — also shown with what you share. Deleting your account removes all of this; what you shared stays
 published under its licence, under your pseudonym, unless you withdraw it.
 
+**Following a device.** When you follow a device — on the site or through an
+agent linked to your account — the server keeps, for your account: the device,
+and the point from which you follow it (the last sound already published
+then). For each new sound shared for that device after that point, it keeps
+whether it was announced to your agent and whether you saw it on your account
+page. This is kept only to tell you about new sounds of the devices you follow,
+and to announce each sound once. No address is kept with it.
+
+The subscription is kept until you stop following the device or delete your
+account. When you stop following a device, the marks of its sounds are erased
+at once, except those of sounds that another device you still follow also
+covers: they stay, so that the sound is not announced to you twice. If the
+server cannot tell what one of your remaining devices covers (its sheet is
+unknown), all your marks stay until a later stop where it can, or until you
+delete your account.
+
+Each call that follows or stops following a device is also a tool call,
+recorded as described under *Visits and activity*.
+
+To stop following a device, stop it on the site or ask your agent. Deleting
+your account erases your subscriptions and all their marks.
+
 ## The hosted server and the relay
 
 Through the relay (the `/connect` page or `osc-bridge connect`), the identity

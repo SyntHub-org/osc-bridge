@@ -1,9 +1,11 @@
+// @lit-source: PRIVACY.md is the published text; its owner-approved wording is what is held
 //! PRIVACY.md says what the service keeps of a local copy's forwarded calls
 //! (OB-vch.1.3): the call, its outcome, a clipped error message, its
 //! duration, the search words with or without an account; the 6 months of
 //! detail; the daily totals that stay, without visitor or account. And of the
 //! address of each request: what is kept with it, why and how long, in the
-//! wording the owner approved.
+//! wording the owner approved. And of a followed device, under the account
+//! on the site: what is kept, why, how long, and how to stop.
 
 use std::path::Path;
 
@@ -230,4 +232,81 @@ fn no_sentence_says_the_address_is_never_kept_or_never_written() {
             );
         }
     }
+}
+
+/// The paragraphs of `## Your account on the site` that come after the one on
+/// signing in, each flattened.
+fn account_paragraphs_after_sign_in() -> Vec<String> {
+    let doc = read("PRIVACY.md");
+    let (_, rest) = doc
+        .split_once("\n## Your account on the site\n")
+        .expect("PRIVACY.md has no section `Your account on the site`");
+    let body = rest.split("\n## ").next().unwrap();
+    let mut paragraphs = body.split("\n\n").map(flat).filter(|p| !p.is_empty());
+    let sign_in = paragraphs.next().unwrap_or_default();
+    assert!(
+        sign_in.starts_with("On synthub.org you can sign in")
+            && sign_in.ends_with("unless you withdraw it."),
+        "the paragraph on signing in opens the section:\n{sign_in}"
+    );
+    paragraphs.collect()
+}
+
+fn assert_account_paragraph(index: usize, expected: &str) {
+    let paragraphs = account_paragraphs_after_sign_in();
+    assert_eq!(
+        paragraphs.get(index).map(String::as_str),
+        Some(expected),
+        "{paragraphs:#?}"
+    );
+}
+
+#[test]
+fn a_follow_is_said_to_keep_the_device_and_its_marks_to_announce_each_sound_once() {
+    assert_account_paragraph(
+        0,
+        "**Following a device.** When you follow a device — on the site or through an agent \
+         linked to your account — the server keeps, for your account: the device, and the point \
+         from which you follow it (the last sound already published then). For each new sound \
+         shared for that device after that point, it keeps whether it was announced to your \
+         agent and whether you saw it on your account page. This is kept only to tell you about \
+         new sounds of the devices you follow, and to announce each sound once. No address is \
+         kept with it.",
+    );
+}
+
+#[test]
+fn a_follow_and_its_marks_are_said_kept_until_stop_or_deletion_with_their_exceptions() {
+    assert_account_paragraph(
+        1,
+        "The subscription is kept until you stop following the device or delete your account. \
+         When you stop following a device, the marks of its sounds are erased at once, except \
+         those of sounds that another device you still follow also covers: they stay, so that \
+         the sound is not announced to you twice. If the server cannot tell what one of your \
+         remaining devices covers (its sheet is unknown), all your marks stay until a later stop \
+         where it can, or until you delete your account.",
+    );
+}
+
+#[test]
+fn following_and_unfollowing_are_said_recorded_as_tool_calls_under_visits_and_activity() {
+    assert_account_paragraph(
+        2,
+        "Each call that follows or stops following a device is also a tool call, recorded as \
+         described under *Visits and activity*.",
+    );
+}
+
+#[test]
+fn the_page_says_how_to_stop_following_and_that_deleting_the_account_erases_it_all() {
+    assert_account_paragraph(
+        3,
+        "To stop following a device, stop it on the site or ask your agent. Deleting your \
+         account erases your subscriptions and all their marks.",
+    );
+}
+
+#[test]
+fn the_account_section_adds_nothing_else_about_follows() {
+    assert_eq!(account_paragraphs_after_sign_in().len(), 4);
 }

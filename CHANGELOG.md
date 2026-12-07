@@ -11,6 +11,12 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+### Changed — the privacy page names the devices you follow
+
+`PRIVACY.md`, under *Your account on the site*, says what the service keeps when you follow a device (the device,
+the point your follow starts from, whether each new sound was announced to your agent or seen on your account page),
+why, how long, and how to stop following.
+
 ### Changed — the default service address is `mcp.synthub.org`
 
 A fresh copy reaches the API, the MCP server and the relay at `mcp.synthub.org` (the relay at `wss://mcp.synthub.org/relay`, derived from the same address), and the site pages at `https://synthub.org/`. When the service answers 426, the person reads its message, or a request to install the current version when the body is empty or unreadable.
