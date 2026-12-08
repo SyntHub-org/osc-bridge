@@ -4,7 +4,7 @@
 > 95% of devices don't require any Lua. CC, NRPN, SysEx templating, u7/u14
 > splits, reply matching — all declarative. The usual checksums are declarative
 > too: a frame element `{"checksum": "<algorithm>", "from": <offset>}` (and
-> `"length"`), the algorithm `twos7`, `sum7` or `xor7`. Reach for scripting only for other
+> `"length"`), the algorithm `twos7`, `sum7`, `xor7` or `sum8`. Reach for scripting only for other
 > checksums, non-standard encodings, or conditional transforms that the schema
 > can't describe.
 >
@@ -37,7 +37,7 @@ No field transforms the MIDI → OSC direction (reply decoding): use
 ### 2. `script` — block on a command or reply pattern
 
 For transforms the value engine can't do: inserting a checksum other than
-`twos7`, `sum7` or `xor7` (those are declarative), conditional drops, payload
+`twos7`, `sum7`, `xor7` or `sum8` (those are declarative), conditional drops, payload
 rewriting.
 
 The script receives a `ctx` table and must `return ctx` (or `return nil` to

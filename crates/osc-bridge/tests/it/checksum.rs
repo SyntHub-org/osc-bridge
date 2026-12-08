@@ -58,6 +58,53 @@ fn tokens(json: &str) -> Vec<osd::FrameToken> {
 
 const ROLAND: &str = "[240,65,16,66,18]";
 
+// ---- sum8: the sum modulo 256, sent only when it fits in 7 bits ----
+
+/// A 0.7 driver whose commands send `body` followed by the `sum8` of the bytes after F0.
+fn sum8_device(commands: &[(&str, &[u8])]) -> osd::Device {
+    let commands: Vec<serde_json::Value> = commands
+        .iter()
+        .map(|(osc, body)| {
+            let mut frame = vec![serde_json::json!(240)];
+            frame.extend(body.iter().map(|b| serde_json::json!(b)));
+            frame.push(serde_json::json!({"checksum": "sum8", "from": 1}));
+            frame.push(serde_json::json!(247));
+            serde_json::json!({"osc": osc, "frame": frame})
+        })
+        .collect();
+    common::device_of(&serde_json::json!({
+        "$schema": "https://w3id.org/osd/0.7/device.schema.json",
+        "device": {"name": "Acme Box", "osc_prefix": "/b"},
+        "commands": commands,
+    }).to_string())
+}
+
+#[test]
+fn a_sum8_that_fits_in_7_bits_is_sent_as_the_sum_modulo_256() {
+    let cases: [(&str, &[u8], u8); 4] = [
+        ("/small", &[1, 2, 3], 6),
+        ("/limit", &[100, 27], 127),
+        ("/wraps_to_zero", &[127, 127, 2], 0),
+        ("/wraps", &[127, 127, 46], 44),
+    ];
+    let d = sum8_device(&cases.map(|(osc, body, _)| (osc, body)));
+    for (osc, body, sum) in cases {
+        let expected = [&[0xF0][..], body, &[sum, 0xF7]].concat();
+        assert_eq!(command(&d, osc), vec![expected], "{osc}");
+    }
+}
+
+#[test]
+fn a_sum8_of_128_or_more_refuses_the_command_and_sends_nothing() {
+    let cases: [(&str, &[u8]); 3] = [("/first", &[100, 28]), ("/high", &[100, 100]), ("/last", &[127, 127, 1])];
+    let d = sum8_device(&cases);
+    for (i, (osc, _)) in cases.iter().enumerate() {
+        assert!(command(&d, osc).is_empty(), "{osc}: no message leaves");
+        let frame = d.commands.as_ref().unwrap()[i].frame.as_ref().unwrap();
+        assert!(build_message(frame, &Bindings::new()).is_err(), "{osc}: an error says the refusal");
+    }
+}
+
 // ---- criterion 1, 5: one test per algorithm on a known message ----
 
 #[test]

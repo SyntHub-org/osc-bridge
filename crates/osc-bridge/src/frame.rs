@@ -59,7 +59,8 @@ impl Checksum {
     }
 
     /// The checksum byte of `written`, the message so far (nothing after the
-    /// checksum, never the closing F7).
+    /// checksum, never the closing F7). Refused when it does not fit in the 7
+    /// bits of a MIDI data byte (`sum8`).
     pub fn compute(&self, written: &[u8]) -> Result<u8> {
         let end = match self.length {
             Some(l) => self.from.checked_add(l).filter(|e| *e <= written.len())
@@ -69,7 +70,11 @@ impl Checksum {
         let covered = written.get(self.from..end)
             .filter(|c| !c.is_empty())
             .ok_or_else(|| anyhow!("{}: offset {} is past the {} bytes written", self.describe(), self.from, written.len()))?;
-        Ok(checksum_byte(self.algorithm, covered))
+        let byte = checksum_byte(self.algorithm, covered);
+        if byte > 0x7F {
+            bail!("{}: the checksum is {byte}, which does not fit in the 7 bits of a MIDI data byte", self.describe());
+        }
+        Ok(byte)
     }
 }
 
@@ -161,18 +166,14 @@ fn algorithm_name(a: Algorithm) -> &'static str {
         Algorithm::Twos7 => "twos7",
         Algorithm::Sum7 => "sum7",
         Algorithm::Xor7 => "xor7",
+        Algorithm::Sum8 => "sum8",
     }
 }
 
-/// The one computation of a checksum byte, 7 bits (Electra One definitions):
-/// `twos7` `(128 - (sum mod 128)) & 0x7F`, `sum7` `sum & 0x7F`, `xor7` the XOR of the bytes `& 0x7F`.
+/// The checksum byte of `bytes`, as the `osd` reader computes it: on 7 bits,
+/// except `sum8`, on 8 bits.
 pub fn checksum_byte(algorithm: Algorithm, bytes: &[u8]) -> u8 {
-    let sum = bytes.iter().map(|b| *b as u32).sum::<u32>();
-    match algorithm {
-        Algorithm::Twos7 => ((128 - sum % 128) & 0x7F) as u8,
-        Algorithm::Sum7 => (sum & 0x7F) as u8,
-        Algorithm::Xor7 => bytes.iter().fold(0u8, |a, b| a ^ b) & 0x7F,
-    }
+    algorithm.of(bytes)
 }
 
 /// The checksums no frame could compute, one line each (nothing refuses a

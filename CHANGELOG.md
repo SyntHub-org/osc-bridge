@@ -11,6 +11,17 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+### Changed — Open Synth Descriptors is read at revision `602a0fd`
+
+- **The bytes sent in `msb_first_7in8` change**: when a file is written on a device, the high bit of byte k of
+  each group of seven now sits at bit k of the group's first byte (it followed the `mcoded7` order before).
+  The codings `none`, `nibbles_msb_first` and `bits7_lsb_first` are written too.
+- A frame may declare the `sum8` checksum (the sum modulo 256). A command whose `sum8` is 128 or more is refused
+  and nothing is sent.
+- A card may declare a sound transfer of several messages; the backup of such a device keeps every message
+  received, in order.
+- Cards that declare MIDI channel modes are read.
+
 ### Fixed — a proof shared by the firmwares of a device puts the device first
 
 When several firmware cards of one device carry the same USB id or identity reply, and the device card does not declare it, the device is now a candidate and comes first. A card is also attached to its device by its identifier (`<device>.<firmware>`), without `midi_of`.

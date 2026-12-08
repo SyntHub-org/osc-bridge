@@ -195,12 +195,12 @@ fn exported(source: &osd::Device, format: osd_formats::Format) -> osd_formats::T
     osd_formats::export(&resolved, format).unwrap_or_else(|e| panic!("{e}"))
 }
 
-/// The bytes of a chunk in 7 bits, `msb_first_7in8` (a byte of the high bits, the first byte's at
-/// bit 6, then the 7 low bits of each byte), for every group of up to 7 bytes.
+/// The bytes of a chunk in 7 bits, `msb_first_7in8` (a byte of the high bits, the bit of byte k of
+/// the group at bit k, then the 7 low bits of each byte), for every group of up to 7 bytes.
 fn pack(chunk: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     for group in chunk.chunks(7) {
-        let high = group.iter().enumerate().fold(0u8, |acc, (i, b)| acc | ((b >> 7) << (6 - i)));
+        let high = group.iter().enumerate().fold(0u8, |acc, (i, b)| acc | ((b >> 7) << i));
         out.push(high);
         out.extend(group.iter().map(|b| b & 0x7F));
     }
@@ -360,6 +360,87 @@ fn a_device_that_does_not_answer_the_open_step_stops_the_gesture_at_that_step() 
     let e = r.unwrap_err();
     assert!(e.contains("open"), "{e}");
     assert_eq!(bench.sent.len(), 1, "only the open went");
+}
+
+// ---- the coding of the chunks ----------------------------------------------------------------
+
+/// A source whose export holds bytes with bit 7 set: the author it credits is not ASCII.
+fn accented_source() -> osd::Device {
+    let mut doc = source_doc("Acme", "Box", true);
+    doc["_sources"][0]["author"] = json!("Éloïse Müller-Ørsted ÀÉÎÕÜçñ");
+    read(doc)
+}
+
+/// The rack, its write step in `coding`.
+fn rack_coding(coding: &str) -> osd::Device {
+    read(json!({
+        "$schema": "https://w3id.org/osd/0.7/device.schema.json",
+        "device": {"name": "Rack One", "vendor": "Zed", "osc_prefix": "/rack"},
+        "resources": [{
+            "resource": "X-Names", "canSet": "full", "mediaTypes": ["application/xml"], "export": "midnam",
+            "via": {"file_write": {
+                "path": ["Names", {"variable": "device", "suffix": ".midnam"}],
+                "carried_by": "sysex",
+                "steps": [
+                    {"step": "open", "send": [240, 0, 32, 9, 2, {"file": "path"}, 247],
+                     "reply": [240, 0, 32, 9, 3, {"capture_json": "fid"}], "reply_timeout_ms": 500},
+                    {"step": "write", "chunk_bytes": 60, "coding": coding,
+                     "send": [240, 0, 32, 9, 4, {"file": "chunk"}, 247],
+                     "reply": [240, 0, 32, 9, 3], "reply_timeout_ms": 500},
+                    {"step": "close", "send": [240, 0, 32, 9, 5, {"captured": "fid", "as": "decimal"}, 247]}
+                ]}}
+        }],
+        "sources": [{"type": "community-re", "url": "https://example.org/rack", "license": "CC0-1.0"}]
+    }))
+}
+
+/// The chunks the write messages carry when `src` is installed on the rack in `coding`, and the file.
+fn written_chunks(src: &osd::Device, coding: &str) -> (Vec<Vec<u8>>, Vec<u8>) {
+    let file = exported(src, osd_formats::Format::Midnam).value.into_bytes();
+    let mut bench = Bench::new(&["Rack One MIDI 1"], rack_answers);
+    let (r, _) = run(src, &rack_coding(coding), true, &mut bench);
+    r.unwrap_or_else(|e| panic!("{coding}: {e}"));
+    let chunks = bench
+        .messages()
+        .iter()
+        .filter(|m| m.starts_with(&[240, 0, 32, 9, 4]))
+        .map(|m| m[5..m.len() - 1].to_vec())
+        .collect();
+    (chunks, file)
+}
+
+/// The bytes the `osd` reader gives for the coding the write step of the target declares.
+fn read_coding(coding: &str, chunk: &[u8]) -> Vec<u8> {
+    let target = rack_coding(coding);
+    let via = target.resources.as_ref().unwrap()[0].via.as_ref().unwrap();
+    let steps = via.file_write.as_ref().unwrap().steps.as_ref().unwrap();
+    osd::encode_chunk(steps[1].coding.unwrap(), chunk)
+}
+
+#[test]
+fn a_chunk_in_msb_first_7in8_puts_the_high_bit_of_byte_k_of_the_group_at_bit_k() {
+    let (chunks, file) = written_chunks(&accented_source(), "msb_first_7in8");
+    assert!(!file.is_ascii(), "the file must hold bytes with bit 7 set");
+    assert_eq!(chunks, file.chunks(60).map(pack).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_chunk_without_coding_is_written_as_the_bytes_of_the_file() {
+    let (chunks, file) = written_chunks(&source(), "none");
+    assert!(file.is_ascii());
+    assert_eq!(chunks, file.chunks(60).map(<[u8]>::to_vec).collect::<Vec<_>>());
+    assert_eq!(chunks, file.chunks(60).map(|c| read_coding("none", c)).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_written_chunk_carries_the_bytes_the_osd_reader_gives_for_each_coding_in_7_bits() {
+    let src = accented_source();
+    for coding in ["msb_first_7in8", "mcoded7", "nibbles_msb_first", "bits7_lsb_first"] {
+        let (chunks, file) = written_chunks(&src, coding);
+        let expected: Vec<Vec<u8>> = file.chunks(60).map(|c| read_coding(coding, c)).collect();
+        assert_eq!(chunks, expected, "{coding}");
+        assert!(chunks.iter().flatten().all(|b| *b < 0x80), "{coding}: 7 bits");
+    }
 }
 
 // ---- the tool and the command ---------------------------------------------------------------

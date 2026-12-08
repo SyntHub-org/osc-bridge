@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use osd::{Coding, Device, FileItem, FramePart, FrameToken, NumberAs, ReplyToken, SendToken, Step, StepKind};
+use osd::{Device, FileItem, FramePart, FrameToken, NumberAs, ReplyToken, SendToken, Step, StepKind};
 use serde_json::Value;
 
 use crate::export::{self, Format, Loss};
@@ -177,7 +177,7 @@ fn build(step: &Step, facts: &Facts) -> Result<Vec<u8>, String> {
                 FileItem::Path => out.extend_from_slice(facts.path.as_bytes()),
                 FileItem::Chunk => {
                     let coding = step.coding.ok_or("a chunk is sent by a step without a coding")?;
-                    out.extend(code(facts.chunk, coding));
+                    out.extend(osd::encode_chunk(coding, facts.chunk));
                 }
                 FileItem::Size => number(facts.size, *as_, &mut out)?,
                 FileItem::Offset => number(facts.offset, *as_, &mut out)?,
@@ -201,20 +201,6 @@ fn number(n: usize, as_: Option<NumberAs>, out: &mut Vec<u8>) -> Result<(), Stri
         }
         None => Err("a number is written `as` decimal".into()),
     }
-}
-
-/// `chunk` in 7 bits: for each group of up to 7 bytes, a byte of their high
-/// bits (the first byte's at bit 6), then the 7 low bits of each. The two
-/// codings of OSD give the same bytes.
-fn code(chunk: &[u8], coding: Coding) -> Vec<u8> {
-    let (Coding::Mcoded7 | Coding::MsbFirst7in8) = coding;
-    let mut out = Vec::with_capacity(chunk.len() + chunk.len() / 7 + 1);
-    for group in chunk.chunks(7) {
-        let high = group.iter().enumerate().fold(0u8, |acc, (i, b)| acc | ((b >> 7) << (6 - i)));
-        out.push(high);
-        out.extend(group.iter().map(|b| b & 0x7F));
-    }
-    out
 }
 
 /// What `message` captures when it fits `reply` (a prefix of the message, its

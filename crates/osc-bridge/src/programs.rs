@@ -215,44 +215,48 @@ pub fn store(dev: &Device, bank: &str, number: i64, channel: Option<u8>) -> Resu
 
 /// The byte spans of the parts of a transfer that vary from one message to
 /// the next (channel, device number, header, checksum, bank, program).
-fn transport_spans(t: &osd::SoundTransfer) -> Vec<(usize, usize)> {
-    let e = &t.elements;
-    [&e.channel, &e.device_number, &e.header, &e.checksum, &e.bank_number, &e.program_number]
+fn transport_spans(e: &osd::Elements) -> Vec<(usize, usize)> {
+    [&e.channel, &e.device_number, &e.header, &e.checksum, &e.bank_number]
         .into_iter()
         .flatten()
+        .chain(e.program_number.iter().flat_map(|p| &p.places))
         .filter_map(|el| Some((usize::try_from(el.from?).ok()?, usize::try_from(el.length?).ok()?)))
         .collect()
 }
 
-fn transfer_of<'a>(dev: &'a Device, frame: &[u8]) -> Option<&'a osd::SoundTransfer> {
-    dev.sound_transfers.iter().flatten().find(|t| {
-        let spans = transport_spans(t);
+/// The transfer of one message `frame` is, with the elements of that message;
+/// a form of several messages recognises no message on its own.
+fn transfer_of<'a>(dev: &'a Device, frame: &[u8]) -> Option<(&'a osd::SoundTransfer, &'a osd::Elements)> {
+    dev.sound_transfers.iter().flatten().find_map(|t| {
+        let (match_frame, elements) = (t.match_frame.as_ref()?, t.elements.as_ref()?);
+        let spans = transport_spans(elements);
         let masked = |at: usize| spans.iter().any(|(f, l)| (*f..f + l).contains(&at));
-        frame.len() == t.match_frame.len()
-            && t.match_frame.iter().zip(frame).enumerate()
-                .all(|(at, (token, b))| masked(at) || !matches!(token, FrameToken::Byte(x) if x != b))
+        (frame.len() == match_frame.len()
+            && match_frame.iter().zip(frame).enumerate()
+                .all(|(at, (token, b))| masked(at) || !matches!(token, FrameToken::Byte(x) if x != b)))
+            .then_some((t, elements))
     })
 }
 
 /// The id of the sound transfer `frame` is, whatever its channel and device
 /// number (and the other parts that vary); None when it is none of them.
 pub fn recognise_transfer(dev: &Device, frame: &[u8]) -> Option<String> {
-    transfer_of(dev, frame).map(|t| t.id.clone())
+    transfer_of(dev, frame).map(|(t, _)| t.id.clone())
 }
 
 /// `frame` ready to send: its channel written as `channel` and, when given,
 /// its device number as `device_number`; the rest as received. Refused when
 /// no declared transfer recognises it.
 pub fn normalise_transfer(dev: &Device, frame: &[u8], channel: u8, device_number: Option<u8>) -> Result<Vec<u8>, String> {
-    let t = transfer_of(dev, frame).ok_or("this message is none of the driver's sound transfers")?;
+    let (_, elements) = transfer_of(dev, frame).ok_or("this message is none of the driver's sound transfers")?;
     let mut out = frame.to_vec();
     let mut put = |el: &Option<osd::Element>, v: u8| {
         if let Some(from) = el.as_ref().and_then(|e| e.from).and_then(|f| usize::try_from(f).ok()) {
             if let Some(b) = out.get_mut(from) { *b = v; }
         }
     };
-    put(&t.elements.channel, channel);
-    if let Some(n) = device_number { put(&t.elements.device_number, n); }
+    put(&elements.channel, channel);
+    if let Some(n) = device_number { put(&elements.device_number, n); }
     Ok(out)
 }
 
@@ -283,10 +287,10 @@ pub fn restore(dev: &Device, msgs: &[Vec<u8>], target: Option<(&str, i64)>, chan
 }
 
 /// The messages of `received` the driver's sound transfers recognise, on
-/// any channel and from any device number; all of them when the driver
-/// declares no sound transfer.
+/// any channel and from any device number; all of them, in order, when the
+/// driver declares no sound transfer, or one of several messages.
 pub fn backup_filter(dev: &Device, received: &[Vec<u8>]) -> Vec<Vec<u8>> {
-    if dev.sound_transfers.as_ref().is_none_or(|t| t.is_empty()) {
+    if dev.sound_transfers.as_ref().is_none_or(|t| t.is_empty() || t.iter().any(|t| t.messages.is_some())) {
         return received.to_vec();
     }
     received.iter().filter(|m| recognise_transfer(dev, m).is_some()).cloned().collect()

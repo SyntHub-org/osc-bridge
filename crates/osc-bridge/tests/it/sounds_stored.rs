@@ -2,7 +2,7 @@
 //! states, the reply timeout, a bank that cannot be written, any channel
 //! accepted on receive and the configured one on send (OSD 0.6).
 
-use osc_bridge::programs::{dump, dump_paced, normalise_transfer, recall, recall_paced, recognise_transfer, store, Clock};
+use osc_bridge::programs::{backup_filter, dump, dump_paced, normalise_transfer, recall, recall_paced, recognise_transfer, store, Clock};
 use std::time::Duration;
 
 /// A 0.6 driver: `programs` is the block, `extra` more top-level members.
@@ -174,4 +174,81 @@ fn a_sound_is_sent_with_the_configured_device_number() {
 fn a_frame_no_transfer_recognises_is_refused_at_sending() {
     let d = dx7();
     assert!(normalise_transfer(&d, &[0xF0, 0x7D, 1, 0xF7], 0, None).is_err());
+}
+
+/// A sound sent in two messages, each recognised by its own frame.
+const TWO_MESSAGES: &str = r#"{"id":"long","carries":"sound","messages":[
+    {"match_frame":[240,125,1,"any","any",247],"elements":{"data":{"from":3,"length":2}}},
+    {"match_frame":[240,125,2,"any",247],"elements":{"data":{"from":3,"length":1}}}]}"#;
+
+/// A sound sent as an opening, a message that repeats and a last message.
+const REPEATED_MESSAGES: &str = r#"{"id":"stream","carries":"sound","messages":[
+    {"match_frame":[240,125,16,247],"elements":{}},
+    {"match_frame":[240,125,17,"any","any",247],"elements":{"data":{"from":3,"length":2}},"repeat":true},
+    {"match_frame":[240,125,18,"any",247],"elements":{"data":{"from":3,"length":1}}}]}"#;
+
+const SINGLE: &str = r#"{"id":"voice","carries":"sound","match_frame":[240,67,"any","any",247],
+    "elements":{"channel":{"from":2,"length":1},"data":{"from":3,"length":1}}}"#;
+
+fn dev07(transfers: &[&str]) -> osd::Device {
+    crate::common::device_of(&format!(
+        r#"{{"$schema":"https://w3id.org/osd/0.7/device.schema.json",
+        "device":{{"name":"Box","vendor":"Acme","osc_prefix":"/box"}},"sound_transfers":[{}]}}"#,
+        transfers.join(",")
+    ))
+}
+
+fn received_in_several_messages() -> Vec<Vec<u8>> {
+    vec![
+        vec![0xF0, 125, 16, 0xF7],
+        vec![0xF0, 125, 17, 1, 2, 0xF7],
+        vec![0xF0, 67, 5, 9, 0xF7],
+        vec![0xF0, 125, 17, 3, 4, 0xF7],
+        vec![0xF0, 125, 18, 5, 0xF7],
+        vec![0xF0, 125, 1, 6, 7, 0xF7],
+        vec![0xF0, 125, 2, 8, 0xF7],
+    ]
+}
+
+#[test]
+fn a_backup_keeps_every_received_message_in_order_when_a_sound_takes_several_messages() {
+    let received = received_in_several_messages();
+    for transfers in [
+        &[TWO_MESSAGES][..],
+        &[REPEATED_MESSAGES],
+        &[SINGLE, TWO_MESSAGES],
+        &[REPEATED_MESSAGES, SINGLE],
+    ] {
+        assert_eq!(backup_filter(&dev07(transfers), &received), received, "{transfers:?}");
+    }
+}
+
+#[test]
+fn a_transfer_of_one_message_is_still_recognised_beside_one_of_several() {
+    let d = dev07(&[TWO_MESSAGES, SINGLE]);
+    assert_eq!(recognise_transfer(&d, &[0xF0, 67, 5, 9, 0xF7]).as_deref(), Some("voice"));
+    assert_eq!(normalise_transfer(&d, &[0xF0, 67, 5, 9, 0xF7], 2, None).unwrap(), vec![0xF0, 67, 2, 9, 0xF7]);
+}
+
+#[test]
+fn a_backup_of_a_device_with_transfers_of_one_message_keeps_only_those() {
+    let received = vec![vec![0xF0, 67, 5, 9, 0xF7], vec![0xF0, 125, 99, 0xF7], vec![0xF0, 67, 0, 1, 0xF7]];
+    assert_eq!(backup_filter(&dev07(&[SINGLE]), &received), vec![received[0].clone(), received[2].clone()]);
+}
+
+#[test]
+fn a_transfer_is_recognised_and_readdressed_whatever_the_value_at_each_place_of_its_program_number() {
+    let single = r#"{"id":"slot","carries":"sound","match_frame":[240,67,"any",0,0,"any",0,247],
+        "elements":{"channel":{"from":2,"length":1},"program_number":{"from":3,"length":1},"data":{"from":5,"length":1}}}"#;
+    let list = r#"{"id":"slot","carries":"sound","match_frame":[240,67,"any",0,0,"any",0,247],
+        "elements":{"channel":{"from":2,"length":1},"program_number":[{"from":3,"length":1},{"from":6,"length":1}],
+        "data":{"from":5,"length":1}}}"#;
+    for (transfer, frame) in [(single, [0xF0, 67, 5, 12, 0, 9, 0, 0xF7]), (list, [0xF0, 67, 5, 12, 0, 9, 12, 0xF7])] {
+        let d = dev07(&[transfer]);
+        assert_eq!(recognise_transfer(&d, &frame).as_deref(), Some("slot"), "{transfer}");
+        let mut sent = frame.to_vec();
+        sent[2] = 3;
+        assert_eq!(normalise_transfer(&d, &frame, 3, None).unwrap(), sent, "the program number is kept");
+        assert_eq!(recognise_transfer(&d, &[0xF0, 67, 5, 12, 1, 9, 12, 0xF7]), None, "a fixed byte differs");
+    }
 }

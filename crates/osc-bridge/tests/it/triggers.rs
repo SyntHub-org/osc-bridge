@@ -74,3 +74,13 @@ fn imported_midi_guide_drum_map_fires_the_documented_note() {
     let bytes = trigger_note_on(&d, &msg("/drm1_mkiv/drum/kick", vec![OscType::Int(110)])).unwrap().unwrap();
     assert_eq!(bytes, vec![0x99, 36, 110], "DRM1 MKIV kick: note 36 on channel 10");
 }
+
+#[test]
+fn a_descriptor_that_declares_every_channel_mode_is_read() {
+    for mode in ["fixed", "basic", "omni", "auto"] {
+        device_of(&format!(
+            r#"{{"device":{{"name":"Kit","osc_prefix":"/kit"}},"triggers":{{"entries":[
+                {{"osc":"/drum/kick","sound":"Kick","channel_mode":"{mode}","note_range":[36,36],"note":36}}]}}}}"#
+        ));
+    }
+}
