@@ -1,6 +1,7 @@
 use super::*;
 
 mod consent;
+mod common_proof;
 mod firmwares;
 
 /// The order of two cards of one device, as a caller would give it: the tier "a" before "b".

@@ -387,6 +387,46 @@ fn an_equality_by_the_usb_ids_alone_is_reported_as_today() {
     assert!(devices[0]["run_command"].is_null(), "{devices:#?}");
 }
 
+/// The device `m-vave/fm-1`, whose card declares another USB id than its firmwares, and the
+/// firmware cards `slugs`, attached to it by their identifiers alone, each with `identity`. All
+/// bear the same name, so that a port designates the device and its firmwares alike.
+fn device_and_firmwares(slugs: &[&str], identity: &Value) -> tempfile::TempDir {
+    let mut cards = vec![("fm-1", "FM-1", json!({ "usb": [{ "vendor_id": 1, "product_id": 2 }] }))];
+    cards.extend(slugs.iter().map(|s| (*s, "FM-1", identity.clone())));
+    folder(&cards)
+}
+
+#[test]
+fn the_offline_detection_ties_the_undeclaring_device_with_its_firmwares_answering_alike() {
+    let cards = device_and_firmwares(&["fm-1.one", "fm-1.two"], &block("FM-1_900", &[]));
+    for port in ["FM-1", "Box"] {
+        let device = detected(&cards, &[port], &[(port, reply("FM-1_900"))]);
+        assert_eq!(id_of(&candidates(&device)[0]), "m-vave/fm-1", "{port}: {device:#}");
+        assert_reported_tied(&device, &["fm-1", "fm-1.one", "fm-1.two"]);
+    }
+}
+
+#[test]
+fn the_offline_detection_puts_the_undeclaring_device_first_on_the_shared_usb_id_with_no_command() {
+    let usb = json!({ "usb": [{ "vendor_id": 4660, "product_id": 1 }] });
+    let cards = device_and_firmwares(&["fm-1.one", "fm-1.two"], &usb);
+    let capture = Capture::parse(&json!({
+        "format_version": FORMAT_VERSION, "outputs": ["Box:Box A 20:0"], "inputs": ["Box:Box A 20:0"],
+        "cards": " 1 [Box            ]: USB-Audio - Box\n", "usbids": [{ "card": 1, "text": "1234:0001" }],
+        "clients": "", "requests": [], "received": [],
+        "system_usb": { "Box:Box A 20:0": [4660, 1] },
+    }).to_string()).unwrap();
+    let devices = osc_bridge::mcp::detect_capture(cards.path(), &capture, tier_rank).unwrap();
+    let found = candidates(&devices[0]);
+    assert_eq!(id_of(&found[0]), "m-vave/fm-1", "{devices:#?}");
+    assert!(found.iter().all(|c| c["state"] != "tied"), "{devices:#?}");
+    let mut others: Vec<&str> = found[0]["equally_matching"].as_array().unwrap_or_else(|| panic!("{devices:#?}"))
+        .iter().filter_map(|v| v.as_str()).collect();
+    others.sort();
+    assert_eq!(others, ["m-vave/fm-1.one", "m-vave/fm-1.two"], "{devices:#?}");
+    assert!(devices[0]["run_command"].is_null(), "{devices:#?}");
+}
+
 /// Five cards `m-vave/a`..`e` that one same name, or identity block, makes equal.
 fn five(name: &str, identity: &Value) -> tempfile::TempDir {
     folder(&["a", "b", "c", "d", "e"].map(|s| (s, name, identity.clone())))

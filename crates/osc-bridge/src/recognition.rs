@@ -544,34 +544,100 @@ impl Ranked {
     }
 }
 
-/// Weighs the cards built on a device (`midi_of`, directly or through other cards) against
-/// that device, when it is a candidate too. A card goes before it only on a proof the device
-/// does not carry, and then scores above it; the device takes the best score of the others,
-/// which what they share with it never puts before it. Returns, per card of the catalogue, how
-/// many cards it is built on.
-fn put_devices_first(scored: &mut [Ranked], catalogue: &[Candidate], named: &[u32]) -> Vec<usize> {
+/// Per card of the catalogue, the device it is built on, directly or through other cards, and
+/// how many cards lie between them. A card is built on the one its `midi_of` names, else on the
+/// one its identifier names it a variant of (`<device>.<firmware>`).
+fn devices(catalogue: &[Candidate]) -> Vec<(usize, usize)> {
     let ids: HashMap<&str, usize> = catalogue.iter().enumerate().map(|(i, c)| (c.id.as_str(), i)).collect();
+    let variant_of = |id: &str| {
+        let slug = id.rfind('/').map_or(0, |at| at + 1);
+        // The longest identifier first: the firmware part may hold dots of its own.
+        id[slug..].rmatch_indices('.').find_map(|(at, _)| ids.get(&id[..slug + at]))
+    };
+    let parent = |i: usize| {
+        let c = &catalogue[i];
+        c.midi_of.as_deref().and_then(|m| ids.get(m)).or_else(|| variant_of(&c.id)).copied()
+    };
+    (0..catalogue.len()).map(|i| {
+        let (mut root, mut depth) = (i, 0);
+        // Bounded by the catalogue, so cards naming each other end.
+        while depth < catalogue.len() {
+            let Some(of) = parent(root) else { break };
+            root = of;
+            depth += 1;
+        }
+        (root, depth)
+    }).collect()
+}
+
+/// What a card draws from a port: the points of its name found there, what its identity block
+/// recognises and the points of its maker in the identity reply (0 when it is another's).
+struct Read {
+    named: u32,
+    recognised: Option<Recognised>,
+    maker: u32,
+}
+
+/// A strong proof, without its version, that several cards of one device share, and no card of
+/// another carries, recognises that device even when its own card does not declare it. The
+/// device then also takes what several of those cards share beside it (port name, reply to the
+/// maker's own request, maker), which puts none of them before it.
+fn recognise_devices(read: &mut [Read], devices: &[(usize, usize)]) {
+    let kinds: [fn(&mut Recognised) -> &mut bool; 2] = [|r| &mut r.by_reply, |r| &mut r.by_usb];
+    // Read before any device is given a proof, so one kind does not weigh on the other.
+    let declared: Vec<Option<Recognised>> = read.iter().map(|r| r.recognised.clone()).collect();
+    let carries = |i: usize, kind: fn(&mut Recognised) -> &mut bool| declared[i].clone().is_some_and(|mut r| *kind(&mut r));
+    for kind in kinds {
+        // Per device, the cards built on it that carry the proof; None once the device is not
+        // the only one to carry it.
+        let mut carriers: HashMap<usize, Vec<usize>> = HashMap::new();
+        for i in (0..declared.len()).filter(|&i| carries(i, kind)) {
+            let cards = carriers.entry(devices[i].0).or_default();
+            if devices[i].0 != i { cards.push(i); }
+        }
+        if carriers.len() != 1 { continue; }
+        for (device, cards) in carriers {
+            if cards.len() < 2 || carries(device, kind) { continue; }
+            let shared = |has: &dyn Fn(usize) -> bool| cards.iter().filter(|&&i| has(i)).count() > 1;
+            let by_port = shared(&|i| declared[i].as_ref().is_some_and(|r| r.by_port));
+            let own_request = shared(&|i| declared[i].as_ref().is_some_and(|r| r.own_request));
+            let maker = if shared(&|i| read[i].maker > 0) { cards.iter().map(|&i| read[i].maker).max().unwrap_or(0) } else { 0 };
+            // The version the reply gives, when the cards that read one agree.
+            let mut versions = cards.iter().filter_map(|&i| declared[i].as_ref()?.firmware.as_ref());
+            let first = versions.next();
+            let firmware = first.filter(|f| versions.all(|v| v == *f)).cloned();
+            read[device].maker = read[device].maker.max(maker);
+            let r = read[device].recognised.get_or_insert(Recognised {
+                by_reply: false, by_port: false, by_usb: false, own_request: false, firmware: None,
+            });
+            *kind(r) = true;
+            r.by_port |= by_port;
+            if r.by_reply {
+                r.own_request |= own_request;
+                r.firmware = r.firmware.take().or(firmware);
+            }
+        }
+    }
+}
+
+/// Weighs the cards built on a device against that device, when it is a candidate too. A card
+/// goes before it only on a proof the device does not carry, and then scores above it; the
+/// device takes the best score of the others, which what they share with it never puts before it.
+fn put_devices_first(scored: &mut [Ranked], devices: &[(usize, usize)], read: &[Read]) {
     let matched: HashMap<usize, usize> = scored.iter().enumerate().map(|(at, r)| (r.index, at)).collect();
-    let mut depth = vec![0; catalogue.len()];
     // Per device (its place in `scored`), the cards built on it.
     let mut built: HashMap<usize, Vec<usize>> = HashMap::new();
     for (at, r) in scored.iter().enumerate() {
-        let mut root = r.index;
-        // Bounded by the catalogue, so cards naming each other end.
-        while depth[r.index] < catalogue.len() {
-            let Some(&of) = catalogue[root].midi_of.as_deref().and_then(|m| ids.get(m)) else { break };
-            root = of;
-            depth[r.index] += 1;
-        }
+        let root = devices[r.index].0;
         if root != r.index {
             if let Some(&device) = matched.get(&root) { built.entry(device).or_default().push(at); }
         }
     }
     for (device, cards) in built {
-        let own = (scored[device].score, scored[device].evidence, named[scored[device].index]);
+        let own = (scored[device].score, scored[device].evidence, read[scored[device].index].named);
         let (mut ahead, behind): (Vec<usize>, Vec<usize>) = cards.into_iter().partition(|&at| {
             let r = &scored[at];
-            r.evidence.adds_to(own.1) || named[r.index] > own.2
+            r.evidence.adds_to(own.1) || read[r.index].named > own.2
         });
         let top = behind.iter().map(|&at| scored[at].score).fold(own.0, u32::max);
         scored[device].score = top;
@@ -586,7 +652,6 @@ fn put_devices_first(scored: &mut [Ranked], catalogue: &[Candidate], named: &[u3
             scored[at].score = lifted;
         }
     }
-    depth
 }
 
 /// Score every candidate against a port name and the SysEx the device sent
@@ -595,16 +660,14 @@ fn put_devices_first(scored: &mut [Ranked], catalogue: &[Candidate], named: &[u3
 /// source). A driver whose identity block
 /// recognises the device ranks first, the one for the firmware it reported
 /// above the others; drivers matching neither the name nor the identity are
-/// dropped. At most `limit` are returned, and every card of the equality of the
+/// dropped, except a device whose firmware cards share a strong proof. At most `limit` are returned, and every card of the equality of the
 /// first one (`Ranked::equally`), which the limit never cuts.
 pub fn rank(port_name: &str, usb: Option<(u16, u16)>, replies: &[Vec<u8>], catalogue: &[Candidate], limit: usize, order: TierOrder) -> Vec<Ranked> {
     let port_tokens = name_tokens(port_name);
     let port_squashed = squash(port_name);
     let identity = replies.iter().find_map(|r| parse_identity_reply(r));
     let id_vendor = identity.as_ref().and_then(|i| manufacturer_name(&i.manufacturer)).map(squash);
-    // The points each card draws from its name found in the port.
-    let mut named = vec![0u32; catalogue.len()];
-    let mut scored: Vec<Ranked> = catalogue.iter().enumerate().filter_map(|(i, c)| {
+    let mut read: Vec<Read> = catalogue.iter().map(|c| {
         let mut score = 0u32;
         let card_tokens = name_tokens(&c.name);
         score += 10 * card_tokens.intersection(&port_tokens).count() as u32;
@@ -624,14 +687,28 @@ pub fn rank(port_name: &str, usb: Option<(u16, u16)>, replies: &[Vec<u8>], catal
         {
             score += 10 + 3 * len as u32;
         }
-        let by_name = score > 0;
-        let name_points = score;
         let recognised = c.identity.as_ref().and_then(|id| recognise(id, port_name, usb, replies));
+        let maker = identity.as_ref().map_or(0, |id| {
+            if !c.manufacturer_id.is_empty() && c.manufacturer_id.starts_with(&id.manufacturer) {
+                40
+            } else if id_vendor.as_deref().is_some_and(|v| vendor_sq.contains(v) || v.contains(&vendor_sq)) {
+                20
+            } else {
+                0
+            }
+        });
+        Read { named: score, recognised, maker }
+    }).collect();
+    let devices = devices(catalogue);
+    recognise_devices(&mut read, &devices);
+    let mut scored: Vec<Ranked> = catalogue.iter().zip(&read).enumerate().filter_map(|(i, (c, card))| {
+        let mut score = card.named;
+        let by_name = score > 0;
+        let recognised = card.recognised.clone();
         if !by_name && recognised.is_none() {
             return None;
         }
-        named[i] = name_points;
-        let vendor = vendor_sq;
+        let vendor = squash(&c.vendor);
         if !vendor.is_empty() && port_squashed.contains(&vendor) {
             score += 5;
         }
@@ -640,14 +717,9 @@ pub fn rank(port_name: &str, usb: Option<(u16, u16)>, replies: &[Vec<u8>], catal
             if r.by_reply { proofs.push(Proof { nature: Nature::Strong, kind: "identity reply" }); }
             if r.by_usb { proofs.push(Proof { nature: Nature::Strong, kind: "usb id" }); }
         }
-        if let Some(id) = &identity {
-            if !c.manufacturer_id.is_empty() && c.manufacturer_id.starts_with(&id.manufacturer) {
-                score += 40;
-                proofs.push(Proof { nature: Nature::Medium, kind: "maker" });
-            } else if id_vendor.as_deref().is_some_and(|v| vendor.contains(v) || v.contains(&vendor)) {
-                score += 20;
-                proofs.push(Proof { nature: Nature::Medium, kind: "maker" });
-            }
+        if card.maker > 0 {
+            score += card.maker;
+            proofs.push(Proof { nature: Nature::Medium, kind: "maker" });
         }
         let mut evidence = Evidence {
             maker: proofs.iter().any(|p| p.kind == "maker"),
@@ -674,9 +746,9 @@ pub fn rank(port_name: &str, usb: Option<(u16, u16)>, replies: &[Vec<u8>], catal
     }).collect();
     // Equal scores: a device before the cards built on it, then the most
     // trustworthy source, as a slug resolves.
-    let depth = put_devices_first(&mut scored, catalogue, &named);
+    put_devices_first(&mut scored, &devices, &read);
     scored.sort_by(|a, b| b.score.cmp(&a.score)
-        .then_with(|| depth[a.index].cmp(&depth[b.index]))
+        .then_with(|| devices[a.index].1.cmp(&devices[b.index].1))
         .then_with(|| order(&catalogue[a.index].tier).cmp(&order(&catalogue[b.index].tier)))
         .then_with(|| catalogue[a.index].id.cmp(&catalogue[b.index].id)));
     let first = scored.first().map(|r| r.evidence).unwrap_or_default();

@@ -11,6 +11,10 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+### Fixed — a proof shared by the firmwares of a device puts the device first
+
+When several firmware cards of one device carry the same USB id or identity reply, and the device card does not declare it, the device is now a candidate and comes first. A card is also attached to its device by its identifier (`<device>.<firmware>`), without `midi_of`.
+
 ### Changed — the privacy page names the devices you follow
 
 `PRIVACY.md`, under *Your account on the site*, says what the service keeps when you follow a device (the device,
