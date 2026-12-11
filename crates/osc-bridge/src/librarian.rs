@@ -228,6 +228,23 @@ pub fn capture(in_port: &str, request: Option<(&str, &[u8])>, idle: Duration, ma
     Ok(Capture { messages, bytes })
 }
 
+/// The MIDI Identity Request, whatever device id it addresses.
+pub fn is_identity_request(msg: &[u8]) -> bool {
+    matches!(msg, [0xF0, 0x7E, _, 0x06, 0x01, 0xF7])
+}
+
+/// Whether a frame may change what the device keeps in memory: it is cut into
+/// MIDI messages, and it waits for the person as soon as one is a SysEx other
+/// than the Identity Request, or a part forms no complete message. A frame
+/// without any F0 byte holds no SysEx and goes.
+pub fn needs_confirmation(frame: &[u8]) -> bool {
+    frame.contains(&0xF0)
+        && split_midi(frame).iter().any(|p| match p {
+            MidiPart::Dropped => true,
+            MidiPart::Message(m) => m.first() == Some(&0xF0) && !is_identity_request(m),
+        })
+}
+
 /// Send each message on `out_port`, waiting `gap` between messages — older
 /// devices drop data when a dump arrives faster than they can write it.
 pub fn send_messages(out_port: &str, messages: &[Vec<u8>], gap: Duration) -> Result<()> {

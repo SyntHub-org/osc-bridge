@@ -565,11 +565,14 @@ fn run_custom_command(
         Err(_) => { ans.fault(&msg.addr, "script engine lock poisoned"); return; }
     };
 
-    // Enqueue any SysEx blocks the script requested via ob.emit_sysex, in order.
-    enqueue_emits(tx, &emits, dev, &msg.addr, ans);
     // Emit any OSC messages the script requested via ob.emit_osc (introspection).
     send_script_osc(ans.send_osc, &osc_emits);
 
+    // The SysEx blocks the script requested via ob.emit_sysex leave, in order, only once it
+    // succeeded: a script that fails sends none of them.
+    if result.is_ok() {
+        enqueue_emits(tx, &emits, dev, &msg.addr, ans);
+    }
     match result {
         Ok(Some(out)) if !out.payload.is_empty() => {
             let bytes = if cc.wrap_sysex.unwrap_or(true) {

@@ -24,7 +24,9 @@ fn driver() -> osd::Device {
     { "osc": "/boom", "args": [], "frame": [], "script": "error('command script exploded')" }
   ],
   "custom_commands": [
-    { "osc": "/cboom", "script": "error('custom script exploded')" }
+    { "osc": "/cboom", "script": "error('custom script exploded')" },
+    { "osc": "/cemit", "script": "ob.emit_sysex({240, 1, 2, 3, 247}, false) ob.emit_sysex({240, 4, 247}, false) error('late failure')" },
+    { "osc": "/cemit_ok", "script": "ob.emit_sysex({240, 1, 2, 3, 247}, false)" }
   ]
 }"#)
 }
@@ -149,6 +151,26 @@ fn a_custom_command_script_that_fails_is_a_fault_carrying_the_script_error() {
     let (addr, reason) = the_fault(&said);
     assert_eq!(addr, "/acme/cboom");
     assert!(reason.contains("custom script exploded"), "{reason}");
+}
+
+#[test]
+fn a_custom_command_script_that_fails_after_emitting_sysex_sends_none_of_them_and_the_sender_gets_the_fault() {
+    let (st, rx, _tx) = state(driver(), 8);
+    let said = Said::default();
+    send(&st, &said, msg("/acme/cemit", vec![]), client());
+    let (addr, reason) = the_fault(&said);
+    assert_eq!(addr, "/acme/cemit");
+    assert!(reason.contains("late failure"), "{reason}");
+    assert_eq!(rx.try_iter().collect::<Vec<_>>(), Vec::<Vec<u8>>::new(), "a failed script sends nothing");
+}
+
+#[test]
+fn a_custom_command_script_that_succeeds_sends_the_sysex_it_emitted_with_no_fault() {
+    let (st, rx, _tx) = state(driver(), 8);
+    let said = Said::default();
+    send(&st, &said, msg("/acme/cemit_ok", vec![]), client());
+    assert!(said.to_sender().is_empty() && said.broadcast().is_empty());
+    assert_eq!(rx.try_iter().collect::<Vec<_>>(), vec![vec![0xF0, 1, 2, 3, 0xF7]]);
 }
 
 #[test]

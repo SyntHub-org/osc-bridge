@@ -22,6 +22,41 @@ use std::time::{Duration, Instant};
 /// `receive`.
 pub type Ask<'a> = &'a dyn Fn(&str, &Value) -> Result<Value, String>;
 
+/// The person's agreement stands between an agent and every SysEx other than the Identity Request
+/// (`needs_confirmation`, the judgement of the relay, message by message): without it such a
+/// message is refused and nothing of its batch is sent.
+pub struct Agreed<'a> {
+    pub inner: &'a mut dyn Midi,
+    pub confirmed: bool,
+}
+
+/// The refusal that says how to give the agreement.
+pub fn agreement_needed(what: &str) -> String {
+    format!("{what} sends SysEx messages that may change what the device holds: nothing was sent. Ask the user, \
+        then call again with confirm_overwrite: true")
+}
+
+impl Midi for Agreed<'_> {
+    fn outputs(&self) -> Vec<String> { self.inner.outputs() }
+    fn send(&mut self, port: &str, messages: &[Vec<u8>], why: &str) -> Result<(), String> {
+        if !self.confirmed && messages.iter().any(|m| super::relay_protocol::needs_confirmation(m)) {
+            return Err(agreement_needed(why));
+        }
+        self.inner.send(port, messages, why)
+    }
+    fn received(&mut self, wait: Duration) -> Vec<(String, Vec<u8>)> { self.inner.received(wait) }
+    fn searches_everywhere(&self) -> bool { self.inner.searches_everywhere() }
+}
+
+/// The output ports `port` names (an index or a fragment of a name; every port without it).
+pub fn outputs_named(all: Vec<String>, port: Option<&str>) -> Vec<String> {
+    match port.map(|p| (p, p.parse::<usize>())) {
+        Some((_, Ok(i))) => all.get(i).cloned().into_iter().collect(),
+        Some((p, _)) => all.iter().filter(|o| o.to_lowercase().contains(&p.to_lowercase())).cloned().collect(),
+        None => all,
+    }
+}
+
 /// A synth that answered.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Found {
@@ -71,11 +106,7 @@ fn messages_of(hexes: &str) -> Result<Vec<Vec<u8>>, String> {
 /// librarian lists (`lib`, as `GET /v1/librarian` gives it).
 pub fn find(midi: &mut dyn Midi, lib: &Value, ask: Ask, port: Option<&str>) -> Result<Vec<Found>, String> {
     let all = midi.outputs();
-    let outs: Vec<String> = match port.map(|p| (p, p.parse::<usize>())) {
-        Some((_, Ok(i))) => all.get(i).cloned().into_iter().collect(),
-        Some((p, _)) => all.iter().filter(|o| o.to_lowercase().contains(&p.to_lowercase())).cloned().collect(),
-        None => all,
-    };
+    let outs = outputs_named(all, port);
     if outs.is_empty() {
         return Err(match port {
             Some(p) => format!("no MIDI output named like {p:?}; outputs: {:?}", midi.outputs()),

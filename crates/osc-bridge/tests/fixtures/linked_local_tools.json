@@ -19,6 +19,10 @@
           "file": {
             "type": "string",
             "description": "Where to save the .syx file (default: the system's temporary folder)."
+          },
+          "confirm_overwrite": {
+            "type": "boolean",
+            "description": "True once the user agreed to the SysEx messages sent to the synth (the requests that read its sound); without it only the Identity Request is sent."
           }
         },
         "additionalProperties": false
@@ -81,7 +85,7 @@
       "annotations": {
         "title": "Take a synth's sound",
         "readOnlyHint": false,
-        "destructiveHint": false,
+        "destructiveHint": true,
         "idempotentHint": true,
         "openWorldHint": true
       }

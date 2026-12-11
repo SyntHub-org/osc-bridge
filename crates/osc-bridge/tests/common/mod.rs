@@ -49,6 +49,9 @@ pub struct FakeSynthHub {
     pub list_delay_ms: Arc<Mutex<u64>>,
     /// What `GET /v1/trust` answers.
     pub trust: Arc<Mutex<Value>>,
+    /// A body (answered 200) for a request path, query included (`/v1/librarian/request`,
+    /// `/v1/presets/<id>/messages`), before anything else the service knows.
+    pub canned: Arc<Mutex<std::collections::HashMap<String, Value>>>,
 }
 
 impl FakeSynthHub {
@@ -67,12 +70,18 @@ impl FakeSynthHub {
         let list_requests = Arc::new(Mutex::new(0usize));
         let list_delay_ms = Arc::new(Mutex::new(0u64));
         let trust = Arc::new(Mutex::new(serde_json::json!({ "devices": {} })));
-        let (listed, counted, delayed, trusted) = (tools.clone(), list_requests.clone(), list_delay_ms.clone(), trust.clone());
+        let canned = Arc::new(Mutex::new(std::collections::HashMap::<String, Value>::new()));
+        let (listed, counted, delayed, trusted, prepared) = (tools.clone(), list_requests.clone(), list_delay_ms.clone(), trust.clone(), canned.clone());
         std::thread::spawn(move || {
             for mut req in server.incoming_requests() {
                 let url = req.url().to_string();
                 let if_none_match = req.headers().iter().find(|h| h.field.equiv("If-None-Match")).map(|h| h.value.to_string());
-                let (status, body, etag) = if url == "/v1/access/challenge" {
+                let canned_body = prepared.lock().unwrap().get(&url).cloned();
+                let (status, body, etag) = if let Some(body) = canned_body {
+                    let mut sent = String::new();
+                    let _ = std::io::Read::read_to_string(req.as_reader(), &mut sent);
+                    (200, body.to_string().into_bytes(), None)
+                } else if url == "/v1/access/challenge" {
                     // The service's delivery (accepts any proof: this fake does not check accounts).
                     (200, br#"{"challenge":"fake","algorithm":"sha256","bits":4,"deliver":"/v1/access/deliver"}"#.to_vec(), None)
                 } else if url == "/v1/access/deliver" {
@@ -146,7 +155,7 @@ impl FakeSynthHub {
                 let _ = req.respond(resp);
             }
         });
-        Self { base, requests, forwarded, tool_answer, tools, list_requests, list_delay_ms, trust }
+        Self { base, requests, forwarded, tool_answer, tools, list_requests, list_delay_ms, trust, canned }
     }
 
     /// The requests received so far for driver files (`/api/v1/devices/…`).

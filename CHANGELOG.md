@@ -11,6 +11,11 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+### Changed — the agent doors ask the person's consent before any SysEx other than the Identity Request
+
+- The MCP tools `send` and `take_sound` gain `confirm_overwrite` and are no longer marked non-destructive. A message that is a SysEx other than the Identity Request (`/raw/syx`, a SysEx parameter or command, mixed bytes) is refused without it, sending nothing, and the refusal says how to give it. `load_preset` judges the bytes of the sound whether or not the service says `device_data`, and opens the port through the session's opener. The OSC port (the person's own door) is unchanged.
+- A command script that fails no longer sends the SysEx it emitted.
+
 ### Changed — Open Synth Descriptors is read at revision `602a0fd`
 
 - **The bytes sent in `msb_first_7in8` change**: when a file is written on a device, the high bit of byte k of

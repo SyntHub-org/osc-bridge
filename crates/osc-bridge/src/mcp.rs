@@ -542,7 +542,8 @@ pub fn local_tool_schemas() -> Value {
                         "target": {
                             "type": "string",
                             "description": "Optional override host:port (e.g. 127.0.0.1:7777). Defaults to MCP server's --default-target."
-                        }
+                        },
+                        "confirm_overwrite": { "type": "boolean", "description": "True once the user agreed that the message may overwrite the device's memory; needed when it makes a SysEx other than the Identity Request leave." }
                     },
                     "required": ["addr"]
                 },
@@ -560,7 +561,7 @@ pub fn local_tool_schemas() -> Value {
                 "annotations": {
                     "title": "Send OSC message",
                     "readOnlyHint": false,
-                    "destructiveHint": false,
+                    "destructiveHint": true,
                     "idempotentHint": false,
                     "openWorldHint": true
                 }
@@ -949,6 +950,10 @@ pub fn call_local(name: &str, args: &Value, opts: &McpOptions, index: &DeviceInd
                 Some(s) => s.parse::<SocketAddr>().map_err(|e| format!("invalid target: {e}"))?,
                 None => opts.default_target,
             };
+            if args.get("confirm_overwrite").and_then(Value::as_bool) != Some(true) && send_writes_sysex(addr, &osc_args, index) {
+                return Err(format!("{addr} sends SysEx that may overwrite what the device holds: nothing was sent. \
+                    Ask the user, then call send again with confirm_overwrite: true"));
+            }
             send_osc_message(addr, &osc_args, target)
         }
         "list_roles" => roles::list_roles(index, args),
@@ -1872,6 +1877,27 @@ fn list_routes(index: &DeviceIndex, slug: &str) -> Result<Value, String> {
 /// bridge that is not there, never the time of a message.
 const SEND_ANSWER_GUARD: Duration = Duration::from_secs(3);
 
+/// Whether the OSC message `addr` `args` makes a SysEx other than the Identity Request leave, judged
+/// on the bytes (`needs_confirmation`, as the relay does): the text of `/raw/syx`, or the frames the
+/// driver of the address builds for a parameter or a command.
+fn send_writes_sysex(addr: &str, args: &Value, index: &DeviceIndex) -> bool {
+    use crate::librarian::needs_confirmation;
+    let osc_args: Vec<rosc::OscType> = args.as_array().map(|a| a.iter().map(json_to_osc).collect()).unwrap_or_default();
+    if addr.ends_with("/raw/syx") {
+        if let Some(rosc::OscType::String(s)) = osc_args.first() {
+            let bytes: Vec<u8> = s.split_ascii_whitespace()
+                .filter_map(|t| u8::from_str_radix(t.trim_start_matches("0x"), 16).ok()).collect();
+            return needs_confirmation(&bytes);
+        }
+        return false;
+    }
+    let Some(slug) = addr.trim_start_matches('/').split('/').next() else { return false };
+    let Ok(entry) = index.driver(slug, String::new) else { return false };
+    let Ok(dev) = crate::device::load(&entry.path) else { return false };
+    crate::runtime::encode(dev, rosc::OscMessage { addr: addr.to_string(), args: osc_args })
+        .iter().any(|f| needs_confirmation(f))
+}
+
 /// Send one message in a packet with a `/bridge/sync <id>` and hand back at the first answer:
 /// `/bridge/fault <address> <reason>` is an error result, `/bridge/done <id>` is `sent: true`.
 fn send_osc_message(addr: &str, args: &Value, target: SocketAddr) -> Result<Value, String> {
@@ -2023,6 +2049,11 @@ pub fn json_to_osc(v: &Value) -> rosc::OscType {
             }
         }
         Value::String(s) => OscType::String(s.clone()),
+        // A typed argument, as the tool describes it: {"int": 64}, {"string": "F0 .."}.
+        Value::Object(o) if o.len() == 1 => match o.iter().next() {
+            Some((k, v)) if matches!(k.as_str(), "int" | "float" | "string" | "bool") => json_to_osc(v),
+            _ => OscType::Nil,
+        },
         _ => OscType::Nil,
     }
 }

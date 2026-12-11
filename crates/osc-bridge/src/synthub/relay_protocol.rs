@@ -125,23 +125,8 @@ pub fn confirm_reply_frame(id: &Value, accepted: bool) -> Value {
     json!({ "type": "confirm_reply", "id": id, "accepted": accepted })
 }
 
-/// The MIDI Identity Request, whatever device id it addresses.
-pub fn is_identity_request(msg: &[u8]) -> bool {
-    matches!(msg, [0xF0, 0x7E, _, 0x06, 0x01, 0xF7])
-}
-
-/// Whether a frame may change what the device keeps in memory: it is cut into
-/// MIDI messages, and it waits for the person as soon as one is a SysEx other
-/// than the Identity Request, or a part forms no complete message. A frame
-/// without any F0 byte holds no SysEx and goes.
-pub fn needs_confirmation(frame: &[u8]) -> bool {
-    use crate::librarian::{split_midi, MidiPart};
-    frame.contains(&0xF0)
-        && split_midi(frame).iter().any(|p| match p {
-            MidiPart::Dropped => true,
-            MidiPart::Message(m) => m.first() == Some(&0xF0) && !is_identity_request(m),
-        })
-}
+// The judgement is the librarian's, shared with the local doors of the agents.
+pub use crate::librarian::{is_identity_request, needs_confirmation};
 
 #[cfg(test)]
 mod tests {

@@ -587,11 +587,12 @@ fn librarian_ask(link: &Link) -> impl Fn(&str, &Value) -> Result<Value, String> 
 /// Take the sound a synth plays (or a program) through the server's
 /// librarian, saved as a .syx file for share_preset.
 fn take_sound(args: &Value, link: &Link, open: crate::midi_port::Opener) -> Result<Value, String> {
-    use super::take::{find, take};
+    use super::take::{find, take, Agreed};
     let lib = link.client.librarian_synths().map_err(|e| format!("SyntHub's librarian could not be reached: {e}"))?;
     let ask = librarian_ask(link);
-    let mut midi = open().map_err(|e| e.to_string())?;
-    let found = find(midi.as_mut(), &lib, &ask, args["port"].as_str())?;
+    let mut hardware = open().map_err(|e| e.to_string())?;
+    let mut midi = Agreed { inner: hardware.as_mut(), confirmed: confirmed(args) };
+    let found = find(&mut midi, &lib, &ask, args["port"].as_str())?;
     let f = match found.as_slice() {
         [] => return Err("no synth the librarian knows answered: check that it is on, plugged in, and that SysEx is \
             allowed in its MIDI settings. For another synth, back its sounds up with backup_presets.".into()),
@@ -600,8 +601,8 @@ fn take_sound(args: &Value, link: &Link, open: crate::midi_port::Opener) -> Resu
             several.iter().map(|f| format!("{} on {:?}", f.name, f.port)).collect::<Vec<_>>().join(", "))),
     };
     let program = args["program"].as_u64().map(|p| p.saturating_sub(1));
-    let taken = take(midi.as_mut(), &ask, f, program, Duration::from_secs(10))?;
-    drop(midi);
+    let taken = take(&mut midi, &ask, f, program, Duration::from_secs(10))?;
+    drop(hardware);
     let file = match args["file"].as_str() {
         Some(p) => PathBuf::from(p),
         // In the temporary folder, under a name of its own: kept, since it is the user's sound.
@@ -630,6 +631,11 @@ fn take_sound(args: &Value, link: &Link, open: crate::midi_port::Opener) -> Resu
         note.as_ref().and_then(Value::as_str).map(|n| format!(" Note: {n}")).unwrap_or_default()), structured))
 }
 
+/// Whether the person agreed (`confirm_overwrite: true`).
+fn confirmed(args: &Value) -> bool {
+    args.get("confirm_overwrite").and_then(Value::as_bool) == Some(true)
+}
+
 /// Fetch a shared preset's messages from the server and play them into a
 /// local device (patch data only once the user agreed: it replaces what the
 /// device holds). A sound the librarian took is fitted to the receiving
@@ -645,8 +651,9 @@ fn load_preset(args: &Value, link: &Link, open: crate::midi_port::Opener) -> Res
             let mut lib = link.client.librarian_synths().map_err(|e| format!("SyntHub's librarian could not be reached: {e}"))?;
             if let Some(all) = lib["synths"].as_array_mut() { all.retain(|s| s["synth"] == synth); }
             note = lib["synths"][0]["note"].as_str().map(str::to_string);
-            let mut midi = open().map_err(|e| e.to_string())?;
-            let found = super::take::find(midi.as_mut(), &lib, &librarian_ask(link), Some(out_port))?;
+            let mut hardware = open().map_err(|e| e.to_string())?;
+            let mut midi = super::take::Agreed { inner: hardware.as_mut(), confirmed: confirmed(args) };
+            let found = super::take::find(&mut midi, &lib, &librarian_ask(link), Some(out_port))?;
             Some(found.iter().find(|f| f.synth == synth).map(|f| f.channel)
                 .ok_or_else(|| format!("no {synth} answered on {out_port}: is it the synth this sound was taken from, on and plugged in?"))?)
         }
@@ -658,11 +665,18 @@ fn load_preset(args: &Value, link: &Link, open: crate::midi_port::Opener) -> Res
     if messages.is_empty() {
         return Err(format!("{id} is a MIDI clip: play its MIDI file from a sequencer (get_preset gives it)"));
     }
-    if r["device_data"] == json!(true) && args.get("confirm_overwrite").and_then(Value::as_bool) != Some(true) {
+    // The judgement is the relay's, on the bytes about to leave, whatever the service flags.
+    if !confirmed(args) && messages.iter().any(|m| super::relay_protocol::needs_confirmation(m)) {
         return Err(format!("{id} carries patch data, which replaces the sound the device holds: ask the user, \
             then pass confirm_overwrite: true"));
     }
-    crate::librarian::send_messages(out_port, &messages, gap).map_err(|e| e.to_string())?;
+    let mut hardware = open().map_err(|e| e.to_string())?;
+    let port = super::take::outputs_named(hardware.outputs(), Some(out_port)).into_iter().next()
+        .ok_or_else(|| format!("no MIDI output named like {out_port:?}; outputs: {:?}", hardware.outputs()))?;
+    for (i, m) in messages.iter().enumerate() {
+        hardware.send(&port, std::slice::from_ref(m), &format!("load {id}"))?;
+        if !gap.is_zero() && i + 1 < messages.len() { std::thread::sleep(gap); }
+    }
     let structured = json!({ "id": id, "name": preset["name"], "device": preset["device"], "messages": messages.len(),
         "attribution": preset["attribution"], "note": note });
     Ok(content_structured(&format!("Loaded {} ({} message(s)) on {out_port}.{} Tell SyntHub how it went with report_preset.",
@@ -694,7 +708,8 @@ fn local_link_tools() -> [Value; 2] {
                 "properties": {
                     "port": { "type": "string", "description": "MIDI port of the synth: index or name fragment (detect_hardware). Default: every port." },
                     "program": { "type": "integer", "minimum": 1, "description": "A stored program (from 1) instead of the sound being played." },
-                    "file": { "type": "string", "description": "Where to save the .syx file (default: the system's temporary folder)." }
+                    "file": { "type": "string", "description": "Where to save the .syx file (default: the system's temporary folder)." },
+                    "confirm_overwrite": { "type": "boolean", "description": "True once the user agreed to the SysEx messages sent to the synth (the requests that read its sound); without it only the Identity Request is sent." }
                 },
                 "additionalProperties": false
             },
@@ -714,7 +729,7 @@ fn local_link_tools() -> [Value; 2] {
                 },
                 "required": ["synth", "librarian", "name", "port", "file", "messages", "bytes"]
             },
-            "annotations": { "title": "Take a synth's sound", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true }
+            "annotations": { "title": "Take a synth's sound", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": true }
         }),
         json!({
             "name": "load_preset",
