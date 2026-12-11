@@ -14,7 +14,7 @@ pub fn privacy(offline: Option<String>, private: Vec<String>, public: Vec<String
     let offline = offline.map(|o| o == "on");
     let cached = DeviceIndex::build(&cache_dir().unwrap_or_default(), tier_rank);
     // A device not cached here is looked up on the server, unless the link is being cut.
-    let server = (offline != Some(true) && linked()).then(|| Online::new(SERVER));
+    let server = (offline != Some(true) && linked()?).then(|| Online::new(SERVER));
     print!("{}", super::mcp::privacy(&path, &cached, server.as_ref(), offline, &private, &public)?);
     Ok(())
 }

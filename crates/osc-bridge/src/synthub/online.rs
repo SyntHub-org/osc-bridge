@@ -67,8 +67,16 @@ pub fn offline_by_env() -> bool {
 
 /// Whether this machine is linked to the server: neither the environment
 /// nor the settings file cut the link.
-pub fn linked() -> bool {
-    !offline_by_env() && !settings_file().and_then(|f| Settings::load(Some(&f)).ok()).is_some_and(|s| s.offline)
+/// Settings that cannot be read are an error naming the file: the doubt keeps the copy closed.
+pub fn linked() -> Result<bool> {
+    if offline_by_env() { return Ok(false); }
+    Ok(!read_settings()?.offline)
+}
+
+/// The settings file of this machine, read; the defaults when there is none. An unreadable file
+/// is an error that names it, so every door to the service refuses on the same words.
+pub fn read_settings() -> Result<Settings> {
+    Settings::load(settings_file().as_deref())
 }
 
 fn dir_from(env: &[&str], home_sub: &str) -> Option<PathBuf> {
@@ -154,11 +162,27 @@ private = [
         Self::load(Some(path))
     }
 
-    /// Whether `private` covers a driver, by its id and OSC prefix.
+    /// Whether `private` covers a driver named by its id (`vendor/model`, or a variant
+    /// `vendor/model.<variant>`) or its OSC prefix: an entry stands for the device, so it covers
+    /// every name the device goes by, its variants included; `vendor/*` covers a whole maker.
     pub fn covers(private: &[String], id: &str, slug: &str) -> bool {
+        // The device a name stands for: no leading slash, no variant.
+        fn device(name: &str) -> &str {
+            let name = name.trim_start_matches('/');
+            name.find('.').map_or(name, |i| &name[..i])
+        }
+        fn model(device: &str) -> &str {
+            device.rsplit_once('/').map_or(device, |(_, m)| m)
+        }
+        // A bare name is a slug: it stands for the model of any maker.
+        fn same(entry: &str, name: &str) -> bool {
+            entry == name
+                || (!entry.contains('/') && entry == model(name))
+                || (!name.contains('/') && name == model(entry))
+        }
         private.iter().any(|p| match p.strip_suffix("/*") {
             Some(vendor) => id.starts_with(&format!("{vendor}/")),
-            None => p == id || p == slug,
+            None => p == id || p == slug || same(device(p), device(id)),
         })
     }
 }

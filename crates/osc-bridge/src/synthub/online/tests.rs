@@ -129,3 +129,21 @@ fn a_deprecation_date_to_come_does_not_announce_a_withdrawal() {
     assert!(deprecation_announces("", now), "no value");
     assert!(deprecation_announces("@soon", now), "an unreadable date");
 }
+
+#[test]
+fn a_private_entry_covers_every_name_its_device_goes_by() {
+    let list = |p: &[&str]| p.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let variant = list(&["synthstrom/deluge.vendor.fw-community-1.2.1"]);
+    assert!(Settings::covers(&variant, "synthstrom/deluge", "synthstrom/deluge"), "the bare device");
+    assert!(Settings::covers(&variant, "synthstrom/deluge.vendor.fw-3", "deluge"), "another variant");
+    assert!(!Settings::covers(&variant, "synthstrom/deluge2", "deluge2") && !Settings::covers(&variant, "korg/deluge", "deluge"));
+    let bare = list(&["synthstrom/deluge"]);
+    assert!(Settings::covers(&bare, "synthstrom/deluge.vendor.fw-1", "synthstrom/deluge.vendor.fw-1"));
+    assert!(!Settings::covers(&bare, "synthstrom/deluge2", "synthstrom/deluge2"));
+    let slug = list(&["deluge"]);
+    assert!(Settings::covers(&slug, "synthstrom/deluge", "synthstrom/deluge"), "a slug covers the id built from maker and model");
+    assert!(Settings::covers(&slug, "synthstrom/deluge.vendor.fw-1", "synthstrom/deluge.vendor.fw-1"));
+    assert!(!Settings::covers(&slug, "synthstrom/deluge2", "synthstrom/deluge2"));
+    let vendor = list(&["synthstrom/*"]);
+    assert!(Settings::covers(&vendor, "synthstrom/deluge.vendor.fw-1", "deluge") && !Settings::covers(&vendor, "korg/deluge", "deluge"));
+}

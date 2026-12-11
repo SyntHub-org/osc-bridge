@@ -27,6 +27,7 @@ mod detection_capture;
 mod detection_proofs;
 mod detection_units;
 mod fingerprint_sharing;
+mod private_device_designations;
 mod first_driver_path;
 mod driver_download;
 mod driver_freshness;

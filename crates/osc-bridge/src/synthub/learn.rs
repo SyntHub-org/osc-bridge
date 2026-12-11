@@ -618,8 +618,8 @@ pub fn print_learning(open: crate::midi_port::Opener, listen_ms: Option<u64>, sh
     }).transpose().map_err(|e| anyhow::anyhow!(e))?;
     let listen = learn_listen(listen_ms).map_err(|e| anyhow::anyhow!(e))?;
     println!("{}", learn_notice(listen));
-    let client = super::online::linked().then(|| Online::new(super::online::SERVER));
-    let private = super::online::settings_file().and_then(|f| Settings::load(Some(&f)).ok()).map(|s| s.private).unwrap_or_default();
+    let client = super::online::linked()?.then(|| Online::new(super::online::SERVER));
+    let private = super::online::read_settings()?.private;
     let (linked, kept) = (client.as_ref(), private.as_slice());
     let share = share.map(|(port, vendor, model, firmware)| move |learned: &[(Unit, Learned)]|
         share_learned(&Share { port, vendor, model, firmware, command: true, client: linked, private: kept }, learned));

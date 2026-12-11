@@ -23,7 +23,7 @@ pub fn locate(spec: &Path) -> Result<PathBuf> {
     let name = spec.to_str().filter(|s| is_driver_id(s) || is_slug(s))
         .with_context(|| format!("{}: no such file, nor a device (a catalogue id <maker>/<name>, or an OSC prefix)", spec.display()))?;
     let cache = crate::synthub::online::cache_dir().context("no cache directory (HOME is not set)")?;
-    let online = crate::synthub::online::linked().then(|| Online::new(crate::synthub::online::SERVER));
+    let online = crate::synthub::online::linked()?.then(|| Online::new(crate::synthub::online::SERVER));
     from_cache_or_server(name, &cache, online.as_ref())
 }
 

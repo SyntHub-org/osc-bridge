@@ -172,7 +172,9 @@ pub fn serve_with_midi(opts: McpOptions, base: &str, cache: Option<PathBuf>, pri
         // device the user keeps private, by that name or by the cached driver it names, is not asked for.
         if let Some(cache) = &cache {
             for name in drivers_wanted(req) {
-                let private = index.read().is_ok_and(|g| private_device(&g, &link.private, &json!({ "device": name })).is_some());
+                // The doubt is private: unreadable settings or a poisoned index keep the request here.
+                let private = super::online::read_settings().is_err()
+                    || index.read().map_or(true, |g| private_device(&g, &link.private, &json!({ "device": name })).is_some());
                 if private || !fetched.insert(name.to_string()) { continue; }
                 if let Err(e) = super::catalogue::fetch(&link.client, name, cache) {
                     let why = crate::mcp::one_line(&e);
@@ -431,7 +433,7 @@ pub fn print_detection(open: crate::midi_port::Opener, devices_dir: Option<&Path
         crate::mcp::detect_capture(&root, &capture, order).map_err(|e| anyhow::anyhow!(e))?
     } else {
         let index = DeviceIndex::build(&root, order);
-        let server = (devices_dir.is_none() && super::online::linked()).then(|| Online::new(super::online::SERVER));
+        let server = (devices_dir.is_none() && super::online::linked()?).then(|| Online::new(super::online::SERVER));
         let probes = || service_probes(server.as_ref().expect("asked only when linked"));
         let answers = |found: &[crate::detect::Probed]| match &server {
             Some(server) => service_answers(server, found),
