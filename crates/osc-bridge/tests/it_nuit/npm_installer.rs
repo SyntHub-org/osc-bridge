@@ -23,10 +23,8 @@ fn asset_name() -> &'static str {
         "osc-bridge-linux-x86_64"
     } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
         "osc-bridge-windows-x86_64.exe"
-    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        "osc-bridge-macos-arm64"
     } else {
-        "osc-bridge-macos-x86_64"
+        unreachable!("osc-bridge publishes binaries for Linux x86_64 and Windows x86_64 only")
     }
 }
 

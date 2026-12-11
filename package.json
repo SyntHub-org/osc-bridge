@@ -27,9 +27,6 @@
       ".github/workflows/platforms.yml": [
         "osc-bridge"
       ],
-      ".github/workflows/release.yml": [
-        "osc-bridge"
-      ],
       ".github/workflows/version-mirrors.yml": [],
       ".github/workflows/docs.yml": []
     },

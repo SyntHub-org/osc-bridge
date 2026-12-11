@@ -17,14 +17,9 @@ fn script() -> PathBuf {
 }
 
 /// The file names the npm installer downloads (npm/scripts/postinstall.js, `ASSETS`).
-const ASSETS: [&str; 4] = [
-    "osc-bridge-linux-x86_64",
-    "osc-bridge-windows-x86_64.exe",
-    "osc-bridge-macos-arm64",
-    "osc-bridge-macos-x86_64",
-];
+const ASSETS: [&str; 2] = ["osc-bridge-linux-x86_64", "osc-bridge-windows-x86_64.exe"];
 
-/// A folder holding the four binaries, each with its own content.
+/// A folder holding the two binaries, each with its own content.
 fn binaries(dir: &Path, skip: Option<&str>) {
     std::fs::create_dir_all(dir).unwrap();
     for (i, a) in ASSETS.iter().enumerate() {
@@ -68,7 +63,7 @@ fn listing(dir: &Path) -> Vec<String> {
 }
 
 #[test]
-fn deposit_creates_the_version_folder_with_the_four_binaries_unchanged() {
+fn deposit_creates_the_version_folder_with_the_two_binaries_unchanged() {
     let work = common::temp("deposit");
     let (bins, target) = (work.path().join("bins"), work.path().join("target"));
     std::fs::create_dir_all(&target).unwrap();
@@ -115,7 +110,7 @@ fn deposit_of_another_version_adds_its_own_folder_and_leaves_the_first() {
     assert!(deposit("1.0.0", &bins, Some(&target)).status.success());
     assert!(deposit("1.0.1", &bins, Some(&target)).status.success());
     assert_eq!(listing(&target), ["v1.0.0", "v1.0.1"]);
-    assert_eq!(listing(&target.join("v1.0.0")).len(), 5);
+    assert_eq!(listing(&target.join("v1.0.0")).len(), 3);
 }
 
 #[test]

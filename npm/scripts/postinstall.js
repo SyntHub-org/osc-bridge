@@ -3,11 +3,12 @@
 // (https://synthub.org/downloads/osc-bridge/v<version>/), checks it against the SHA256SUMS published
 // in the same folder, and installs it into vendor/. Runs automatically on `npm install`.
 //
-// File names must stay in sync with .github/workflows/deposit-release.sh.
+// File names must stay in sync with .github/workflows/deposit-release.sh. The binary is written to a
+// temporary file, then renamed: no partial file ever bears the binary's name.
 // OSC_BRIDGE_DOWNLOAD_BASE overrides the base address (tests, mirrors).
 "use strict";
 
-const { writeFileSync, mkdirSync, chmodSync, existsSync, rmSync } = require("node:fs");
+const { writeFileSync, mkdirSync, chmodSync, existsSync, rmSync, renameSync } = require("node:fs");
 const { join } = require("node:path");
 const { createHash } = require("node:crypto");
 
@@ -21,8 +22,6 @@ const ALLOWED_REDIRECT_HOST = "synthub.org";
 const ASSETS = {
   "linux-x64": "osc-bridge-linux-x86_64",
   "win32-x64": "osc-bridge-windows-x86_64.exe",
-  "darwin-arm64": "osc-bridge-macos-arm64",
-  "darwin-x64": "osc-bridge-macos-x86_64",
 };
 
 const FALLBACK =
@@ -38,12 +37,19 @@ function failDownload(url, cause) {
   fail("download failed for:\n  " + url + "\ncause: " + cause + FALLBACK);
 }
 
+if (process.platform === "darwin") {
+  fail(
+    "macOS is not supported: no binary is published for it.\n" +
+      "See the downloads page: https://synthub.org/downloads/osc-bridge" + FALLBACK
+  );
+}
+
 const key = process.platform + "-" + process.arch;
 const asset = ASSETS[key];
 if (!asset) {
   fail(
     "no prebuilt binary for platform '" + key + "'.\n" +
-      "Covered: linux-x64, win32-x64, darwin-arm64, darwin-x64." + FALLBACK
+      "Covered: linux-x64, win32-x64." + FALLBACK
   );
 }
 
@@ -129,11 +135,13 @@ async function main() {
   }
 
   mkdirSync(vendorDir, { recursive: true });
+  const part = dest + ".part";
   try {
-    writeFileSync(dest, body, { mode: 0o755 });
-    chmodSync(dest, 0o755);
+    writeFileSync(part, body, { mode: 0o755 });
+    chmodSync(part, 0o755);
+    renameSync(part, dest);
   } catch (e) {
-    rmSync(dest, { force: true });
+    rmSync(part, { force: true });
     fail("write error: " + e.message);
   }
   console.log("[osc-bridge] installed " + asset + " -> " + dest);
