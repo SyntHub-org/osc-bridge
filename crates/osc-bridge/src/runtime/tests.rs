@@ -166,3 +166,44 @@ fn build_bindings_combines_path_caps_and_positional_args() {
     assert!(matches!(b.get("n").unwrap(), OscType::Int(7)));
     assert!(matches!(b.get("v").unwrap(), OscType::Float(_)));
 }
+
+// ---- a MIDI send fault reaches the author of a read in progress ----
+
+#[test]
+fn a_midi_send_fault_reaches_the_author_of_a_read_in_progress_and_the_declared_clients() {
+    let dev = device(r#","sysex":{"header":[240,67],"footer":[247]},
+        "params":{"value_type":"u7","set_frame":[{"arg":"p"},{"arg":"val"}],"get_frame":[{"arg":"p"}],
+        "entries":[{"osc":"/out/pan","pr":0,"p":9,"c":0,"r":0,"range":[0,127]}]}"#);
+    let (tx, _rx) = bounded::<Vec<u8>>(8);
+    let st = DeviceDispatch::build(dev, tx);
+    let declared: Arc<Mutex<Vec<OscMessage>>> = Arc::default();
+    let sink = declared.clone();
+    let send_osc: SendOsc = Arc::new(move |m| sink.lock().unwrap().push(m));
+    let heard: Arc<Mutex<Vec<(SocketAddr, OscMessage)>>> = Arc::default();
+    let sink = heard.clone();
+    let reply_to: ReplyTo = Arc::new(move |to, m| sink.lock().unwrap().push((to, m)));
+    let asker: SocketAddr = "127.0.0.1:9201".parse().unwrap();
+    let get = OscMessage { addr: "/n/param/get".into(), args: [0, 9, 0, 0].map(OscType::Int).to_vec() };
+    dispatch_packet_to_device(&st, OscPacket::Message(get), &send_osc, &reply_to, asker);
+    assert!(heard.lock().unwrap().is_empty(), "the read itself is fine");
+
+    midi_send_fault(&send_osc, "port gone");
+
+    let faults = |ms: Vec<OscMessage>| ms.into_iter().filter(|m| m.addr == "/bridge/fault").collect::<Vec<_>>();
+    let declared = faults(declared.lock().unwrap().clone());
+    let to_asker = faults(heard.lock().unwrap().iter().filter(|(to, _)| *to == asker).map(|(_, m)| m.clone()).collect());
+    assert_eq!(declared.len(), 1);
+    assert_eq!(to_asker.len(), 1);
+    assert_eq!(to_asker[0].args, vec![OscType::String("midi out".into()), OscType::String("MIDI send refused: port gone".into())]);
+}
+
+#[test]
+fn a_midi_send_fault_with_no_read_in_progress_goes_to_the_declared_clients_alone() {
+    let (tx, _rx) = bounded::<Vec<u8>>(8);
+    let _st = DeviceDispatch::build(device(""), tx);
+    let declared: Arc<Mutex<Vec<OscMessage>>> = Arc::default();
+    let sink = declared.clone();
+    let send_osc: SendOsc = Arc::new(move |m| sink.lock().unwrap().push(m));
+    midi_send_fault(&send_osc, "port gone");
+    assert_eq!(declared.lock().unwrap().len(), 1);
+}

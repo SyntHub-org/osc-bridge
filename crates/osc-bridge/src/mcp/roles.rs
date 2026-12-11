@@ -194,6 +194,15 @@ pub(super) fn get_by_role(index: &DeviceIndex, args: &Value, target: SocketAddr)
         let Ok((_, pkt)) = decoder::decode_udp(&buf[..n]) else { continue };
         let mut got = Vec::new();
         super::flatten_messages(pkt, &mut got);
+        // A fault of the read itself (its address) or of the MIDI port ends the wait with its reason.
+        let refused = got.iter().find_map(|m| {
+            if m.addr != "/bridge/fault" { return None; }
+            let (OscType::String(at), OscType::String(why)) = (m.args.first()?, m.args.get(1)?) else { return None };
+            (at == &request || at == "midi out").then(|| why.clone())
+        });
+        if let Some(why) = refused {
+            return Err(format!("{id} could not be read for '{role}': the bridge refused {request}: {why}"));
+        }
         for m in got.into_iter().filter(|m| m.addr == c.address) {
             let raw = m.args.iter().find_map(|a| match a {
                 OscType::Int(i) => Some(*i as f64),

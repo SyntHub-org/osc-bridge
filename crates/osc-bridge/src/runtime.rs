@@ -705,8 +705,60 @@ fn apply_transform(cell: &ScriptCell, expr: Option<&String>, value: i64, addr: &
     }
 }
 
+/// How long the author of a read is owed the device's replies.
+const READ_WINDOW: Duration = Duration::from_secs(3);
+/// The reads in progress one bridge keeps; the oldest gives way to a newer one.
+const READS_IN_PROGRESS: usize = 64;
+
+/// A read (`{prefix}/param/get`) asked of a bridge: whom the device's replies are owed to.
+struct PendingRead {
+    bridge: usize,
+    from: SocketAddr,
+    reply_to: ReplyTo,
+    at: Instant,
+}
+
+/// The reads in progress of every bridge of the process, each tagged by its bridge (the identity
+/// of its `send_osc`): the device's reply carries no request identifier, so the window of the
+/// read is the only link between a reply and its author.
+static READS: Mutex<Vec<PendingRead>> = Mutex::new(Vec::new());
+
+fn bridge_key(send_osc: &SendOsc) -> usize {
+    Arc::as_ptr(send_osc) as *const () as usize
+}
+
+/// Notes that `from` asked a read of this bridge: it receives what the device says for 3 s.
+/// A second read of the same sender renews its window.
+fn note_read(send_osc: &SendOsc, reply_to: &ReplyTo, from: SocketAddr) {
+    if from.ip().is_unspecified() { return; }
+    let bridge = bridge_key(send_osc);
+    let Ok(mut reads) = READS.lock() else { return };
+    let now = Instant::now();
+    reads.retain(|r| now.duration_since(r.at) < READ_WINDOW && !(r.bridge == bridge && r.from == from));
+    let mine: Vec<usize> = reads.iter().enumerate().filter(|(_, r)| r.bridge == bridge).map(|(i, _)| i).collect();
+    if mine.len() >= READS_IN_PROGRESS {
+        let oldest = mine.len() + 1 - READS_IN_PROGRESS;
+        let drop: Vec<usize> = mine[..oldest].to_vec();
+        let mut i = 0;
+        reads.retain(|_| { let keep = !drop.contains(&i); i += 1; keep });
+    }
+    reads.push(PendingRead { bridge, from, reply_to: reply_to.clone(), at: now });
+}
+
+/// Sends `m` to the author of each read still in progress on this bridge.
+fn tell_askers(send_osc: &SendOsc, m: &OscMessage) {
+    let bridge = bridge_key(send_osc);
+    let askers: Vec<(SocketAddr, ReplyTo)> = {
+        let Ok(mut reads) = READS.lock() else { return };
+        let now = Instant::now();
+        reads.retain(|r| now.duration_since(r.at) < READ_WINDOW);
+        reads.iter().filter(|r| r.bridge == bridge).map(|r| (r.from, r.reply_to.clone())).collect()
+    };
+    for (from, reply_to) in askers { reply_to(from, m.clone()); }
+}
+
 /// A MIDI port that refuses a frame: the frame has left its sender's message, so the fault
-/// goes to the declared clients.
+/// goes to the declared clients and to the authors of the reads in progress.
 pub(crate) fn midi_send_fault(send_osc: &SendOsc, e: impl std::fmt::Display) {
     Answer::broadcast(send_osc).fault("midi out", format!("MIDI send refused: {e}"));
 }
@@ -737,16 +789,18 @@ pub fn handle_midi_in(
     routes: &Arc<Mutex<DynamicRoutes>>,
     scripts: &ScriptCell,
 ) {
+    // What the device says goes to the declared clients and to the authors of the reads in progress.
+    let emit = |m: OscMessage| { tell_askers(send, &m); send(m); };
     // Dynamic-route fast path: reconfigurable controllers (Electra).
     if let Some(osc_msg) = try_dynamic_cc_in(routes, msg) {
-        send(osc_msg);
+        emit(osc_msg);
         return;
     }
 
     if msg.first() == Some(&0xF0) {
         // The device's identity reply, the same address whatever its maker.
         if let Some(m) = crate::programs::identity_reply(dev, msg) {
-            send(m);
+            emit(m);
             return;
         }
         // Attempt to match one of the reply patterns
@@ -760,20 +814,20 @@ pub fn handle_midi_in(
                 }
                 let m = emit_reply_osc(&rp.emit_osc, rp.emit_args.as_deref(), &dev.device.osc_prefix, &bindings);
                 record_received_value(scripts, dev, &m);
-                send(m);
+                emit(m);
                 return;
             }
         }
         // Fallback: emit raw hex for power users
         let hex = msg.iter().map(|b| format!("{:02X}", b)).collect::<Vec<_>>().join(" ");
-        send(OscMessage {
+        emit(OscMessage {
             addr: format!("{}/sysex/raw", dev.device.osc_prefix),
             args: vec![OscType::String(hex)],
         });
         return;
     }
     if let Some(m) = midi_codec::midi_to_osc(msg, dev.midi_in.as_ref(), &dev.device.osc_prefix) {
-        send(m);
+        emit(m);
     }
 }
 
@@ -972,7 +1026,10 @@ impl<'a> Answer<'a> {
         };
         match self.reply_to {
             Some(reply_to) if !self.from.ip().is_unspecified() => reply_to(self.from, m),
-            _ => (self.send_osc)(m),
+            _ => {
+                if self.reply_to.is_none() { tell_askers(self.send_osc, &m); }
+                (self.send_osc)(m);
+            }
         }
     }
 }
@@ -1280,7 +1337,7 @@ fn handle_message(msg: OscMessage, state: &DeviceDispatch, send_osc: &SendOsc, r
                 let mut b = Bindings::new();
                 b.set_u7("pr", pr); b.set_u7("p", p); b.set_u7("c", c); b.set_u7("r", r);
                 match frame::build_frame(dev, pt.get_frame.as_deref().unwrap_or_default(), &b) {
-                    Ok(frm) => { enqueue(tx, frm, &msg.addr, ans); return; }
+                    Ok(frm) => { note_read(send_osc, reply_to, from); enqueue(tx, frm, &msg.addr, ans); return; }
                     Err(e) => {
                         ans.fault(&msg.addr, format!("build_frame: {}: {e}", dev.device.name));
                         return;
