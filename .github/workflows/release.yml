@@ -1,5 +1,5 @@
-# Publishes a release: the binaries of each platform attached to the release, then the npm wrapper
-# and the MCP Registry entry. Moved as it was from the project's former ci.yml (CI of main is now the
+# Publishes a release: the binaries of each platform built, then deposited on the service's downloads
+# (deposit-release.sh), then the npm wrapper and the MCP Registry entry. Moved as it was from the project's former ci.yml (CI of main is now the
 # frame's ci.yml): same triggers, same steps, same permissions. The npm package's trusted publisher is
 # the workflow file named here.
 name: Release
@@ -17,7 +17,7 @@ jobs:
     if: github.event_name == 'release'
     runs-on: ${{ matrix.os }}
     permissions:
-      contents: write # needed by softprops/action-gh-release to attach assets
+      contents: read
     strategy:
       matrix:
         include:
@@ -50,23 +50,43 @@ jobs:
           src=target/${{ matrix.target }}/release/osc-bridge
           [ -f "${src}.exe" ] && src="${src}.exe"
           cp "$src" "osc-bridge-${{ matrix.suffix }}"
-      - name: Upload to release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+      - name: Keep the binary for the deposit
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          # Only upload the binary: the drivers come from the SyntHub server.
-          files: |
-            osc-bridge-${{ matrix.suffix }}
+          name: osc-bridge-${{ matrix.suffix }}
+          path: osc-bridge-${{ matrix.suffix }}
+
+  deposit:
+    name: Deposit on the service downloads
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: binaries
+          merge-multiple: true
+      - name: Deposit v<version> (target and key come from the CI environment)
+        env:
+          OSC_BRIDGE_DEPOSIT_TARGET: ${{ secrets.OSC_BRIDGE_DEPOSIT_TARGET }}
+          OSC_BRIDGE_DEPOSIT_KEY_DATA: ${{ secrets.OSC_BRIDGE_DEPOSIT_KEY }}
+        run: |
+          v=$(node -p "require('./npm/package.json').version")
+          install -m 600 /dev/null "$RUNNER_TEMP/deposit_key"
+          printf '%s\n' "$OSC_BRIDGE_DEPOSIT_KEY_DATA" > "$RUNNER_TEMP/deposit_key"
+          OSC_BRIDGE_DEPOSIT_KEY="$RUNNER_TEMP/deposit_key" bash .github/workflows/deposit-release.sh "$v" binaries
 
   npm-publish:
     name: Publish npm wrapper
-    # Runs after every binary leg of `release` so the prebuilt binaries are
-    # attached before the wrapper goes live — the npm postinstall downloads
-    # them from the release. Published by npm trusted publishing (this
+    # Runs after the deposit so the binaries are on the service's downloads
+    # before the wrapper goes live — the npm postinstall downloads them there. Published by npm trusted publishing (this
     # repository + release.yml are the package's trusted publisher): no token.
     if: >-
-      !cancelled() && needs.release.result != 'failure' && (github.event_name ==
+      !cancelled() && needs.deposit.result != 'failure' && (github.event_name ==
       'release' || github.event_name == 'workflow_dispatch')
-    needs: release
+    needs: deposit
     runs-on: ubuntu-latest
     permissions:
       contents: read

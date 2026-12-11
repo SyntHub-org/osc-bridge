@@ -64,6 +64,7 @@ mod orchestrator_routing_e2e;
 mod orchestrator_start;
 mod osc_transport_e2e;
 mod relay_frames;
+mod release_deposit;
 mod osd_driver;
 mod output_input_pairing;
 mod presets_with_device;

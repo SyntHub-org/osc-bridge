@@ -3,7 +3,7 @@
 // (https://synthub.org/downloads/osc-bridge/v<version>/), checks it against the SHA256SUMS published
 // in the same folder, and installs it into vendor/. Runs automatically on `npm install`.
 //
-// File names must stay in sync with .github/workflows/release.yml (the release job).
+// File names must stay in sync with .github/workflows/deposit-release.sh.
 // OSC_BRIDGE_DOWNLOAD_BASE overrides the base address (tests, mirrors).
 "use strict";
 

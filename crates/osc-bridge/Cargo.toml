@@ -54,3 +54,4 @@ path = "src/lib.rs"
 tiny_http.workspace = true
 pretty_assertions.workspace = true
 roxmltree.workspace = true
+sha2 = "0.10"
