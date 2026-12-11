@@ -110,11 +110,17 @@ pub fn is_identity_request(msg: &[u8]) -> bool {
     matches!(msg, [0xF0, 0x7E, _, 0x06, 0x01, 0xF7])
 }
 
-/// Whether a message may change what the device keeps in memory: every
-/// SysEx (patch dumps, stores, settings) but the Identity Request. A door
-/// sends these only once the person accepts.
-pub fn needs_confirmation(msg: &[u8]) -> bool {
-    msg.first() == Some(&0xF0) && !is_identity_request(msg)
+/// Whether a frame may change what the device keeps in memory: it is cut into
+/// MIDI messages, and it waits for the person as soon as one is a SysEx other
+/// than the Identity Request, or a part forms no complete message. A frame
+/// without any F0 byte holds no SysEx and goes.
+pub fn needs_confirmation(frame: &[u8]) -> bool {
+    use crate::librarian::{split_midi, MidiPart};
+    frame.contains(&0xF0)
+        && split_midi(frame).iter().any(|p| match p {
+            MidiPart::Dropped => true,
+            MidiPart::Message(m) => m.first() == Some(&0xF0) && !is_identity_request(m),
+        })
 }
 
 #[cfg(test)]

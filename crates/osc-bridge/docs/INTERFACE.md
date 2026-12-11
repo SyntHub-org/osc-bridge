@@ -30,7 +30,8 @@ The application offers three published surfaces: its command line, its MCP tools
 
 - built: `ports_frame(outputs, inputs)`, `share_frame(enabled, private)`, `midi_in_frame(port, data)`, `confirm_reply_frame(id, accepted)`, each a JSON value;
 - read: `parse_door_frame(text)` gives a `ServerFrame` (`Hello`, `MidiOut`, `Confirm`, `ConfirmCancel`, `Paired`, `Error`) or nothing for text that is not a known frame;
-- the rule `needs_confirmation` and `is_identity_request` on a message.
+- the rule `needs_confirmation`, on a frame cut into MIDI 1.0 messages (status bytes, running status, real-time bytes between bytes, SysEx F0…F7): the frame waits for the person as soon as one message is a SysEx other than the Identity Request (`is_identity_request`, on one message), or a part forms no complete message; a frame with no F0 byte goes. The door refuses the whole frame or delivers it whole.
+- `split_sysex` (the librarian, read by the MIDI input, `.syx` files, MCP and the take) keeps the SysEx of a byte string; a real-time byte (F8–FF) inside a SysEx is left out of the message, any other status byte inside one drops it.
 
 ## The driver format
 

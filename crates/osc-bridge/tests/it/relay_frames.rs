@@ -136,3 +136,84 @@ fn confirmation_rule_holds_on_the_reference_messages() {
     assert!(is_identity_request(&[0xF0, 0x7E, 0x7F, 0x06, 0x01, 0xF7]));
     assert!(!is_identity_request(&messages_of("confirm")[0]));
 }
+
+const IDENTITY: [u8; 6] = [0xF0, 0x7E, 0x7F, 0x06, 0x01, 0xF7];
+
+fn frame(parts: &[&[u8]]) -> Vec<u8> {
+    parts.concat()
+}
+
+#[test]
+fn a_sysex_anywhere_in_a_frame_waits_for_the_person() {
+    let write: &[u8] = &[0xF0, 0x41, 0x10, 0x42, 0x12, 0x00, 0xF7];
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("ordinary message then sysex", frame(&[&[0xB0, 0x07, 0x64], write])),
+        ("two ordinary messages then sysex", frame(&[&[0xB0, 0x07, 0x64], &[0xC0, 0x05], write])),
+        ("running status then sysex", frame(&[&[0xB0, 0x07, 0x64, 0x08, 0x65], write])),
+        ("real-time byte first", frame(&[&[0xF8], write])),
+        ("data byte first", frame(&[&[0x10], write])),
+        ("sysex then ordinary message", frame(&[write, &[0xB0, 0x07, 0x64]])),
+        ("identity request then sysex", frame(&[&IDENTITY, write])),
+        ("sysex then identity request", frame(&[write, &IDENTITY])),
+        ("mixed with an identity request and a write", frame(&[&[0xB0, 0x07, 0x64], &IDENTITY, write])),
+    ];
+    for (name, data) in cases {
+        assert!(needs_confirmation(&data), "{name}: {data:02X?}");
+    }
+}
+
+#[test]
+fn a_frame_that_does_not_split_into_complete_messages_waits_for_the_person() {
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("unclosed sysex", vec![0xF0, 0x41, 0x10]),
+        ("unclosed sysex after an ordinary message", vec![0xB0, 0x07, 0x64, 0xF0, 0x41, 0x10]),
+        ("status byte inside a sysex", vec![0xF0, 0x41, 0x90, 0x10, 0xF7]),
+        ("ordinary status inside a sysex then close", vec![0xF0, 0x41, 0xB0, 0x07, 0x64, 0xF7]),
+        ("identity request without its end", vec![0xF0, 0x7E, 0x7F, 0x06, 0x01]),
+        ("lone F0", vec![0xF0]),
+        ("identity request then an unclosed sysex", frame(&[&IDENTITY, &[0xF0, 0x41]])),
+    ];
+    for (name, data) in cases {
+        assert!(needs_confirmation(&data), "{name}: {data:02X?}");
+    }
+}
+
+#[test]
+fn frames_of_ordinary_messages_and_identity_requests_go_without_the_person() {
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("ordinary messages", vec![0xB0, 0x07, 0x64, 0xC0, 0x05, 0x90, 0x3C, 0x7F]),
+        ("running status", vec![0xB0, 0x07, 0x64, 0x08, 0x65]),
+        ("identity request", IDENTITY.to_vec()),
+        ("identity request for a device id", vec![0xF0, 0x7E, 0x00, 0x06, 0x01, 0xF7]),
+        ("ordinary message then identity request", frame(&[&[0xB0, 0x07, 0x64], &IDENTITY])),
+        ("identity request then ordinary message", frame(&[&IDENTITY, &[0xB0, 0x07, 0x64]])),
+        ("two identity requests", frame(&[&IDENTITY, &IDENTITY])),
+        ("data byte then identity request", frame(&[&[0x10], &IDENTITY])),
+        ("real-time byte then identity request", frame(&[&[0xF8], &IDENTITY])),
+        ("real-time byte inside the identity request", vec![0xF0, 0x7E, 0x7F, 0xF8, 0x06, 0x01, 0xF7]),
+        ("real-time bytes only", vec![0xF8, 0xFE]),
+    ];
+    for (name, data) in cases {
+        assert!(!needs_confirmation(&data), "{name}: {data:02X?}");
+    }
+}
+
+#[test]
+fn a_real_time_byte_inside_a_sysex_does_not_interrupt_it() {
+    assert!(needs_confirmation(&[0xF0, 0x41, 0xF8, 0x10, 0xF7]));
+    assert!(needs_confirmation(&[0xF0, 0x41, 0x10, 0xFF, 0xF7]));
+}
+
+#[test]
+fn a_frame_without_any_sysex_start_goes_without_the_person_even_when_malformed() {
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("truncated control change", vec![0xB0, 0x07]),
+        ("lone data byte", vec![0x64]),
+        ("lone status byte", vec![0xB0]),
+        ("stray sysex end", vec![0xF7]),
+        ("empty frame", vec![]),
+    ];
+    for (name, data) in cases {
+        assert!(!needs_confirmation(&data), "{name}: {data:02X?}");
+    }
+}

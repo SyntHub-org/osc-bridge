@@ -14,24 +14,106 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Split a byte stream into complete `F0 … F7` messages. Bytes outside a
-/// message, and a truncated trailing message, are dropped.
-pub fn split_sysex(bytes: &[u8]) -> Vec<Vec<u8>> {
+/// One piece of a MIDI byte stream, cut as the MIDI 1.0 specification does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MidiPart {
+    /// A complete message (status byte and its data; real-time bytes left out).
+    Message(Vec<u8>),
+    /// Bytes that form no complete message: a SysEx left open or broken by a
+    /// status byte, a truncated message, an undefined status byte.
+    Dropped,
+}
+
+fn data_len(status: u8) -> Option<usize> {
+    match status {
+        0xC0..=0xDF | 0xF1 | 0xF3 => Some(1),
+        0x80..=0xBF | 0xE0..=0xEF | 0xF2 => Some(2),
+        0xF6 => Some(0),
+        _ => None,
+    }
+}
+
+/// Cut a byte stream into MIDI messages: status bytes, running status,
+/// real-time bytes (F8–FF) that may sit anywhere and are left out, and SysEx
+/// `F0 … F7`.
+pub fn split_midi(bytes: &[u8]) -> Vec<MidiPart> {
     let mut out = Vec::new();
-    let mut cur: Option<Vec<u8>> = None;
+    let mut sysex: Option<Vec<u8>> = None;
+    let mut running: Option<u8> = None;
+    let mut cur: Vec<u8> = Vec::new();
     for &b in bytes {
-        match (b, cur.as_mut()) {
-            (0xF0, _) => cur = Some(vec![0xF0]),
-            (0xF7, Some(m)) => {
-                m.push(0xF7);
-                out.push(cur.take().unwrap());
+        if b >= 0xF8 {
+            continue;
+        }
+        if let Some(m) = sysex.as_mut() {
+            if b < 0x80 {
+                m.push(b);
+                continue;
             }
-            (_, Some(m)) if b < 0x80 => m.push(b),
-            (_, Some(_)) => cur = None, // status byte inside SysEx: corrupt, drop
-            _ => {}
+            if b == 0xF7 {
+                m.push(b);
+                out.push(MidiPart::Message(sysex.take().unwrap()));
+                continue;
+            }
+            sysex = None;
+            out.push(MidiPart::Dropped);
+        }
+        if b < 0x80 {
+            if cur.is_empty() {
+                match running {
+                    Some(r) => cur.push(r),
+                    // A data byte with no status to follow carries nothing: skipped.
+                    None => continue,
+                }
+            }
+            cur.push(b);
+        } else {
+            if !cur.is_empty() {
+                out.push(MidiPart::Dropped);
+                cur.clear();
+            }
+            if b == 0xF0 {
+                running = None;
+                sysex = Some(vec![0xF0]);
+                continue;
+            }
+            match data_len(b) {
+                Some(0) => {
+                    running = None;
+                    out.push(MidiPart::Message(vec![b]));
+                    continue;
+                }
+                Some(_) => {
+                    running = if b < 0xF0 { Some(b) } else { None };
+                    cur.push(b);
+                }
+                None => {
+                    running = None;
+                    out.push(MidiPart::Dropped);
+                    continue;
+                }
+            }
+        }
+        if cur.len() > data_len(cur[0]).unwrap_or(0) {
+            out.push(MidiPart::Message(std::mem::take(&mut cur)));
         }
     }
+    if sysex.is_some() || !cur.is_empty() {
+        out.push(MidiPart::Dropped);
+    }
     out
+}
+
+/// Split a byte stream into complete `F0 … F7` messages. Everything else is
+/// dropped; a real-time byte inside a SysEx does not interrupt it.
+pub fn split_sysex(bytes: &[u8]) -> Vec<Vec<u8>> {
+    split_midi(bytes)
+        .into_iter()
+        .filter_map(|p| match p {
+            MidiPart::Message(m) if m.first() == Some(&0xF0) => Some(m),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Parse `"F0 43 20 00 F7"` (spaces optional, `0x` prefixes allowed).
@@ -191,43 +273,4 @@ pub fn read_syx(path: &Path) -> Result<Vec<Vec<u8>>> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn splits_concatenated_messages_and_drops_garbage() {
-        let stream = [0x00, 0xF0, 0x43, 0x10, 0xF7, 0x55, 0xF0, 0x41, 0x7F, 0xF7, 0xF0, 0x01];
-        assert_eq!(split_sysex(&stream), vec![vec![0xF0, 0x43, 0x10, 0xF7], vec![0xF0, 0x41, 0x7F, 0xF7]]);
-    }
-
-    #[test]
-    fn status_byte_inside_a_message_discards_it() {
-        assert!(split_sysex(&[0xF0, 0x43, 0x90, 0x10, 0xF7]).is_empty());
-    }
-
-    #[test]
-    fn parses_hex_with_or_without_spaces() {
-        assert_eq!(parse_hex("F0 43 20 00 F7").unwrap(), vec![0xF0, 0x43, 0x20, 0x00, 0xF7]);
-        assert_eq!(parse_hex("0xF0 0x7E f7").unwrap(), vec![0xF0, 0x7E, 0xF7]);
-        assert!(parse_hex("F0 4").is_err());
-    }
-
-    #[test]
-    fn resolves_ports_by_index_or_unique_name_fragment() {
-        let names = vec!["Midi Through".to_string(), "Minilab3 MIDI".to_string(), "TR-8S".to_string()];
-        let ports = vec![(); 3];
-        assert_eq!(resolve_port(&ports, &names, "2").unwrap(), 2);
-        assert_eq!(resolve_port(&ports, &names, "minilab").unwrap(), 1);
-        assert!(resolve_port(&ports, &names, "midi").is_err(), "ambiguous");
-        assert!(resolve_port(&ports, &names, "9").is_err());
-    }
-
-    #[test]
-    fn syx_file_round_trips() {
-        let dir = tempfile::Builder::new().prefix("osc-bridge-syx-").tempdir().unwrap();
-        let path = dir.path().join("bank.syx");
-        let msgs = vec![vec![0xF0, 0x43, 0x00, 0xF7], vec![0xF0, 0x43, 0x01, 0x02, 0xF7]];
-        write_syx(&path, &msgs).unwrap();
-        assert_eq!(read_syx(&path).unwrap(), msgs);
-    }
-}
+mod tests;
