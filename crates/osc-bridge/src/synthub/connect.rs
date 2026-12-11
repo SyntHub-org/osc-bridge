@@ -25,7 +25,9 @@ use midir::{Ignore, MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnec
 use crate::synthub::relay_protocol::{
     confirm_reply_frame, midi_in_frame, needs_confirmation, parse_door_frame, ports_frame, share_frame, ServerFrame,
 };
-use std::collections::{HashMap, VecDeque};
+use crate::midi_port::{input_ports, output_ports, port_for, report_failed, survey, PortId};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 use tungstenite::stream::MaybeTlsStream;
@@ -35,65 +37,76 @@ pub const DEFAULT_RELAY: &str = concat!("wss://", crate::synthub::online::servic
 const RESCAN: Duration = Duration::from_secs(3);
 const READ_TIMEOUT: Duration = Duration::from_millis(5);
 
-/// The client name of our own MIDI connections. Some systems (ALSA) list
-/// each open connection as a port of its own; those are not devices.
+/// The client name of our own MIDI connections (`midi_port::is_program_port` leaves its ports out).
 const CLIENT: &str = "osc-bridge-connect";
 
-fn is_ours(name: &str) -> bool {
-    name.starts_with(CLIENT)
-}
-
-/// The open MIDI ports, by name, and the names last sent to the server.
+/// The open MIDI ports, by name, the names last sent to the server and the identities of every
+/// port seen then, those that failed to open too.
 #[derive(Default)]
 struct Ports {
     outputs: HashMap<String, MidiOutputConnection>,
     inputs: Vec<MidiInputConnection<()>>,
     names: (Vec<String>, Vec<String>),
+    ids: (Vec<PortId>, Vec<PortId>),
+}
+
+/// Whether the ports the system offers now are other than those `seen`: compared as sets of
+/// identities, so two ports of one name left alone change nothing and a port that fails to open,
+/// listed all the same, is not tried again until the set changes.
+pub(crate) fn ports_changed(old: &[PortId], new: &[PortId]) -> bool {
+    old.iter().collect::<HashSet<_>>() != new.iter().collect::<HashSet<_>>()
 }
 
 /// The names of the ports the system offers now.
 fn port_names() -> Result<(Vec<String>, Vec<String>)> {
     let out = MidiOutput::new(CLIENT)?;
     let inp = MidiInput::new(CLIENT)?;
-    let outs = out.ports().iter().filter_map(|p| out.port_name(p).ok()).filter(|n| !is_ours(n)).collect();
-    let ins = inp.ports().iter().filter_map(|p| inp.port_name(p).ok()).filter(|n| !is_ours(n)).collect();
-    Ok((outs, ins))
+    Ok((output_ports(&out).into_iter().map(|(n, _)| n).collect(), input_ports(&inp).into_iter().map(|(n, _)| n).collect()))
 }
 
-/// Open every port; each input forwards what it receives to `incoming`.
+/// Open every port, each on its own; one that fails is said once, here, and the others go on.
+/// Each input forwards what it receives to `incoming`.
 fn open_ports(incoming: &Sender<(String, Vec<u8>)>) -> Result<Ports> {
     let mut ports = Ports::default();
-    let probe = MidiOutput::new(CLIENT)?;
-    for port in probe.ports() {
-        let Ok(name) = probe.port_name(&port) else { continue };
-        if is_ours(&name) || ports.outputs.contains_key(&name) { continue; }
-        let out = MidiOutput::new(CLIENT)?;
-        match out.connect(&port, CLIENT) {
-            Ok(conn) => { ports.outputs.insert(name.clone(), conn); ports.names.0.push(name); }
-            Err(e) => eprintln!("  output {name}: {e}"),
-        }
+    let probe_out = MidiOutput::new(CLIENT)?;
+    let outs = output_ports(&probe_out);
+    let out_names: Vec<String> = outs.iter().map(|(n, _)| n.clone()).collect();
+    let opened = RefCell::new(Vec::new());
+    let states = survey(&out_names, &[], &|id| {
+        let port = port_for(&outs, id).ok_or("the port is gone")?;
+        let conn = MidiOutput::new(CLIENT).map_err(|e| e.to_string())?.connect(port, CLIENT).map_err(|e| e.to_string())?;
+        opened.borrow_mut().push((id.name.clone(), conn));
+        Ok(())
+    });
+    report_failed("output", &states);
+    for (name, conn) in opened.into_inner() {
+        if !ports.outputs.contains_key(&name) { ports.outputs.insert(name.clone(), conn); ports.names.0.push(name); }
     }
-    let probe = MidiInput::new(CLIENT)?;
-    for port in probe.ports() {
-        let Ok(name) = probe.port_name(&port) else { continue };
-        if is_ours(&name) { continue; }
-        let mut inp = MidiInput::new(CLIENT)?;
+    ports.ids.0 = states.into_iter().map(|(id, _)| id).collect();
+    let probe_in = MidiInput::new(CLIENT)?;
+    let ins = input_ports(&probe_in);
+    let in_names: Vec<String> = ins.iter().map(|(n, _)| n.clone()).collect();
+    let opened_in = RefCell::new(Vec::new());
+    let states = survey(&[], &in_names, &|id| {
+        let port = port_for(&ins, id).ok_or("the port is gone")?;
+        let mut inp = MidiInput::new(CLIENT).map_err(|e| e.to_string())?;
         inp.ignore(Ignore::None);
-        let (tx, label) = (incoming.clone(), name.clone());
-        match inp.connect(&port, CLIENT, move |_, msg, _| {
+        let (tx, label) = (incoming.clone(), id.name.clone());
+        let conn = inp.connect(port, CLIENT, move |_, msg, _| {
             if msg.first() != Some(&0xF8) && msg.first() != Some(&0xFE) {
                 let _ = tx.send((label.clone(), msg.to_vec()));
             }
-        }, ()) {
-            Ok(conn) => { ports.inputs.push(conn); ports.names.1.push(name); }
-            Err(e) => eprintln!("  input {name}: {e}"),
-        }
-    }
+        }, ()).map_err(|e| e.to_string())?;
+        opened_in.borrow_mut().push((id.name.clone(), conn));
+        Ok(())
+    });
+    for (name, conn) in opened_in.into_inner() { ports.inputs.push(conn); ports.names.1.push(name); }
+    report_failed("input", &states);
+    ports.ids.1 = states.into_iter().map(|(id, _)| id).collect();
     Ok(ports)
 }
 
-/// The port name of the virtual test synth.
-pub const TEST_SYNTH_PORT: &str = "osc-bridge Test Synth";
+pub use crate::midi_port::TEST_SYNTH_PORT;
 
 /// A virtual synth for tests: answers the MIDI Identity Request as
 /// manufacturer 7D (reserved for non-commercial use), family 1, model 1,
@@ -248,11 +261,8 @@ pub fn run(server: &str, share: bool, test_synth: bool, private_ports: &[String]
     loop {
         if last_scan.elapsed() >= RESCAN {
             last_scan = Instant::now();
-            if let Ok(names) = port_names() {
-                let (mut o, mut i) = names;
-                let (mut po, mut pi) = ports.names.clone();
-                o.sort(); i.sort(); po.sort(); pi.sort();
-                if (o, i) != (po, pi) {
+            if let Ok((o, i)) = port_names() {
+                if ports_changed(&ports.ids.0, &PortId::list(&o)) || ports_changed(&ports.ids.1, &PortId::list(&i)) {
                     drop(ports);
                     ports = open_ports(&in_tx)?;
                     announce = true;
@@ -366,31 +376,4 @@ fn answer(ws: &mut WebSocket<MaybeTlsStream<TcpStream>>, ports: &mut Ports, inco
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_test_synth_identifies_itself_and_echoes_what_it_receives() {
-        let mut synth = TestSynth::default();
-        let id = crate::recognition::parse_identity_reply(&synth.answer(&crate::recognition::IDENTITY_REQUEST).unwrap()).unwrap();
-        assert_eq!((id.manufacturer, id.family, id.model, id.version), (vec![0x7D], 1, 1, [1, 0, 0, 0]));
-        assert_eq!(synth.answer(&[0xB0, 74, 64]), Some(vec![0xB0, 74, 64]));
-        assert_eq!(synth.answer(&[0xF8]), None);
-    }
-
-    #[test]
-    fn the_test_synth_dumps_and_takes_its_sound_like_an_edit_buffer() {
-        let mut synth = TestSynth::default();
-        synth.answer(&[0xB0, 74, 90]);
-        assert_eq!(synth.answer(&TestSynth::DUMP_REQUEST), Some(vec![0xF0, 0x7D, 0x01, 0x20, 90, 0, 0, 40, 0, 0xF7]));
-        assert_eq!(synth.answer(&[0xF0, 0x7D, 0x01, 0x20, 10, 20, 30, 40, 2, 0xF7]), None);
-        assert_eq!(synth.answer(&TestSynth::DUMP_REQUEST), Some(vec![0xF0, 0x7D, 0x01, 0x20, 10, 20, 30, 40, 2, 0xF7]));
-    }
-
-    #[test]
-    fn private_ports_are_matched_by_a_fragment_of_their_name() {
-        let names = ["minilogue SOUND".to_string(), "MiniLab3 MIDI".into(), "minilogue SOUND".into()];
-        assert_eq!(private_port_names(names.iter(), &["MINILOGUE".into()]), ["minilogue SOUND"]);
-        assert!(private_port_names(names.iter(), &[]).is_empty());
-    }
-}
+mod tests;

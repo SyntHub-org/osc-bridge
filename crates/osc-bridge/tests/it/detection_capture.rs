@@ -73,9 +73,15 @@ fn a_capture_keeps_ports_and_messages_in_the_order_the_system_gave_them() {
         ],
     });
     let out: Value = serde_json::from_str(&Capture::parse(&v.to_string()).unwrap().to_json()).unwrap();
-    for key in ["outputs", "inputs", "requests", "received"] {
+    for key in ["outputs", "inputs", "requests"] {
         assert_eq!(out[key], v[key], "{key}");
     }
+    // a heard message names its port by name and rank; a bare name in the file reads as rank 0
+    let heard = json!([
+        {"port": {"name": "Zed:Zed 20:0", "rank": 0}, "bytes": [240, 3, 247], "ms": 30},
+        {"port": {"name": "Zed:Zed 20:0", "rank": 0}, "bytes": [240, 1, 247], "ms": 5},
+    ]);
+    assert_eq!(out["received"], heard, "received");
 }
 
 #[test]
@@ -708,8 +714,8 @@ fn the_bench_of_the_21st_of_november_2026_learns_one_fingerprint_per_device_with
         let client = unit.inputs.first().or(unit.outputs.first()).unwrap().split(':').next().unwrap().to_string();
         let want = expected.get(&client).unwrap_or_else(|| panic!("{client} is not in the expected file"));
         let heard: Vec<Heard> = capture.received.iter()
-            .filter(|r| unit.inputs.contains(&r.port))
-            .map(|r| Heard { port: r.port.clone(), at: std::time::Duration::from_millis(r.ms), msg: r.bytes.clone() })
+            .filter(|r| unit.inputs.contains(&r.port.name))
+            .map(|r| Heard { port: r.port.name.clone(), at: std::time::Duration::from_millis(r.ms), msg: r.bytes.clone() })
             .collect();
         let l = learn(unit, &mut Played(heard), std::time::Duration::from_millis(5000), "2026-11-21");
         read_learned(&l.fingerprint, &client);

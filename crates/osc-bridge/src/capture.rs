@@ -68,7 +68,7 @@ pub struct Request {
 /// A message received on an input port, `ms` after the first request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Received {
-    pub port: String,
+    pub port: crate::midi_port::PortId,
     pub bytes: Vec<u8>,
     pub ms: u64,
 }

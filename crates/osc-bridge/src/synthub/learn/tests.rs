@@ -427,3 +427,86 @@ fn learn_measures_a_period_on_one_port_never_across_two_ports() {
     let l = learn(&u, &mut Script::new(heard), Duration::from_millis(1000), "2026-11-21");
     assert!(l.measured.get("periods_ms").is_none(), "{:?}", l.measured);
 }
+
+// ---- a port that did not open: the learn mode says so, no fingerprint is made ----
+
+mod failed_ports {
+    use super::*;
+    use crate::midi_port::{PortId, PortState};
+
+    fn state(name: &str, rank: usize, failed: Option<&str>) -> (PortId, PortState) {
+        let st = match failed { Some(cause) => PortState::Failed { cause: cause.into() }, None => PortState::Opened };
+        (PortId { name: name.into(), rank }, st)
+    }
+
+    #[test]
+    fn a_device_whose_ports_all_opened_is_observed() {
+        let survey = [state(SYNTH, 0, None), state("Other", 0, None)];
+        assert!(observe(&device(None), &survey).is_ok());
+    }
+
+    #[test]
+    fn a_device_whose_port_failed_gives_a_failure_naming_the_port_and_its_cause() {
+        let survey = [state(SYNTH, 0, Some("held by another application")), state("Other", 0, None)];
+        let said = observe(&device(None), &survey).expect_err("a failure").to_string();
+        assert!(said.contains(SYNTH), "{said}");
+        assert!(said.contains("held by another application"), "{said}");
+    }
+
+    #[test]
+    fn a_device_with_an_input_only_fails_the_same_way() {
+        let survey = [state("Pad In", 0, Some("no access"))];
+        let said = observe(&unit_of(&["Pad In"], &[], None), &survey).expect_err("a failure").to_string();
+        assert!(said.contains("Pad In") && said.contains("no access"), "{said}");
+    }
+
+    #[test]
+    fn another_device_that_failed_does_not_fail_this_one() {
+        let survey = [state(SYNTH, 0, None), state("Other", 0, Some("busy"))];
+        assert!(observe(&device(None), &survey).is_ok());
+    }
+}
+
+// ---- learn_units on devices whose ports may fail to open ----
+
+mod failed_open {
+    use super::*;
+    use crate::midi_port::{Midi, OpenSurvey, PortId, PortState};
+
+    const BAD: &str = "Busy Synth:Busy Synth MIDI 1 24:0";
+
+    /// A MIDI whose `open_wire` fails, with a survey naming the port, for the devices that use `BAD`.
+    struct Flaky;
+
+    impl Midi for Flaky {
+        fn outputs(&self) -> Vec<String> { vec![] }
+        fn send(&mut self, _port: &str, _messages: &[Vec<u8>], _why: &str) -> Result<(), String> { Ok(()) }
+        fn received(&mut self, _wait: Duration) -> Vec<(String, Vec<u8>)> { vec![] }
+        fn open_wire(&mut self, device: &Unit) -> anyhow::Result<Box<dyn Wire + Send>> {
+            if device.inputs.iter().chain(&device.outputs).any(|p| p == BAD) {
+                let survey = vec![(PortId { name: BAD.into(), rank: 0 }, PortState::Failed { cause: "held by another application".into() })];
+                return Err(OpenSurvey(survey).into());
+            }
+            Ok(Box::new(Script::new(vec![at(12, &REPLY)])))
+        }
+    }
+
+    fn open_flaky() -> anyhow::Result<Box<dyn Midi>> { Ok(Box::new(Flaky)) }
+
+    #[test]
+    fn a_device_whose_port_did_not_open_gives_a_failure_naming_the_port_and_its_cause() {
+        let bad = unit_of(&[BAD], &[BAD], None);
+        let said = learn_units(&open_flaky, &[bad], Duration::from_millis(1000)).expect_err("a failure").to_string();
+        assert!(said.contains(BAD), "{said}");
+        assert!(said.contains("held by another application"), "{said}");
+    }
+
+    #[test]
+    fn a_device_that_did_not_open_is_left_out_and_the_others_are_learned() {
+        let bad = unit_of(&[BAD], &[BAD], None);
+        let good = device(None);
+        let learned = learn_units(&open_flaky, &[bad, good], Duration::from_millis(1000)).expect("the other is learned");
+        assert_eq!(learned.len(), 1);
+        assert_eq!(learned[0].0.inputs, vec![SYNTH.to_string()]);
+    }
+}

@@ -1,6 +1,7 @@
 use super::*;
 
 mod consent;
+mod same_names;
 mod system_usb;
 
 #[test]

@@ -8,10 +8,11 @@ use std::time::Duration;
 
 use super::online::{Online, Settings};
 use crate::capture::Capture;
-use crate::detect::{client_key, client_kind, observe, usb_cards, usb_of_port, ClientKey, ClientKind};
+use crate::detect::{client_key, client_kind, observe as observe_system, usb_cards, usb_of_port, ClientKey, ClientKind};
 use crate::mcp::{content_structured, hardware_candidates, is_possible, proofs_json, slugify, software_cards_only,
                  say_tied, state_label, tied_cards, unlisted_text, DeviceIndex, McpOptions};
 pub use crate::midi_port::{Heard, Unit, Wire};
+use crate::midi_port::{PortId, PortState};
 use crate::recognition::{parse_identity_reply, IDENTITY_REQUEST};
 
 // ---- the listening ----
@@ -234,7 +235,17 @@ fn today() -> String {
 /// The learn mode on every device plugged in: each is asked the universal identity request on
 /// each of its outputs and heard on each of its inputs for `listen`, all at the same time.
 pub fn learn_all(open: crate::midi_port::Opener, listen: Duration) -> Result<Vec<(Unit, Learned)>> {
-    learn_units(open, &units(&observe(open, false, Duration::ZERO, &[], &[])?), listen)
+    learn_units(open, &units(&observe_system(open, false, Duration::ZERO, &[], &[])?), listen)
+}
+
+/// The failure of the learn mode of `device` when a port of it did not open, naming each such port
+/// and its cause; `survey` is what opening the ports gave.
+pub(crate) fn observe(device: &Unit, survey: &[(PortId, PortState)]) -> Result<()> {
+    let failed: Vec<String> = survey.iter().filter_map(|(id, state)| match state {
+        PortState::Failed { cause } if device.inputs.iter().chain(&device.outputs).any(|p| *p == id.name) => Some(format!("{id}: {cause}")),
+        _ => None,
+    }).collect();
+    if failed.is_empty() { Ok(()) } else { Err(anyhow!("MIDI port could not be opened, nothing learned: {}", failed.join("; "))) }
 }
 
 /// Whether a port label is a port of the system and no device: the ALSA "Midi Through" kernel
@@ -261,7 +272,25 @@ pub fn learn_units(open: crate::midi_port::Opener, devices: &[Unit], listen: Dur
     }
     let observed = today();
     let mut midi = crate::midi_port::guarded_open(open)?;
-    let wires = devices.iter().map(|d| midi.open_wire(d)).collect::<Result<Vec<_>>>()?;
+    // A device whose port did not open is said and left out; the others are learned. When none
+    // opens, the failure is the answer: no fingerprint is made of a device that was not heard.
+    let mut failures = Vec::new();
+    let (devices, wires): (Vec<Unit>, Vec<_>) = devices.iter().filter_map(|d| match midi.open_wire(d) {
+        Ok(w) => Some((d.clone(), w)),
+        Err(e) => {
+            let said = match e.downcast_ref::<crate::midi_port::OpenSurvey>() {
+                Some(s) => observe(d, &s.0).err().unwrap_or(e),
+                None => e,
+            };
+            failures.push(format!("{}: {said}", d.label()));
+            None
+        }
+    }).unzip();
+    if wires.is_empty() {
+        return Err(anyhow!("{}", failures.join("; ")));
+    }
+    for f in &failures { eprintln!("  not learned, {f}"); }
+    let devices = devices.as_slice();
     std::thread::scope(|s| {
         let tasks: Vec<_> = devices.iter().zip(wires).map(|(d, mut wire)| {
             let observed = observed.as_str();

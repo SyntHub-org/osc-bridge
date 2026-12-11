@@ -496,7 +496,7 @@ impl osc_bridge::midi_port::Midi for FakeHardware {
                 self.sent.lock().unwrap().push((port.clone(), bytes.clone()));
                 capture.requests.push(osc_bridge::capture::Request { port: port.clone(), bytes: bytes.clone() });
                 for a in self.answers.iter().filter(|a| a.output == *port && a.request == *bytes) {
-                    capture.received.push(osc_bridge::capture::Received { port: a.input.clone(), bytes: a.reply.clone(), ms: 5 * (round as u64 + 1) });
+                    capture.received.push(osc_bridge::capture::Received { port: osc_bridge::midi_port::PortId::list(&self.inputs).into_iter().find(|p| p.name == a.input).unwrap_or(osc_bridge::midi_port::PortId { name: a.input.clone(), rank: 0 }), bytes: a.reply.clone(), ms: 5 * (round as u64 + 1) });
                 }
             }
         }

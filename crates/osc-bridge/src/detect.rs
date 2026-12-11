@@ -5,6 +5,7 @@ use anyhow::{anyhow, Result};
 use crate::capture::{Asound, Capture, Received, Request};
 use crate::recognition::{parse_identity_reply, send_plan, squash, tokens, Identity, Probe};
 use midir::{Ignore, MidiInput, MidiInputConnection, MidiOutput};
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -364,9 +365,10 @@ fn derive(capture: &Capture) -> Vec<Probed> {
         d.usb = d.out_name.as_deref().and_then(|n| usb_of_capture(capture, &cards, n))
             .or_else(|| d.in_name.as_deref().and_then(|n| usb_of_capture(capture, &cards, n)));
     }
+    let in_ids = crate::midi_port::PortId::list(in_names);
     for r in &capture.received {
         if r.bytes.first() != Some(&0xF0) { continue; }
-        let Some(ii) = in_names.iter().position(|n| *n == r.port) else { continue };
+        let Some(ii) = in_ids.iter().position(|id| *id == r.port) else { continue };
         if let Some(d) = devices.iter_mut().find(|d| d.in_index == Some(ii)) {
             if d.replies.len() >= REPLIES_KEPT { continue; }
             if d.identity.is_none() { d.identity = parse_identity_reply(&r.bytes); }
@@ -387,14 +389,13 @@ pub fn observe(open: crate::midi_port::Opener, probe: bool, wait: Duration, prob
 /// The observation of this machine's own MIDI system, through midir and the machine's listings:
 /// what the hardware's `capture` does, with no guard of the opening (the caller guards).
 pub(crate) fn observe_hardware(probe: bool, wait: Duration, probes: &[Probe], consent: &[String]) -> Result<Capture> {
+    use crate::midi_port::{input_ports, output_ports, port_for, report_failed, survey, PortId};
     let output = MidiOutput::new("osc-bridge-detect")?;
-    let out_ports = output.ports();
-    let out_names: Vec<String> = out_ports.iter()
-        .map(|p| output.port_name(p).unwrap_or_else(|_| "?".into())).collect();
+    let outs = output_ports(&output);
+    let out_names: Vec<String> = outs.iter().map(|(n, _)| n.clone()).collect();
     let input = MidiInput::new("osc-bridge-detect")?;
-    let in_ports = input.ports();
-    let in_names: Vec<String> = in_ports.iter()
-        .map(|p| input.port_name(p).unwrap_or_else(|_| "?".into())).collect();
+    let ins = input_ports(&input);
+    let in_names: Vec<String> = ins.iter().map(|(n, _)| n.clone()).collect();
     let mut capture = Capture::new(out_names.clone(), in_names.clone(), Asound::machine());
     capture.system_usb = read_system_usb(&out_names, &in_names);
     if !probe {
@@ -403,34 +404,40 @@ pub(crate) fn observe_hardware(probe: bool, wait: Duration, probes: &[Probe], co
     // The split of the requests per port, before anything is sent: a bad consent stops here.
     let plan = send_plan(&output_usbs(&capture), probes, &consent_indexes(&out_names, consent).map_err(|e| anyhow!(e))?);
 
-    // Listen on every input, then ask every output who it is.
+    // Open every port, each on its own: one that fails is said and the others go on.
     let start = std::time::Instant::now();
     let heard: Arc<Mutex<Vec<Received>>> = Arc::new(Mutex::new(Vec::new()));
-    let mut listeners: Vec<MidiInputConnection<()>> = Vec::new();
-    for (ii, port) in in_ports.iter().enumerate() {
-        let mut inp = MidiInput::new("osc-bridge-detect-in")?;
+    let listeners: RefCell<Vec<MidiInputConnection<()>>> = RefCell::new(Vec::new());
+    let in_states = survey(&[], &in_names, &|id| {
+        let port = port_for(&ins, id).ok_or("the port is gone")?;
+        let mut inp = MidiInput::new("osc-bridge-detect-in").map_err(|e| e.to_string())?;
         inp.ignore(Ignore::None);
-        let sink = heard.clone();
-        let name = in_names[ii].clone();
-        if let Ok(conn) = inp.connect(port, "osc-bridge-detect-in", move |_, msg, _| {
+        let (sink, own) = (heard.clone(), id.clone());
+        let conn = inp.connect(port, "osc-bridge-detect-in", move |_, msg, _| {
             if msg.first() == Some(&0xF0) {
                 if let Ok(mut g) = sink.lock() {
-                    if g.iter().filter(|r| r.port == name).count() < REPLIES_KEPT {
-                        g.push(Received { port: name.clone(), bytes: msg.to_vec(), ms: start.elapsed().as_millis() as u64 });
+                    if g.iter().filter(|r| r.port == own).count() < REPLIES_KEPT {
+                        g.push(Received { port: own.clone(), bytes: msg.to_vec(), ms: start.elapsed().as_millis() as u64 });
                     }
                 }
             }
-        }, ()) {
-            listeners.push(conn);
-        }
-    }
-    let mut conns = Vec::new();
-    for (oi, port) in out_ports.iter().enumerate() {
-        let out = MidiOutput::new("osc-bridge-detect-out")?;
-        if let Ok(conn) = out.connect(port, "osc-bridge-detect-out") {
-            conns.push((oi, conn));
-        }
-    }
+        }, ()).map_err(|e| e.to_string())?;
+        listeners.borrow_mut().push(conn);
+        Ok(())
+    });
+    let out_ids = PortId::list(&out_names);
+    let conns: RefCell<Vec<(usize, midir::MidiOutputConnection)>> = RefCell::new(Vec::new());
+    let out_states = survey(&out_names, &[], &|id| {
+        let port = port_for(&outs, id).ok_or("the port is gone")?;
+        let conn = MidiOutput::new("osc-bridge-detect-out").map_err(|e| e.to_string())?
+            .connect(port, "osc-bridge-detect-out").map_err(|e| e.to_string())?;
+        let oi = out_ids.iter().position(|o| o == id).ok_or("the port is gone")?;
+        conns.borrow_mut().push((oi, conn));
+        Ok(())
+    });
+    report_failed("input", &in_states);
+    report_failed("output", &out_states);
+    let mut conns = conns.into_inner();
     let rounds = plan.iter().map(|p| p.sent.len()).max().unwrap_or(0);
     for round in 0..rounds {
         for (oi, conn) in conns.iter_mut() {

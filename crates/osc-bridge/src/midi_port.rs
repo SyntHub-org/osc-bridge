@@ -7,8 +7,11 @@
 
 use anyhow::{anyhow, Result};
 use crate::detect::ClientKind;
+use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use midir::{Ignore, MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
+use midir::{Ignore, MidiInput, MidiInputConnection, MidiInputPort, MidiOutput, MidiOutputConnection, MidiOutputPort};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
@@ -47,6 +50,102 @@ pub struct Hardware {
     incoming: Receiver<(String, Vec<u8>)>,
 }
 
+/// A port of the system, identified by its name and its rank among the ports of the same name
+/// (the n-th "USB MIDI Interface"), never by its position in the system's list. A port as old
+/// captures wrote it, a bare name, reads as rank 0.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(from = "PortIdRepr")]
+pub struct PortId {
+    pub name: String,
+    pub rank: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum PortIdRepr {
+    Name(String),
+    Full { name: String, rank: usize },
+}
+
+impl From<PortIdRepr> for PortId {
+    fn from(r: PortIdRepr) -> Self {
+        match r {
+            PortIdRepr::Name(name) => PortId { name, rank: 0 },
+            PortIdRepr::Full { name, rank } => PortId { name, rank },
+        }
+    }
+}
+
+impl PortId {
+    /// The identities of the ports `names` lists, in the same order.
+    pub fn list(names: &[String]) -> Vec<PortId> {
+        let mut seen: HashMap<&str, usize> = HashMap::new();
+        names.iter().map(|n| {
+            let rank = seen.entry(n.as_str()).or_insert(0);
+            let id = PortId { name: n.clone(), rank: *rank };
+            *rank += 1;
+            id
+        }).collect()
+    }
+}
+
+/// What opening one port gave.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PortState {
+    Opened,
+    Failed { cause: String },
+}
+
+/// The client names the program gives its own connections. Some systems (ALSA) list each open
+/// connection as a port of its own; those are not devices.
+const PROGRAM_CLIENTS: [&str; 4] = ["osc-bridge-take", "osc-bridge-learn", "osc-bridge-detect", "osc-bridge-connect"];
+
+/// Whether a port is one the program created itself (`osc-bridge-take`, `-take-in`, `-learn-in`,
+/// `-learn-out`, `-detect*`, `-connect`): the one filter every listing of ports applies.
+pub fn is_program_port(name: &str) -> bool {
+    PROGRAM_CLIENTS.iter().any(|c| name.starts_with(c))
+}
+
+/// The survey of the ports: each port of the program left out, every other one opened through
+/// `open_port` and named with its identity and what opening gave, the outputs first, then the
+/// inputs. A port that fails does not stop the others.
+pub fn survey(outputs: &[String], inputs: &[String], open_port: &dyn Fn(&PortId) -> Result<(), String>) -> Vec<(PortId, PortState)> {
+    let kept = |names: &[String]| PortId::list(&names.iter().filter(|n| !is_program_port(n)).cloned().collect::<Vec<_>>());
+    kept(outputs).into_iter().chain(kept(inputs)).map(|id| {
+        let state = match open_port(&id) { Ok(()) => PortState::Opened, Err(cause) => PortState::Failed { cause } };
+        (id, state)
+    }).collect()
+}
+
+/// Says on the error output each port of `survey` that did not open, with its cause.
+pub(crate) fn report_failed(kind: &str, survey: &[(PortId, PortState)]) {
+    for (id, state) in survey {
+        if let PortState::Failed { cause } = state { eprintln!("  {kind} {}: {cause}", id); }
+    }
+}
+
+/// A port as a person reads it: its name, and its rank when others carry the same name.
+impl std::fmt::Display for PortId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.rank == 0 { write!(f, "{}", self.name) } else { write!(f, "{} (#{})", self.name, self.rank + 1) }
+    }
+}
+
+/// The output ports the system lists now, the program's own left out, each with its name.
+pub(crate) fn output_ports(m: &MidiOutput) -> Vec<(String, MidiOutputPort)> {
+    m.ports().into_iter().map(|p| (m.port_name(&p).unwrap_or_else(|_| "?".into()), p)).filter(|(n, _)| !is_program_port(n)).collect()
+}
+
+/// The input ports the system lists now, the program's own left out, each with its name.
+pub(crate) fn input_ports(m: &MidiInput) -> Vec<(String, MidiInputPort)> {
+    m.ports().into_iter().map(|p| (m.port_name(&p).unwrap_or_else(|_| "?".into()), p)).filter(|(n, _)| !is_program_port(n)).collect()
+}
+
+/// The port of `listed` that `id` names: the `rank`-th of its name.
+pub(crate) fn port_for<'a, P>(listed: &'a [(String, P)], id: &PortId) -> Option<&'a P> {
+    listed.iter().filter(|(n, _)| *n == id.name).nth(id.rank).map(|(_, p)| p)
+}
+
 /// What a command takes its MIDI from: opens the MIDI system, or says why it cannot. Tests give
 /// the shared fake hardware; the program gives `open_hardware`.
 pub type Opener<'a> = &'a dyn Fn() -> Result<Box<dyn Midi>>;
@@ -78,29 +177,43 @@ impl Hardware {
     }
 
     fn open_unguarded() -> Result<Self> {
-        let pairs = crate::detect::replay(&crate::detect::observe_hardware(false, Duration::ZERO, &[], &[])?);
-        let probe = MidiOutput::new("osc-bridge-take")?;
-        let out_ports = probe.ports();
-        let in_ports = MidiInput::new("osc-bridge-take")?.ports();
-        let (tx, incoming) = channel();
-        let (mut outputs, mut inputs) = (Vec::new(), Vec::new());
-        for p in pairs {
-            let (Some(oi), Some(name)) = (p.out_index, p.out_name) else { continue };
-            let Some(port) = out_ports.get(oi) else { continue };
-            let conn = MidiOutput::new("osc-bridge-take")?.connect(port, "osc-bridge-take")
-                .map_err(|e| anyhow!("open MIDI out {name:?}: {e}"))?;
-            outputs.push((name.clone(), conn));
-            let Some(port) = p.in_index.and_then(|ii| in_ports.get(ii)) else { continue };
-            let mut input = MidiInput::new("osc-bridge-take-in")?;
-            input.ignore(Ignore::None);
-            let tx = tx.clone();
-            if let Ok(conn) = input.connect(port, "osc-bridge-take-in", move |_, msg, _| {
-                for m in crate::librarian::split_sysex(msg) { let _ = tx.send((name.clone(), m)); }
-            }, ()) {
-                inputs.push(conn);
-            }
+        let probe_out = MidiOutput::new("osc-bridge-take")?;
+        let probe_in = MidiInput::new("osc-bridge-take")?;
+        let (outs, ins) = (output_ports(&probe_out), input_ports(&probe_in));
+        let (out_names, in_names): (Vec<String>, Vec<String>) =
+            (outs.iter().map(|(n, _)| n.clone()).collect(), ins.iter().map(|(n, _)| n.clone()).collect());
+        let pairs = crate::detect::replay(&crate::capture::Capture::new(out_names.clone(), in_names.clone(), crate::capture::Asound::default()));
+        // The output each input is paired with: what it hears is told under that output's name.
+        let in_ids = PortId::list(&in_names);
+        let mut heard_as: HashMap<PortId, String> = HashMap::new();
+        for p in &pairs {
+            if let (Some(oi), Some(ii)) = (p.out_index, p.in_index) { heard_as.insert(in_ids[ii].clone(), out_names[oi].clone()); }
         }
-        Ok(Self { outputs, _inputs: inputs, incoming })
+        let (tx, incoming) = channel();
+        let out_conns = RefCell::new(Vec::new());
+        let out_states = survey(&out_names, &[], &|id| {
+            let port = port_for(&outs, id).ok_or("the port is gone")?;
+            let conn = MidiOutput::new("osc-bridge-take").map_err(|e| e.to_string())?
+                .connect(port, "osc-bridge-take").map_err(|e| e.to_string())?;
+            out_conns.borrow_mut().push((id.clone(), conn));
+            Ok(())
+        });
+        let in_conns = RefCell::new(Vec::new());
+        let in_states = survey(&[], &in_names, &|id| {
+            let (Some(label), Some(port)) = (heard_as.get(id), port_for(&ins, id)) else { return Ok(()) };
+            let mut input = MidiInput::new("osc-bridge-take-in").map_err(|e| e.to_string())?;
+            input.ignore(Ignore::None);
+            let (tx, label) = (tx.clone(), label.clone());
+            let conn = input.connect(port, "osc-bridge-take-in", move |_, msg, _| {
+                for m in crate::librarian::split_sysex(msg) { let _ = tx.send((label.clone(), m)); }
+            }, ()).map_err(|e| e.to_string())?;
+            in_conns.borrow_mut().push(conn);
+            Ok(())
+        });
+        report_failed("output", &out_states);
+        report_failed("input", &in_states);
+        let outputs = out_conns.into_inner().into_iter().map(|(id, c)| (id.name, c)).collect();
+        Ok(Self { outputs, _inputs: in_conns.into_inner(), incoming })
     }
 }
 
@@ -186,29 +299,46 @@ impl MidiWire {
 
     fn open_unguarded(device: &Unit) -> Result<Self> {
         let got: Arc<Mutex<Vec<Heard>>> = Arc::new(Mutex::new(Vec::new()));
-        let since: Arc<Mutex<Option<std::time::Instant>>> = Arc::new(Mutex::new(None));
-        let mut inputs = Vec::new();
-        for (ii, name) in device.in_indexes.iter().zip(&device.inputs) {
-            let mut inp = MidiInput::new("osc-bridge-learn-in")?;
+        // A device with no output has no request to count the time from: it counts from here.
+        let since: Arc<Mutex<Option<std::time::Instant>>> = Arc::new(Mutex::new(device.outputs.is_empty().then(std::time::Instant::now)));
+        let probe_in = MidiInput::new("osc-bridge-learn-in")?;
+        let probe_out = MidiOutput::new("osc-bridge-learn-out")?;
+        let (ins, outs) = (input_ports(&probe_in), output_ports(&probe_out));
+        let (in_names, out_names): (Vec<String>, Vec<String>) =
+            (ins.iter().map(|(n, _)| n.clone()).collect(), outs.iter().map(|(n, _)| n.clone()).collect());
+        let (in_ids, out_ids) = (PortId::list(&in_names), PortId::list(&out_names));
+        // The ports of this device, by identity: the indexes of its capture, checked against the names.
+        let own = |ids: &[PortId], names: &[String], indexes: &[usize], wanted: &[String]| -> Vec<PortId> {
+            indexes.iter().zip(wanted).filter_map(|(i, w)| ids.get(*i).filter(|id| id.name == *w && names.get(*i) == Some(w)).cloned()).collect()
+        };
+        let (own_in, own_out) = (own(&in_ids, &in_names, &device.in_indexes, &device.inputs), own(&out_ids, &out_names, &device.out_indexes, &device.outputs));
+        let in_conns = RefCell::new(Vec::new());
+        let in_states = survey(&[], &in_names, &|id| {
+            if !own_in.contains(id) { return Ok(()); }
+            let port = port_for(&ins, id).ok_or("the port is gone")?;
+            let mut inp = MidiInput::new("osc-bridge-learn-in").map_err(|e| e.to_string())?;
             inp.ignore(Ignore::None);
-            if let Some(port) = inp.ports().get(*ii).cloned() {
-                let (sink, t0, port_name) = (got.clone(), since.clone(), name.clone());
-                if let Ok(conn) = inp.connect(&port, "osc-bridge-learn-in", move |_, msg, _| {
-                    let at = t0.lock().ok().and_then(|t| t.map(|t| t.elapsed())).unwrap_or_default();
-                    if let Ok(mut g) = sink.lock() { g.push(Heard { port: port_name.clone(), at, msg: msg.to_vec() }); }
-                }, ()) {
-                    inputs.push(conn);
-                }
-            }
-        }
-        let mut outs = Vec::new();
-        for (oi, name) in device.out_indexes.iter().zip(&device.outputs) {
-            let o = MidiOutput::new("osc-bridge-learn-out")?;
-            if let Some(port) = o.ports().get(*oi) {
-                if let Ok(conn) = o.connect(port, "osc-bridge-learn-out") { outs.push((name.clone(), conn)); }
-            }
-        }
-        Ok(MidiWire { outs, _inputs: inputs, got, since })
+            let (sink, t0, port_name) = (got.clone(), since.clone(), id.name.clone());
+            let conn = inp.connect(port, "osc-bridge-learn-in", move |_, msg, _| {
+                let at = t0.lock().ok().and_then(|t| t.map(|t| t.elapsed())).unwrap_or_default();
+                if let Ok(mut g) = sink.lock() { g.push(Heard { port: port_name.clone(), at, msg: msg.to_vec() }); }
+            }, ()).map_err(|e| e.to_string())?;
+            in_conns.borrow_mut().push(conn);
+            Ok(())
+        });
+        let out_conns = RefCell::new(Vec::new());
+        let out_states = survey(&out_names, &[], &|id| {
+            if !own_out.contains(id) { return Ok(()); }
+            let port = port_for(&outs, id).ok_or("the port is gone")?;
+            let conn = MidiOutput::new("osc-bridge-learn-out").map_err(|e| e.to_string())?
+                .connect(port, "osc-bridge-learn-out").map_err(|e| e.to_string())?;
+            out_conns.borrow_mut().push((id.name.clone(), conn));
+            Ok(())
+        });
+        let of_device: Vec<(PortId, PortState)> = in_states.into_iter().filter(|(id, _)| own_in.contains(id))
+            .chain(out_states.into_iter().filter(|(id, _)| own_out.contains(id))).collect();
+        if of_device.iter().any(|(_, s)| matches!(s, PortState::Failed { .. })) { return Err(OpenSurvey(of_device).into()); }
+        Ok(MidiWire { outs: out_conns.into_inner(), _inputs: in_conns.into_inner(), got, since })
     }
 }
 
@@ -222,3 +352,22 @@ impl Wire for MidiWire {
         self.got.lock().map(|mut g| std::mem::take(&mut *g)).unwrap_or_default()
     }
 }
+
+/// What a device's open found when a port of it failed: the state of each of its ports.
+#[derive(Debug)]
+pub(crate) struct OpenSurvey(pub Vec<(PortId, PortState)>);
+
+impl std::fmt::Display for OpenSurvey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let failed: Vec<String> = self.0.iter().filter_map(|(id, s)| match s { PortState::Failed { cause } => Some(format!("{id}: {cause}")), _ => None }).collect();
+        write!(f, "MIDI port could not be opened: {}", failed.join("; "))
+    }
+}
+
+impl std::error::Error for OpenSurvey {}
+
+/// The port name of the virtual test synth.
+pub const TEST_SYNTH_PORT: &str = "osc-bridge Test Synth";
+
+#[cfg(test)]
+mod tests;
