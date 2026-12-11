@@ -66,6 +66,7 @@ mod orchestrator_config;
 mod orchestrator_message_path;
 mod orchestrator_routing_e2e;
 mod orchestrator_start;
+mod out_queue;
 mod osc_transport_e2e;
 mod relay_frames;
 mod release_deposit;

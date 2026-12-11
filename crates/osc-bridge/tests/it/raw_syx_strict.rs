@@ -1,6 +1,7 @@
 //! `<prefix>/raw/syx` sends exactly the one SysEx message it was written as, or answers a
 //! `/bridge/fault` with the cause and sends nothing. No socket, no MIDI port.
 
+use osc_bridge::programs::Paced;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
@@ -17,7 +18,7 @@ fn driver() -> osd::Device {
 
 /// Sends the string to `RAW`; what was queued, and what the sender was told.
 fn raw(text: &str) -> (Vec<Vec<u8>>, Vec<OscMessage>) {
-    let (tx, rx): (_, Receiver<Vec<u8>>) = bounded(8);
+    let (tx, rx): (_, Receiver<Paced>) = bounded(8);
     let st = DeviceDispatch::build(driver(), tx);
     let told: Arc<Mutex<Vec<OscMessage>>> = Default::default();
     let sink = told.clone();
@@ -27,7 +28,7 @@ fn raw(text: &str) -> (Vec<Vec<u8>>, Vec<OscMessage>) {
     let m = OscMessage { addr: RAW.into(), args: vec![OscType::String(text.into())] };
     dispatch_to_device(&st, m, &send_osc, &reply, from);
     let told = told.lock().unwrap().clone();
-    (rx.try_iter().collect(), told)
+    (rx.try_iter().map(|p| p.bytes).collect(), told)
 }
 
 fn fault_reason(told: &[OscMessage]) -> String {

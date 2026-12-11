@@ -5,6 +5,7 @@
 //! and the emission queue. The depth lives in one counter on the thread that
 //! runs the chain; the cut at four links is said by `/bridge/link/error`.
 
+use osc_bridge::programs::Paced;
 use crate::common::no_reply;
 use crossbeam_channel::{bounded, Receiver};
 use osc_bridge::orchestrator::{BenchPath, MapRule, RouteRule};
@@ -26,11 +27,11 @@ const CC_ATTACK: u8 = 73;
 const CC_RELEASE: u8 = 72;
 const CC_WAVEFORM: u8 = 70;
 
-fn rig(links: &[RouteRule]) -> (BenchPath, Receiver<Vec<u8>>) {
+fn rig(links: &[RouteRule]) -> (BenchPath, Receiver<Paced>) {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/devices/examples/test_synth.json");
     let device = osc_bridge::device::load_with_docs(path).unwrap();
-    let (tx, rx) = bounded::<Vec<u8>>(64);
+    let (tx, rx) = bounded::<Paced>(64);
     (BenchPath::new(vec![(device, tx)], links), rx)
 }
 
@@ -49,8 +50,8 @@ fn recording() -> (SendOsc, Arc<Mutex<Vec<OscMessage>>>) {
     (Arc::new(move |m| sink.lock().unwrap().push(m)), seen)
 }
 
-fn frames(rx: &Receiver<Vec<u8>>) -> Vec<Vec<u8>> {
-    rx.try_iter().collect()
+fn frames(rx: &Receiver<Paced>) -> Vec<Vec<u8>> {
+    rx.try_iter().map(|p| p.bytes).collect()
 }
 
 fn controls(frames: &[Vec<u8>]) -> Vec<u8> {

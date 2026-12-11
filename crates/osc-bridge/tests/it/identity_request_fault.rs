@@ -73,7 +73,7 @@ fn a_broken_request_falls_back_to_the_universal_one_carrying_the_drivers_fault()
 fn the_identity_address_sends_the_universal_request_for_a_broken_one() {
     let (_d, dev) = loaded(BROKEN);
     let out = programs::uniform_osc(&dev, "/b/identity", &[]).unwrap().unwrap();
-    assert_eq!(out, vec![IDENTITY_REQUEST.to_vec()]);
+    assert_eq!(out.into_iter().map(|p| p.bytes).collect::<Vec<_>>(), vec![IDENTITY_REQUEST.to_vec()]);
 }
 
 #[test]

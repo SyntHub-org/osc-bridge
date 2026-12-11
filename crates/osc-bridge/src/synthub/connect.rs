@@ -21,6 +21,7 @@
 
 use anyhow::{anyhow, Context, Result};
 use crossbeam_channel::{unbounded, Sender};
+use serde_json::Value;
 use midir::{Ignore, MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
 use crate::synthub::relay_protocol::{
     confirm_reply_frame, midi_in_frame, needs_confirmation, parse_door_frame, ports_frame, share_frame, ServerFrame,
@@ -252,12 +253,16 @@ pub fn run(server: &str, share: bool, test_synth: bool, private_ports: &[String]
     let (in_tx, in_rx) = unbounded::<(String, Vec<u8>)>();
     let mut ports = open_ports(&in_tx)?;
     let typed = answers();
-    let mut asking: VecDeque<ServerFrame> = VecDeque::new();
-    let mut asked = false;
-    let (mut always, mut nobody) = (false, false);
+    let mut door = Door::default();
+    let mut auto = Auto::default();
     let mut announce = true;
     let mut synth = test_synth.then(TestSynth::default);
     let mut last_scan = Instant::now();
+    macro_rules! wiring {
+        ($effects:expr) => {
+            apply($effects, &mut door, &mut auto, &mut ws, &mut ports, &in_tx, &mut synth)?
+        };
+    }
     loop {
         if last_scan.elapsed() >= RESCAN {
             last_scan = Instant::now();
@@ -286,37 +291,16 @@ pub fn run(server: &str, share: bool, test_synth: bool, private_ports: &[String]
         }
         while let Ok(line) = typed.try_recv() {
             let word = line.as_deref().map(|l| l.trim().to_lowercase());
-            if word.is_none() { nobody = true; }
-            if !asked { continue; }
+            if word.is_none() { auto.nobody = true; }
+            if !door.asked() { continue; }
             let accepted = matches!(word.as_deref(), Some("y" | "yes" | "a" | "always"));
-            always |= matches!(word.as_deref(), Some("a" | "always"));
-            if let Some(req) = asking.pop_front() {
-                asked = false;
-                answer(&mut ws, &mut ports, &in_tx, &mut synth, &req, accepted)?;
-            }
+            auto.always |= matches!(word.as_deref(), Some("a" | "always"));
+            let effects = door.on_answer(accepted, Instant::now());
+            wiring!(effects);
         }
-        if let Some(ServerFrame::Confirm { port, messages, bytes, why, .. }) = asking.front() {
-            if always || nobody {
-                let req = asking.pop_front().expect("front");
-                if nobody && !always { println!("  x  refused (no terminal to ask)"); }
-                answer(&mut ws, &mut ports, &in_tx, &mut synth, &req, always)?;
-            } else if !asked {
-                asked = true;
-                let n = messages.len();
-                println!();
-                let port = if port.is_empty() { "?" } else { port.as_str() };
-                match why {
-                    Some(why) => {
-                        println!("Your agent wants to {why}: {n} SysEx message(s) ({bytes} bytes) to {port}.");
-                        println!("Accept only if you expect it: this program cannot check what they do.");
-                    }
-                    None => {
-                        println!("Your agent wants to send {n} SysEx message(s) ({bytes} bytes) to {port}.");
-                        println!("This can replace sounds or settings stored in the device.");
-                    }
-                }
-                println!("Accept? [y]es / [n]o / [a]lways until this program stops");
-            }
+        {
+            let effects = door.tick(Instant::now());
+            wiring!(effects);
         }
         while let Ok((port, data)) = in_rx.try_recv() {
             println!("  <- {port}  {}", hex(&data));
@@ -326,23 +310,13 @@ pub fn run(server: &str, share: bool, test_synth: bool, private_ports: &[String]
             Ok(Message::Text(t)) => {
                 let Some(frame) = parse_door_frame(&t) else { continue };
                 match frame {
-                    ServerFrame::MidiOut { port, data } => {
-                        if needs_confirmation(&data) {
-                            println!("  x  {port}  {}  (not confirmed)", hex(&data));
-                            continue;
-                        }
-                        deliver(&mut ports, &in_tx, &mut synth, &port, &data);
-                    }
-                    ServerFrame::Confirm { .. } => asking.push_back(frame),
-                    ServerFrame::ConfirmCancel { id } => {
-                        if let Some(i) = asking.iter().position(|r| matches!(r, ServerFrame::Confirm { id: i, .. } if *i == id)) {
-                            asking.remove(i);
-                            if i == 0 && asked { asked = false; println!("  (the agent withdrew its request)"); }
-                        }
-                    }
                     ServerFrame::Paired => println!("An agent is connected. Only it can use this code; restart for a new one."),
                     ServerFrame::Error { error } => println!("relay error: {error}"),
                     ServerFrame::Hello { .. } => {}
+                    frame => {
+                        let effects = door.on_frame(frame, Instant::now());
+                        wiring!(effects);
+                    }
                 }
             }
             Ok(Message::Close(_)) => { println!("The relay closed the session."); return Ok(()); }
@@ -358,20 +332,157 @@ pub fn run(server: &str, share: bool, test_synth: bool, private_ports: &[String]
     }
 }
 
-/// Send an accepted batch, spaced by its `gap_ms`, then tell the server.
-fn answer(ws: &mut WebSocket<MaybeTlsStream<TcpStream>>, ports: &mut Ports, incoming: &Sender<(String, Vec<u8>)>,
-          synth: &mut Option<TestSynth>, req: &ServerFrame, accepted: bool) -> Result<()> {
-    let ServerFrame::Confirm { id, port, messages, gap_ms, .. } = req else { return Ok(()) };
-    if accepted {
-        let gap = Duration::from_millis((*gap_ms).min(2000));
-        for (i, m) in messages.iter().enumerate() {
-            if i > 0 { std::thread::sleep(gap); }
-            deliver(ports, incoming, synth, port, m);
-        }
-    } else {
-        println!("  x  refused: nothing sent");
+/// What the door asks its wiring to do.
+#[derive(Debug, Clone, PartialEq)]
+enum Effect {
+    /// Play `data` on the output `port`.
+    Send { port: String, data: Vec<u8> },
+    /// Tell the service the person's answer to request `id`.
+    Reply { id: Value, accepted: bool },
+    /// Ask the person whether request `id` may send its `messages` (`bytes` in all) to `port`.
+    Ask { id: Value, port: String, messages: usize, bytes: u64, why: Option<String> },
+    /// The agent withdrew the request being asked.
+    Withdrawn,
+    /// A message that needs the person's consent arrived as an ordinary one: nothing is sent.
+    Unconfirmed { port: String, data: Vec<u8> },
+}
+
+/// An accepted request being sent, one message after the other.
+struct Batch {
+    id: Value,
+    port: String,
+    messages: VecDeque<Vec<u8>>,
+    gap: Duration,
+    next_at: Instant,
+}
+
+/// The state of the relay's requests, with no I/O: frames, answers and the clock go in,
+/// effects come out. A request waits its turn; the one accepted is sent a gap apart without
+/// blocking, so the other frames go on being read.
+#[derive(Default)]
+struct Door {
+    waiting: VecDeque<ServerFrame>,
+    asked: bool,
+    batch: Option<Batch>,
+}
+
+impl Door {
+    /// Whether a request is being asked of the person.
+    fn asked(&self) -> bool {
+        self.asked
     }
-    ws.send(Message::Text(confirm_reply_frame(id, accepted).to_string().into()))?;
+
+    fn on_frame(&mut self, frame: ServerFrame, _now: Instant) -> Vec<Effect> {
+        match frame {
+            ServerFrame::MidiOut { port, data } if needs_confirmation(&data) => vec![Effect::Unconfirmed { port, data }],
+            ServerFrame::MidiOut { port, data } => vec![Effect::Send { port, data }],
+            ServerFrame::Confirm { .. } => {
+                self.waiting.push_back(frame);
+                self.advance()
+            }
+            ServerFrame::ConfirmCancel { id } => {
+                let Some(i) = self.waiting.iter().position(|r| matches!(r, ServerFrame::Confirm { id: i, .. } if *i == id)) else {
+                    return Vec::new();
+                };
+                self.waiting.remove(i);
+                let mut out = Vec::new();
+                if i == 0 && self.asked {
+                    self.asked = false;
+                    out.push(Effect::Withdrawn);
+                }
+                out.extend(self.advance());
+                out
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The person's answer to the request asked.
+    fn on_answer(&mut self, accepted: bool, now: Instant) -> Vec<Effect> {
+        if !self.asked { return Vec::new(); }
+        self.asked = false;
+        let Some(ServerFrame::Confirm { id, port, messages, gap_ms, .. }) = self.waiting.pop_front() else { return Vec::new() };
+        let mut out = Vec::new();
+        if accepted {
+            self.batch = Some(Batch { id, port, messages: messages.into(), gap: Duration::from_millis(gap_ms.min(2000)), next_at: now });
+            out.extend(self.tick(now));
+        } else {
+            out.push(Effect::Reply { id, accepted: false });
+            out.extend(self.advance());
+        }
+        out
+    }
+
+    /// What the clock brings: the next messages of the batch whose gap is over, and, once it
+    /// ends, the next request.
+    fn tick(&mut self, now: Instant) -> Vec<Effect> {
+        let mut out = Vec::new();
+        while let Some(b) = self.batch.as_mut() {
+            if b.next_at > now { break; }
+            let Some(data) = b.messages.pop_front() else { break };
+            out.push(Effect::Send { port: b.port.clone(), data });
+            b.next_at = now + b.gap;
+            if b.messages.is_empty() {
+                let done = self.batch.take().expect("batch");
+                out.push(Effect::Reply { id: done.id, accepted: true });
+            }
+        }
+        out.extend(self.advance());
+        out
+    }
+
+    /// Ask the request at the head of the line, when nothing is asked or being sent.
+    fn advance(&mut self) -> Vec<Effect> {
+        if self.asked || self.batch.is_some() { return Vec::new(); }
+        let Some(ServerFrame::Confirm { id, port, messages, bytes, why, .. }) = self.waiting.front() else { return Vec::new() };
+        self.asked = true;
+        vec![Effect::Ask { id: id.clone(), port: port.clone(), messages: messages.len(), bytes: *bytes, why: why.clone() }]
+    }
+}
+
+/// Answers given for the rest of the run: `always` accepts, `nobody` (no terminal) refuses.
+#[derive(Default)]
+struct Auto {
+    always: bool,
+    nobody: bool,
+}
+
+/// Wire the effects of the door: ports, service and terminal. An answer given for the run
+/// answers an `Ask` at once, its effects following.
+fn apply(effects: Vec<Effect>, door: &mut Door, auto: &mut Auto, ws: &mut WebSocket<MaybeTlsStream<TcpStream>>,
+         ports: &mut Ports, incoming: &Sender<(String, Vec<u8>)>, synth: &mut Option<TestSynth>) -> Result<()> {
+    let mut todo: VecDeque<Effect> = effects.into();
+    while let Some(effect) = todo.pop_front() {
+        match effect {
+            Effect::Send { port, data } => deliver(ports, incoming, synth, &port, &data),
+            Effect::Reply { id, accepted } => {
+                if !accepted { println!("  x  refused: nothing sent"); }
+                ws.send(Message::Text(confirm_reply_frame(&id, accepted).to_string().into()))?;
+            }
+            Effect::Withdrawn => println!("  (the agent withdrew its request)"),
+            Effect::Unconfirmed { port, data } => println!("  x  {port}  {}  (not confirmed)", hex(&data)),
+            Effect::Ask { port, messages, bytes, why, .. } => {
+                if auto.always || auto.nobody {
+                    if auto.nobody && !auto.always { println!("  x  refused (no terminal to ask)"); }
+                    todo.extend(door.on_answer(auto.always, Instant::now()));
+                    continue;
+                }
+                println!();
+                let port = if port.is_empty() { "?" } else { port.as_str() };
+                match why {
+                    Some(why) => {
+                        println!("Your agent wants to {why}: {messages} SysEx message(s) ({bytes} bytes) to {port}.");
+                        println!("Accept only if you expect it: this program cannot check what they do.");
+                    }
+                    None => {
+                        println!("Your agent wants to send {messages} SysEx message(s) ({bytes} bytes) to {port}.");
+                        println!("This can replace sounds or settings stored in the device.");
+                    }
+                }
+                println!("Accept? [y]es / [n]o / [a]lways until this program stops");
+            }
+        }
+    }
     Ok(())
 }
 

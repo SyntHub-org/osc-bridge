@@ -5,6 +5,7 @@
 //! `emit_osc` is that command's address. Both go through the dispatch the
 //! runtime uses, with no socket and no MIDI port.
 
+use osc_bridge::programs::Paced;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
@@ -31,8 +32,8 @@ fn driver() -> osd::Device {
 
 fn from() -> SocketAddr { SocketAddr::from(([0, 0, 0, 0], 0)) }
 
-fn state() -> (DeviceDispatch, Receiver<Vec<u8>>) {
-    let (tx, rx): (Sender<Vec<u8>>, Receiver<Vec<u8>>) = bounded(64);
+fn state() -> (DeviceDispatch, Receiver<Paced>) {
+    let (tx, rx): (Sender<Paced>, Receiver<Paced>) = bounded(64);
     (DeviceDispatch::build(driver(), tx), rx)
 }
 
@@ -42,10 +43,10 @@ fn send(state: &DeviceDispatch, addr: &str, args: Vec<OscType>) {
 }
 
 /// What the script of `/acme/read` answers: the last frame it queued.
-fn read(state: &DeviceDispatch, rx: &Receiver<Vec<u8>>) -> Vec<u8> {
+fn read(state: &DeviceDispatch, rx: &Receiver<Paced>) -> Vec<u8> {
     while rx.try_recv().is_ok() {}
     send(state, "/acme/read", vec![]);
-    rx.try_iter().last().expect("the read command queued its payload")
+    rx.try_iter().last().expect("the read command queued its payload").bytes
 }
 
 #[test]

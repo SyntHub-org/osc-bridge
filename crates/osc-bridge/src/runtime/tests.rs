@@ -174,7 +174,7 @@ fn a_midi_send_fault_reaches_the_author_of_a_read_in_progress_and_the_declared_c
     let dev = device(r#","sysex":{"header":[240,67],"footer":[247]},
         "params":{"value_type":"u7","set_frame":[{"arg":"p"},{"arg":"val"}],"get_frame":[{"arg":"p"}],
         "entries":[{"osc":"/out/pan","pr":0,"p":9,"c":0,"r":0,"range":[0,127]}]}"#);
-    let (tx, _rx) = bounded::<Vec<u8>>(8);
+    let (tx, _rx) = bounded::<crate::programs::Paced>(8);
     let st = DeviceDispatch::build(dev, tx);
     let declared: Arc<Mutex<Vec<OscMessage>>> = Arc::default();
     let sink = declared.clone();
@@ -199,7 +199,7 @@ fn a_midi_send_fault_reaches_the_author_of_a_read_in_progress_and_the_declared_c
 
 #[test]
 fn a_midi_send_fault_with_no_read_in_progress_goes_to_the_declared_clients_alone() {
-    let (tx, _rx) = bounded::<Vec<u8>>(8);
+    let (tx, _rx) = bounded::<crate::programs::Paced>(8);
     let _st = DeviceDispatch::build(device(""), tx);
     let declared: Arc<Mutex<Vec<OscMessage>>> = Arc::default();
     let sink = declared.clone();

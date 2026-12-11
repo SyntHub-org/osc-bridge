@@ -3,6 +3,7 @@
 //! `r` is 0, and a number above 127 is never truncated. No socket for what is written, no MIDI
 //! port; `get_by_role` asks a UDP stand-in of the bridge.
 
+use osc_bridge::programs::Paced;
 use crate::common::{files, temp};
 use crate::control_ways::{loaded, refused, sent};
 use crate::roles::{call, is_error, FakeBridge};
@@ -52,7 +53,7 @@ fn written(body: &[Value], numbers: Value) -> Vec<u8> {
 
 /// What one message queued, and the `(address, reason)` of each fault its sender got.
 fn dispatched(device: osc_bridge::Device, address: &str, args: &[i32]) -> (Vec<Vec<u8>>, Vec<(String, String)>) {
-    let (tx, rx) = crossbeam_channel::bounded::<Vec<u8>>(8);
+    let (tx, rx) = crossbeam_channel::bounded::<Paced>(8);
     let state = DeviceDispatch::build(device, tx);
     let faults: Arc<Mutex<Vec<(String, String)>>> = Default::default();
     let sink = faults.clone();
@@ -64,7 +65,7 @@ fn dispatched(device: osc_bridge::Device, address: &str, args: &[i32]) -> (Vec<V
     let send: SendOsc = Arc::new(|_| {});
     let args = args.iter().map(|v| OscType::Int(*v)).collect();
     dispatch_to_device(&state, OscMessage { addr: address.into(), args }, &send, &reply, "127.0.0.1:9999".parse().unwrap());
-    let frames = rx.try_iter().collect();
+    let frames = rx.try_iter().map(|p| p.bytes).collect();
     let faults = faults.lock().unwrap().clone();
     (frames, faults)
 }

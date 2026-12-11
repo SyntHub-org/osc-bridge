@@ -3,6 +3,7 @@
 //! drivers before they were converted to 0.7 (`tests/fixtures/emitted_bytes.json`: a call, the
 //! frames it queued in hexadecimal, and whether it was answered with a fault).
 
+use osc_bridge::programs::Paced;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -13,7 +14,7 @@ use serde_json::Value;
 
 /// What one call to one driver queued, and whether it was answered with a fault.
 fn emitted(device: &osc_bridge::Device, address: &str, args: &[Value]) -> (Vec<String>, bool) {
-    let (tx, rx) = bounded::<Vec<u8>>(256);
+    let (tx, rx) = bounded::<Paced>(256);
     let state = DeviceDispatch::build(device.clone(), tx);
     let faulted = Arc::new(Mutex::new(false));
     let (said, replied) = (faulted.clone(), faulted.clone());
@@ -24,7 +25,7 @@ fn emitted(device: &osc_bridge::Device, address: &str, args: &[Value]) -> (Vec<S
         v => OscType::Int(v.as_i64().unwrap() as i32),
     }).collect();
     dispatch_to_device(&state, OscMessage { addr: address.into(), args }, &send, &reply, "127.0.0.1:9999".parse().unwrap());
-    let frames = rx.try_iter().map(|f| osc_bridge::mcp::hex_bytes(&f)).collect();
+    let frames = rx.try_iter().map(|f| osc_bridge::mcp::hex_bytes(&f.bytes)).collect();
     let faulted = *faulted.lock().unwrap();
     (frames, faulted)
 }

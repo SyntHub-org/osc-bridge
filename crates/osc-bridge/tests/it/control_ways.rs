@@ -5,6 +5,7 @@
 //! way nothing is sent and the sender gets `/bridge/fault <address> <reason>`. No socket, no
 //! MIDI port.
 
+use osc_bridge::programs::Paced;
 use std::sync::{Arc, Mutex};
 
 use crate::common::{files, temp};
@@ -41,7 +42,7 @@ fn controls05(entries: Value) -> osc_bridge::Device {
 
 /// What one call queued, and the `(address, reason)` of each fault its sender got.
 fn call(device: &osc_bridge::Device, address: &str, args: &[i32]) -> (Vec<Vec<u8>>, Vec<(String, String)>) {
-    let (tx, rx) = bounded::<Vec<u8>>(64);
+    let (tx, rx) = bounded::<Paced>(64);
     let state = DeviceDispatch::build(device.clone(), tx);
     let faults: Arc<Mutex<Vec<(String, String)>>> = Default::default();
     let sink = faults.clone();
@@ -53,7 +54,7 @@ fn call(device: &osc_bridge::Device, address: &str, args: &[i32]) -> (Vec<Vec<u8
     let send: SendOsc = Arc::new(|_| {});
     let args = args.iter().map(|v| OscType::Int(*v)).collect();
     dispatch_to_device(&state, OscMessage { addr: address.into(), args }, &send, &reply, "127.0.0.1:9999".parse().unwrap());
-    let frames = rx.try_iter().collect();
+    let frames = rx.try_iter().map(|p| p.bytes).collect();
     let faults = faults.lock().unwrap().clone();
     (frames, faults)
 }
@@ -296,12 +297,12 @@ fn parameter_map_get_of_a_sysex_number_reads_the_command_whose_id_is_that_number
         "commands": [level("/level", json!({ "id": 12 }), 100), probe("/probe", 12)]
     }));
     for d in [earlier, current] {
-        let (tx, rx) = bounded::<Vec<u8>>(8);
+        let (tx, rx) = bounded::<Paced>(8);
         let state = DeviceDispatch::build(d, tx);
         let send: SendOsc = Arc::new(|_| {});
         let say = |address: &str, args: Vec<OscType>| {
             dispatch_to_device(&state, OscMessage { addr: address.into(), args }, &send, &crate::common::no_reply(), "127.0.0.1:9999".parse().unwrap());
-            rx.try_iter().collect::<Vec<_>>()
+            rx.try_iter().map(|p| p.bytes).collect::<Vec<_>>()
         };
         assert_eq!(say("/box/probe", vec![]), [vec![0xF0, 100, 0xF7]], "the default before anything is sent");
         say("/box/level", vec![OscType::Int(55)]);

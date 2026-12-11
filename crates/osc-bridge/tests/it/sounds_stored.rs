@@ -2,8 +2,9 @@
 //! states, the reply timeout, a bank that cannot be written, any channel
 //! accepted on receive and the configured one on send (OSD 0.6).
 
-use osc_bridge::programs::{backup_filter, dump, dump_paced, normalise_transfer, recall, recall_paced, recognise_transfer, store, Clock};
-use std::time::Duration;
+use osc_bridge::programs::{backup_filter, dump, dump_paced, normalise_transfer, recall, recall_paced, recognise_transfer, store, uniform_osc, Clock, Paced};
+use rosc::OscType;
+use std::time::{Duration, Instant};
 
 /// A 0.6 driver: `programs` is the block, `extra` more top-level members.
 fn dev06(programs: &str, extra: &str) -> osd::Device {
@@ -24,43 +25,64 @@ const PACED: &str = r#"{"delay_ms":30,"before":[[240,125,1,247]],
     "banks":[{"name":"A","msb":1,"lsb":2,"size":8}],
     "dump":{"kind":"request","request":[240,125,2,247],"reply_timeout_ms":500}}"#;
 
+fn bytes_of(sent: &[Paced]) -> Vec<Vec<u8>> {
+    sent.iter().map(|p| p.bytes.clone()).collect()
+}
+
 #[test]
-fn a_recall_waits_the_declared_pause_between_its_messages() {
+fn a_recall_returns_each_message_with_the_declared_pause_that_precedes_it_and_none_before_the_first() {
     let d = dev06(PACED, "");
-    let mut clock = FakeClock::default();
-    let sent = recall_paced(&d, "A", 1, None, &mut clock).unwrap();
-    assert_eq!(sent, recall(&d, "A", 1, None).unwrap(), "same messages, same order");
-    assert_eq!(sent.len(), 4);
-    assert_eq!(clock.asked, vec![Duration::from_millis(30); 3], "between messages, not after the last");
+    let sent = recall_paced(&d, "A", 1, None).unwrap();
+    assert_eq!(bytes_of(&sent), recall(&d, "A", 1, None).unwrap(), "same messages, same order");
+    let pauses: Vec<Option<Duration>> = sent.iter().map(|p| p.pause).collect();
+    let thirty = Some(Duration::from_millis(30));
+    assert_eq!(pauses, vec![None, thirty, thirty, thirty], "a pause before each message but the first");
 }
 
 #[test]
-fn a_recall_of_one_message_waits_nothing() {
+fn a_recall_returns_at_once_whatever_the_declared_pause() {
+    let d = dev06(r#"{"delay_ms":600000,"banks":[{"name":"A","msb":1,"lsb":2,"size":8}]}"#, "");
+    let started = Instant::now();
+    let sent = recall_paced(&d, "A", 1, None).unwrap();
+    assert!(started.elapsed() < Duration::from_secs(30), "the call does not sleep the pauses it reports");
+    assert_eq!(sent[1].pause, Some(Duration::from_secs(600)));
+}
+
+#[test]
+fn a_recall_of_one_message_has_no_pause() {
     let d = dev06(r#"{"delay_ms":30,"banks":[{"name":"A","size":8}]}"#, "");
-    let mut clock = FakeClock::default();
-    assert_eq!(recall_paced(&d, "A", 1, None, &mut clock).unwrap().len(), 1);
-    assert!(clock.asked.is_empty());
+    let sent = recall_paced(&d, "A", 1, None).unwrap();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].pause, None);
 }
 
 #[test]
-fn a_driver_that_declares_no_pause_plays_its_recall_as_before_without_waiting() {
+fn a_driver_that_declares_no_pause_plays_its_recall_as_a_run_without_pause() {
     for programs in [
         r#"{"before":[[240,125,1,247]],"banks":[{"name":"A","msb":1,"lsb":2,"size":8}]}"#,
         r#"{"delay_ms":0,"before":[[240,125,1,247]],"banks":[{"name":"A","msb":1,"lsb":2,"size":8}]}"#,
     ] {
         let d = dev06(programs, "");
-        let mut clock = FakeClock::default();
-        assert_eq!(recall_paced(&d, "A", 3, Some(4), &mut clock).unwrap(), recall(&d, "A", 3, Some(4)).unwrap());
-        assert!(clock.asked.is_empty(), "no wait added: {programs}");
+        let sent = recall_paced(&d, "A", 3, Some(4)).unwrap();
+        assert_eq!(bytes_of(&sent), recall(&d, "A", 3, Some(4)).unwrap());
+        assert!(sent.iter().all(|p| p.pause.is_none()), "no pause added: {programs}");
     }
 }
 
 #[test]
-fn a_recall_refuses_what_recall_refuses_without_waiting() {
+fn a_recall_refuses_what_recall_refuses() {
     let d = dev06(PACED, "");
-    let mut clock = FakeClock::default();
-    assert!(recall_paced(&d, "Card", 1, None, &mut clock).unwrap_err().contains("no bank"));
-    assert!(clock.asked.is_empty());
+    assert!(recall_paced(&d, "Card", 1, None).unwrap_err().contains("no bank"));
+}
+
+#[test]
+fn the_recall_address_returns_the_paced_messages_of_the_recall() {
+    let d = dev06(PACED, "");
+    let args = [OscType::String("A".into()), OscType::Int(1)];
+    let sent = uniform_osc(&d, "/box/program/recall", &args).unwrap().unwrap();
+    assert_eq!(sent, recall_paced(&d, "A", 1, None).unwrap());
+    assert_eq!(sent[0].pause, None);
+    assert_eq!(sent[1].pause, Some(Duration::from_millis(30)));
 }
 
 #[test]

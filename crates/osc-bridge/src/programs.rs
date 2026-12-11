@@ -178,16 +178,30 @@ fn pause_of(dev: &Device) -> Option<Duration> {
     kept(&dev.programs.as_ref()?.delay_ms).copied().filter(|d| *d > 0).map(|d| Duration::from_millis(d as u64))
 }
 
-/// `recall`, the declared pause (`delay_ms`) asked of `clock` between two
-/// messages, none after the last. A driver stating no pause waits nothing.
-pub fn recall_paced(dev: &Device, bank: &str, number: i64, channel: Option<u8>, clock: &mut dyn Clock) -> Result<Vec<Vec<u8>>, String> {
-    let out = recall(dev, bank, number, channel)?;
-    if let Some(pause) = pause_of(dev) {
-        for _ in 1..out.len() {
-            clock.sleep(pause);
-        }
+/// A message and the pause that precedes it in the output queue: none before the first of a
+/// run, and none when the driver declares no `delay_ms`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Paced {
+    pub bytes: Vec<u8>,
+    pub pause: Option<Duration>,
+}
+
+impl Paced {
+    /// A message that follows its predecessor with no pause of its own.
+    pub fn now(bytes: Vec<u8>) -> Self {
+        Self { bytes, pause: None }
     }
-    Ok(out)
+}
+
+/// `recall`, each message with the declared pause (`delay_ms`) that precedes it, none
+/// before the first. The call sleeps nothing: the output queue holds the pauses.
+pub fn recall_paced(dev: &Device, bank: &str, number: i64, channel: Option<u8>) -> Result<Vec<Paced>, String> {
+    let pause = pause_of(dev);
+    Ok(recall(dev, bank, number, channel)?
+        .into_iter()
+        .enumerate()
+        .map(|(i, bytes)| Paced { bytes, pause: if i == 0 { None } else { pause } })
+        .collect())
 }
 
 /// `dump`, then the reply bound (`dump.reply_timeout_ms`) asked of `clock`
@@ -329,7 +343,7 @@ pub fn identity_reply(dev: &Device, msg: &[u8]) -> Option<OscMessage> {
 
 /// The messages one of these addresses asks for, or None when `addr` is
 /// none of this device's.
-pub fn uniform_osc(dev: &Device, addr: &str, args: &[OscType]) -> Option<Result<Vec<Vec<u8>>, String>> {
+pub fn uniform_osc(dev: &Device, addr: &str, args: &[OscType]) -> Option<Result<Vec<Paced>, String>> {
     let int = |v: &OscType| match v {
         OscType::Int(i) => Some(*i as i64),
         OscType::Long(i) => Some(*i),
@@ -342,23 +356,24 @@ pub fn uniform_osc(dev: &Device, addr: &str, args: &[OscType]) -> Option<Result<
     };
     let channel = |i: usize| args.get(i).and_then(int).map(|c| c.clamp(0, 15) as u8);
     if addr == full_osc_path(dev, IDENTITY) && dev.device.transport.as_ref().is_none_or(|t| t.kind != osd::TransportKind::Osc) {
-        return Some(Ok(vec![identity_request(dev).bytes]));
+        return Some(Ok(vec![Paced::now(identity_request(dev).bytes)]));
     }
     dev.programs.as_ref()?;
     if addr == full_osc_path(dev, RECALL) {
         let Some(bank) = bank_arg(args.first()) else { return Some(Err(format!("{RECALL} <bank> <number> [channel]"))) };
         let Some(number) = args.get(1).and_then(int) else { return Some(Err("number: the program's number".into())) };
-        return Some(recall_paced(dev, &bank, number, channel(2), &mut SystemClock));
+        return Some(recall_paced(dev, &bank, number, channel(2)));
     }
     if addr == full_osc_path(dev, DUMP) {
-        return Some(match (args.first(), args.get(1).and_then(int)) {
+        let plain = |r: Result<Vec<Vec<u8>>, String>| r.map(|v| v.into_iter().map(Paced::now).collect());
+        return Some(plain(match (args.first(), args.get(1).and_then(int)) {
             (Some(OscType::String(bank)), Some(n)) => dump(dev, Some((bank, n)), channel(2)),
             (Some(b), Some(n)) if args.len() >= 2 => match bank_arg(Some(b)) {
                 Some(bank) => dump(dev, Some((&bank, n)), channel(2)),
                 None => Err(format!("{DUMP} [<bank> <number>] [channel]")),
             },
             _ => dump(dev, None, channel(0)),
-        });
+        }));
     }
     None
 }

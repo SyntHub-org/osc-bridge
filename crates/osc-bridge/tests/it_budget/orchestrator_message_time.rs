@@ -8,6 +8,7 @@
 //! frame built; it leaves out the OSC wire encoding, the UDP socket, the MIDI
 //! driver and the port. Each pass checks that the message reached the queue.
 
+use osc_bridge::programs::Paced;
 use crossbeam_channel::{bounded, Receiver};
 use osc_bridge::orchestrator::{BenchPath, RouteRule};
 use osc_bridge::runtime::SendOsc;
@@ -25,11 +26,11 @@ const PASSES: usize = 20_000;
 const SOURCE: &str = "/test_synth/filter/cutoff";
 const TARGET: &str = "/test_synth/filter/resonance";
 
-fn rig(links: &[RouteRule]) -> (BenchPath, Receiver<Vec<u8>>) {
+fn rig(links: &[RouteRule]) -> (BenchPath, Receiver<Paced>) {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/devices/examples/test_synth.json");
     let device = osc_bridge::device::load_with_docs(path).unwrap();
-    let (tx, rx) = bounded::<Vec<u8>>(1024);
+    let (tx, rx) = bounded::<Paced>(1024);
     (BenchPath::new(vec![(device, tx)], links), rx)
 }
 
@@ -40,7 +41,7 @@ fn message() -> OscMessage {
 /// Play the warm-up then `PASSES` messages; return the median and the worst
 /// time, and fail a pass whose message did not reach the queue
 /// (`expected_frames` frames).
-fn measure(path: &BenchPath, rx: &Receiver<Vec<u8>>, expected_frames: usize) -> (Duration, Duration) {
+fn measure(path: &BenchPath, rx: &Receiver<Paced>, expected_frames: usize) -> (Duration, Duration) {
     let send: SendOsc = Arc::new(|_| {});
     let reply_to = crate::common::no_reply();
     let mut times = Vec::with_capacity(PASSES);
@@ -49,7 +50,7 @@ fn measure(path: &BenchPath, rx: &Receiver<Vec<u8>>, expected_frames: usize) -> 
         let start = Instant::now();
         path.dispatch(msg, &send, &reply_to);
         let elapsed = start.elapsed();
-        let frames: Vec<Vec<u8>> = rx.try_iter().collect();
+        let frames: Vec<Vec<u8>> = rx.try_iter().map(|p| p.bytes).collect();
         assert_eq!(frames.len(), expected_frames, "pass {pass}: the message did not reach the emission queue");
         if pass >= WARM_UP_PASSES {
             times.push(elapsed);

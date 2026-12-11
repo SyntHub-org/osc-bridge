@@ -39,8 +39,11 @@
 //! ```
 
 use anyhow::{anyhow, bail, Context, Result};
-use crossbeam_channel::{bounded, Receiver};
-use midir::{Ignore, MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
+use crossbeam_channel::bounded;
+use crate::programs::Paced;
+#[cfg(test)]
+use std::time::Duration;
+use midir::{Ignore, MidiInput, MidiInputConnection, MidiOutput};
 use rosc::{OscMessage, OscPacket};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -48,14 +51,13 @@ use std::fs;
 use std::net::{SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use std::sync::OnceLock;
 
 use osd::Device;
 use crate::runtime::{
     answer_query, bridge_query_replies, bridge_status_replies, build_forward_msg, dispatch_osc_to_device,
-    dispatch_to_device, each_message_then_sync, handle_midi_in, midi_send_fault, match_osc_path, run_osc_reply_loop,
+    dispatch_to_device, each_message_then_sync, handle_midi_in, match_osc_path, run_osc_reply_loop,
     send_osc_to_target, udp_reply_to, ws_reply_to, DeviceDispatch, OscDeviceHandle, ReplyTo, SendOsc,
 };
 
@@ -405,10 +407,10 @@ impl Orchestrator {
                 let name = output.port_name(&port).unwrap_or_else(|_| "?".into());
                 let out_conn = output.connect(&port, "osc-bridge-out-conn")
                     .map_err(|e| anyhow!("midi out for {}: {e}", dev.device.name))?;
-                let (tx, rx) = bounded::<Vec<u8>>(1024);
+                let (tx, rx) = bounded::<Paced>(1024);
                 let rate = u32::try_from(dev.device.rate_limit_hz.unwrap_or(0)).unwrap_or(0);
                 let fault_send = raw_send.clone();
-                std::thread::spawn(move || drain_midi_out(out_conn, rx, rate, fault_send));
+                crate::runtime::spawn_out_queue(out_conn, rx, rate, fault_send);
 
                 eprintln!("  + {} → out[{midi_out_port}] {name}", dev.device.osc_prefix);
                 let idx = devices.len();
@@ -677,7 +679,7 @@ pub struct BenchPath {
 
 impl BenchPath {
     /// Load each device on its emission queue and build the table from `links`.
-    pub fn new(devices: Vec<(Device, crossbeam_channel::Sender<Vec<u8>>)>, links: &[RouteRule]) -> Self {
+    pub fn new(devices: Vec<(Device, crossbeam_channel::Sender<Paced>)>, links: &[RouteRule]) -> Self {
         let devices: Vec<LoadedDevice> = devices
             .into_iter()
             .map(|(dev, tx)| {
@@ -699,21 +701,6 @@ impl BenchPath {
     /// Follow one message through the orchestrator; replies go to `send_osc`.
     pub fn dispatch(&self, msg: OscMessage, send_osc: &SendOsc, reply_to: &ReplyTo) {
         orch_handle(msg, &self.devices, &self.prefix_map, &self.links, send_osc, reply_to, internal_from());
-    }
-}
-
-fn drain_midi_out(mut conn: MidiOutputConnection, rx: Receiver<Vec<u8>>, rate_hz: u32, send_osc: SendOsc) {
-    let interval = if rate_hz > 0 {
-        Duration::from_micros(1_000_000 / rate_hz as u64)
-    } else { Duration::ZERO };
-    let mut last = Instant::now() - interval;
-    while let Ok(frm) = rx.recv() {
-        if !interval.is_zero() {
-            let e = last.elapsed();
-            if e < interval { std::thread::sleep(interval - e); }
-        }
-        if let Err(e) = conn.send(&frm) { midi_send_fault(&send_osc, e); }
-        last = Instant::now();
     }
 }
 

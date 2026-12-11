@@ -59,7 +59,9 @@ fn lua_writes_a_recall_no_frame_can() {
 #[test]
 fn the_same_addresses_on_every_device() {
     let d = dev(r#"{"banks":[{"name":"A","size":16},{"name":"B","first_pc":16,"size":16}],"dump":{"kind":"edit_buffer","request":[240,1,{"arg":"channel"},247]}}"#);
-    let call = |addr: &str, args: Vec<OscType>| uniform_osc(&d, addr, &args);
+    let call = |addr: &str, args: Vec<OscType>| {
+        uniform_osc(&d, addr, &args).map(|r| r.map(|v| v.into_iter().map(|p| p.bytes).collect::<Vec<_>>()))
+    };
     assert_eq!(call("/box/program/recall", vec![OscType::String("B".into()), OscType::Int(3)]).unwrap().unwrap(), vec![vec![0xC2, 18]]);
     assert_eq!(call("/box/program/recall", vec![OscType::Int(1), OscType::Int(3), OscType::Int(9)]).unwrap().unwrap(), vec![vec![0xC9, 18]]);
     assert!(call("/box/program/recall", vec![OscType::String("B".into())]).unwrap().is_err());

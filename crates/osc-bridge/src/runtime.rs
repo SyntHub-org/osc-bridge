@@ -4,7 +4,7 @@ use anyhow::{anyhow, Context, Result};
 use crossbeam_channel::{bounded, Receiver, Sender};
 use midir::{Ignore, MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
 use rosc::{OscMessage, OscPacket, OscType};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -13,6 +13,7 @@ use crate::device::{address_text, attached_docs, full_osc_path, sendable_way};
 use crate::frame::{self, Bindings, Value};
 use osd::{Address, CcEntry, Command, CustomCommand, Device, ParamEntry, Scalar, Way};
 use crate::midi_codec;
+use crate::programs::{Clock, Paced, SystemClock};
 use crate::routing::{self, DynamicRoutes};
 use crate::scripting::{EmitBlock, EmitOsc, EmitOscArg, ScriptContext, ScriptEngine};
 
@@ -87,7 +88,7 @@ impl Runtime {
         let out_conn = output.connect(&out_port, "osc-bridge-out-conn")
             .map_err(|e| anyhow!("midi out: {e}"))?;
 
-        let (tx, rx): (Sender<Vec<u8>>, Receiver<Vec<u8>>) = bounded(1024);
+        let (tx, rx): (Sender<Paced>, Receiver<Paced>) = bounded(1024);
         let rate = dev.device.rate_limit_hz.unwrap_or(0).max(0) as u32;
 
         // Outbound OSC — broadcast to every configured client (UDP and WS).
@@ -107,7 +108,7 @@ impl Runtime {
             }
         });
         let fault_send = send_osc.clone();
-        std::thread::spawn(move || drain_midi_out(out_conn, rx, rate, fault_send));
+        spawn_out_queue(out_conn, rx, rate, fault_send);
 
         // Dynamic routes — shared between the Lua engine (scripts register
         // routes after preset ingest) and the dispatch paths (MIDI-in / OSC-in
@@ -519,7 +520,7 @@ fn run_custom_command(
     msg: &OscMessage,
     dev: &Arc<Device>,
     cell: &ScriptCell,
-    tx: &Sender<Vec<u8>>,
+    tx: &Sender<Paced>,
     ans: &Answer,
 ) {
     let Some(m) = cell.get() else {
@@ -670,7 +671,7 @@ fn send_script_osc(send_osc: &SendOsc, emits: &[EmitOsc]) {
 
 /// Wrap (if requested) and enqueue every script-emitted SysEx block.
 fn enqueue_emits(
-    tx: &Sender<Vec<u8>>,
+    tx: &Sender<Paced>,
     emits: &[EmitBlock],
     dev: &Arc<Device>,
     addr: &str,
@@ -763,23 +764,54 @@ pub(crate) fn midi_send_fault(send_osc: &SendOsc, e: impl std::fmt::Display) {
     Answer::broadcast(send_osc).fault("midi out", format!("MIDI send refused: {e}"));
 }
 
-fn drain_midi_out(mut conn: MidiOutputConnection, rx: Receiver<Vec<u8>>, rate_hz: u32, send_osc: SendOsc) {
-    let interval = if rate_hz > 0 {
-        Duration::from_micros(1_000_000 / rate_hz as u64)
-    } else {
-        Duration::ZERO
-    };
-    let mut last = Instant::now() - interval;
-    while let Ok(frm) = rx.recv() {
-        if !interval.is_zero() {
-            let elapsed = last.elapsed();
-            if elapsed < interval {
-                std::thread::sleep(interval - elapsed);
-            }
-        }
-        if let Err(e) = conn.send(&frm) { midi_send_fault(&send_osc, e); }
-        last = Instant::now();
+/// The output queue of a device: messages wait here with the pause that precedes each, so the
+/// thread that receives never sleeps. Two consecutive messages leave separated by the longer of
+/// the pause of the second and the interval of `rate_limit_hz`: they do not add.
+pub struct OutQueue<F: FnMut(&[u8])> {
+    interval: Duration,
+    sink: F,
+    waiting: VecDeque<Paced>,
+    last: Option<Instant>,
+}
+
+impl<F: FnMut(&[u8])> OutQueue<F> {
+    pub fn new(rate_hz: u32, sink: F) -> Self {
+        let interval = if rate_hz > 0 { Duration::from_micros(1_000_000 / rate_hz as u64) } else { Duration::ZERO };
+        Self { interval, sink, waiting: VecDeque::new(), last: None }
     }
+
+    pub fn push(&mut self, message: Paced) {
+        self.waiting.push_back(message);
+    }
+
+    /// Send what waits, in order, each after the wait it owes since the message before.
+    pub fn drain(&mut self, clock: &mut dyn Clock) {
+        while let Some(m) = self.waiting.pop_front() {
+            let owed = m.pause.unwrap_or(Duration::ZERO).max(if self.last.is_some() { self.interval } else { Duration::ZERO });
+            if let Some(last) = self.last {
+                let wait = owed.saturating_sub(last.elapsed());
+                if !wait.is_zero() { clock.sleep(wait); }
+            } else if !owed.is_zero() {
+                clock.sleep(owed);
+            }
+            (self.sink)(&m.bytes);
+            self.last = Some(Instant::now());
+        }
+    }
+}
+
+/// Serve `rx` on a thread: every message that arrives goes through an `OutQueue` to `conn`.
+pub(crate) fn spawn_out_queue(mut conn: MidiOutputConnection, rx: Receiver<Paced>, rate_hz: u32, send_osc: SendOsc) {
+    std::thread::spawn(move || {
+        let mut queue = OutQueue::new(rate_hz, move |b: &[u8]| {
+            if let Err(e) = conn.send(b) { midi_send_fault(&send_osc, e); }
+        });
+        while let Ok(first) = rx.recv() {
+            queue.push(first);
+            while let Ok(m) = rx.try_recv() { queue.push(m); }
+            queue.drain(&mut SystemClock);
+        }
+    });
 }
 
 pub fn handle_midi_in(
@@ -1069,11 +1101,11 @@ pub struct DeviceDispatch {
     pub cc_params: HashMap<String, (CcEntry, u8)>,
     pub routes: Arc<Mutex<DynamicRoutes>>,
     pub scripts: ScriptCell,
-    pub tx: Sender<Vec<u8>>,
+    pub tx: Sender<Paced>,
 }
 
 impl DeviceDispatch {
-    pub fn build(device: Device, tx: Sender<Vec<u8>>) -> Self {
+    pub fn build(device: Device, tx: Sender<Paced>) -> Self {
         let dev = Arc::new(device);
         let cmds = build_command_map(&dev);
         let params = build_param_map(&dev);
@@ -1094,12 +1126,12 @@ impl DeviceDispatch {
 /// writing into a queue that is read back. Used by the relay, where the
 /// hardware is on another machine.
 pub fn encode(device: Device, msg: OscMessage) -> Vec<Vec<u8>> {
-    let (tx, rx): (Sender<Vec<u8>>, Receiver<Vec<u8>>) = bounded(1024);
+    let (tx, rx): (Sender<Paced>, Receiver<Paced>) = bounded(1024);
     let state = DeviceDispatch::build(device, tx);
     let discard: SendOsc = Arc::new(|_| {});
     let nobody: ReplyTo = Arc::new(|_, _| {});
     dispatch_to_device(&state, msg, &discard, &nobody, SocketAddr::from(([0, 0, 0, 0], 0)));
-    rx.try_iter().collect()
+    rx.try_iter().map(|p| p.bytes).collect()
 }
 
 /// Public dispatch entry point used by the orchestrator. For MIDI/SysEx
@@ -1209,7 +1241,7 @@ fn handle_message(msg: OscMessage, state: &DeviceDispatch, send_osc: &SendOsc, r
 
     // The same addresses on every device: identity, program recall and dump.
     match crate::programs::uniform_osc(dev, &msg.addr, &msg.args) {
-        Some(Ok(frames)) => { for f in frames { enqueue(tx, f, &msg.addr, ans); } return; }
+        Some(Ok(frames)) => { for f in frames { enqueue_paced(tx, f, &msg.addr, ans); } return; }
         Some(Err(e)) => { ans.fault(&msg.addr, e); return; }
         None => {}
     }
@@ -1550,8 +1582,12 @@ fn cc_messages(way: &Way, default_ch: u8, value: i64, args: &[OscType]) -> Resul
     Ok(out)
 }
 
-fn enqueue(tx: &Sender<Vec<u8>>, frm: Vec<u8>, addr: &str, ans: &Answer) {
-    let len = frm.len();
+fn enqueue(tx: &Sender<Paced>, frm: Vec<u8>, addr: &str, ans: &Answer) {
+    enqueue_paced(tx, Paced::now(frm), addr, ans);
+}
+
+fn enqueue_paced(tx: &Sender<Paced>, frm: Paced, addr: &str, ans: &Answer) {
+    let len = frm.bytes.len();
     if let Err(e) = tx.try_send(frm) {
         ans.fault(addr, format!("emission queue refused the frame: {e}"));
     } else {

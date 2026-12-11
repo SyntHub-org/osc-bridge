@@ -5,6 +5,7 @@
 //! message) has its fault broadcast to the declared clients through `send_osc`, as
 //! `/bridge/status` is. A correct message answers nothing. No socket, no MIDI port.
 
+use osc_bridge::programs::Paced;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
@@ -57,8 +58,8 @@ impl Said {
     fn broadcast(&self) -> Vec<OscMessage> { self.broadcast.lock().unwrap().clone() }
 }
 
-fn state(device: osd::Device, room: usize) -> (DeviceDispatch, Receiver<Vec<u8>>, Sender<Vec<u8>>) {
-    let (tx, rx) = bounded::<Vec<u8>>(room);
+fn state(device: osd::Device, room: usize) -> (DeviceDispatch, Receiver<Paced>, Sender<Paced>) {
+    let (tx, rx) = bounded::<Paced>(room);
     (DeviceDispatch::build(device, tx.clone()), rx, tx)
 }
 
@@ -161,7 +162,7 @@ fn a_custom_command_script_that_fails_after_emitting_sysex_sends_none_of_them_an
     let (addr, reason) = the_fault(&said);
     assert_eq!(addr, "/acme/cemit");
     assert!(reason.contains("late failure"), "{reason}");
-    assert_eq!(rx.try_iter().collect::<Vec<_>>(), Vec::<Vec<u8>>::new(), "a failed script sends nothing");
+    assert_eq!(rx.try_iter().map(|p| p.bytes).collect::<Vec<_>>(), Vec::<Vec<u8>>::new(), "a failed script sends nothing");
 }
 
 #[test]
@@ -170,7 +171,7 @@ fn a_custom_command_script_that_succeeds_sends_the_sysex_it_emitted_with_no_faul
     let said = Said::default();
     send(&st, &said, msg("/acme/cemit_ok", vec![]), client());
     assert!(said.to_sender().is_empty() && said.broadcast().is_empty());
-    assert_eq!(rx.try_iter().collect::<Vec<_>>(), vec![vec![0xF0, 1, 2, 3, 0xF7]]);
+    assert_eq!(rx.try_iter().map(|p| p.bytes).collect::<Vec<_>>(), vec![vec![0xF0, 1, 2, 3, 0xF7]]);
 }
 
 #[test]
@@ -189,7 +190,7 @@ fn a_fault_without_a_real_sender_is_broadcast_to_the_clients_by_send_osc() {
 
 #[test]
 fn a_message_the_orchestrator_re_injects_has_its_fault_broadcast() {
-    let (tx, _rx) = bounded::<Vec<u8>>(8);
+    let (tx, _rx) = bounded::<Paced>(8);
     let path = BenchPath::new(vec![(synth(), tx)], &[]);
     let said = Said::default();
     path.dispatch(msg(CUTOFF, vec![s("loud")]), &said.send_osc(), &said.reply_to());
@@ -208,7 +209,7 @@ fn a_correct_message_answers_nothing() {
     send(&st, &said, msg(CUTOFF, vec![OscType::Int(65)]), nobody());
     assert!(said.to_sender().is_empty(), "{:?}", said.to_sender());
     assert!(said.broadcast().is_empty(), "{:?}", said.broadcast());
-    assert_eq!(rx.try_iter().collect::<Vec<_>>(), vec![vec![0xB0, 74, 64], vec![0xB0, 74, 65]]);
+    assert_eq!(rx.try_iter().map(|p| p.bytes).collect::<Vec<_>>(), vec![vec![0xB0, 74, 64], vec![0xB0, 74, 65]]);
 }
 
 fn packet(msgs: Vec<OscMessage>) -> OscPacket {
@@ -275,12 +276,12 @@ fn a_message_sent_with_the_no_reply_route_still_builds_its_frame() {
     // The relay's `encode` and the tests that read only the queue pass a route that drops replies.
     let (st, rx, _tx) = state(synth(), 8);
     dispatch_to_device(&st, msg(CUTOFF, vec![OscType::Int(5)]), &Said::default().send_osc(), &no_reply(), client());
-    assert_eq!(rx.try_iter().collect::<Vec<_>>(), vec![vec![0xB0, 74, 5]]);
+    assert_eq!(rx.try_iter().map(|p| p.bytes).collect::<Vec<_>>(), vec![vec![0xB0, 74, 5]]);
 }
 
-fn two_devices(links: &[osc_bridge::orchestrator::RouteRule]) -> (BenchPath, Receiver<Vec<u8>>, Receiver<Vec<u8>>) {
-    let (tx_a, rx_a) = bounded::<Vec<u8>>(8);
-    let (tx_b, rx_b) = bounded::<Vec<u8>>(8);
+fn two_devices(links: &[osc_bridge::orchestrator::RouteRule]) -> (BenchPath, Receiver<Paced>, Receiver<Paced>) {
+    let (tx_a, rx_a) = bounded::<Paced>(8);
+    let (tx_b, rx_b) = bounded::<Paced>(8);
     (BenchPath::new(vec![(synth(), tx_a), (driver(), tx_b)], links), rx_a, rx_b)
 }
 
@@ -305,7 +306,7 @@ fn an_unowned_address_that_a_link_follows_reaches_the_link_target_without_a_faul
     path.dispatch(msg("/free/in", vec![OscType::Int(64)]), &said.send_osc(), &said.reply_to());
     assert!(said.to_sender().is_empty(), "{:?}", said.to_sender());
     assert!(said.broadcast().is_empty(), "{:?}", said.broadcast());
-    assert_eq!(rx_a.try_iter().collect::<Vec<_>>(), vec![vec![0xB0, 74, 64]]);
+    assert_eq!(rx_a.try_iter().map(|p| p.bytes).collect::<Vec<_>>(), vec![vec![0xB0, 74, 64]]);
     assert!(rx_b.try_recv().is_err());
 }
 

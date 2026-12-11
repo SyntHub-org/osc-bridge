@@ -7,6 +7,7 @@
 
 use crate::common::{device_of, files, temp};
 use crossbeam_channel::{bounded, Receiver};
+use osc_bridge::programs::Paced;
 use osc_bridge::runtime::{dispatch_packet_to_device, handle_midi_in, DeviceDispatch, ReplyTo, SendOsc};
 use rosc::{decoder, encoder, OscMessage, OscPacket, OscType};
 use serde_json::{json, Value};
@@ -49,8 +50,8 @@ struct Bridge {
 }
 
 impl Bridge {
-    fn start(room: usize) -> (Self, Receiver<Vec<u8>>) {
-        let (tx, rx) = bounded::<Vec<u8>>(room);
+    fn start(room: usize) -> (Self, Receiver<Paced>) {
+        let (tx, rx) = bounded::<Paced>(room);
         let state = Arc::new(DeviceDispatch::build(device_of(&acme()), tx));
         let declared: Arc<Mutex<Vec<OscMessage>>> = Arc::default();
         let sink = declared.clone();
@@ -82,7 +83,7 @@ impl Bridge {
     }
 
     /// A device that answers each request it is sent: first with `first` if any, then with the pan.
-    fn answering(&self, rx: Receiver<Vec<u8>>, first: Option<Vec<u8>>, pan: u8) {
+    fn answering(&self, rx: Receiver<Paced>, first: Option<Vec<u8>>, pan: u8) {
         let (st, so, sp) = (self.state.clone(), self.send_osc.clone(), self.stop.clone());
         std::thread::spawn(move || {
             while !sp.load(Ordering::Relaxed) {
@@ -272,7 +273,7 @@ fn get_by_role_gives_the_bridges_fault_of_its_read_with_the_reason_and_does_not_
     let root = catalogue();
     // The emission queue is full: the bridge answers the read with a fault, the device never replies.
     let (bridge, _rx) = Bridge::start(1);
-    bridge.state.tx.send(vec![0]).unwrap();
+    bridge.state.tx.send(Paced::now(vec![0])).unwrap();
     let r = call(&root, bridge.addr, pan_args());
     assert_eq!(r["isError"], json!(true), "{r}");
     let t = text(&r);
