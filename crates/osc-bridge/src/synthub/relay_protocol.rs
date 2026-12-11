@@ -54,26 +54,46 @@ pub enum ServerFrame {
     Error { error: Value },
 }
 
-fn bytes_of(v: &Value) -> Vec<u8> {
-    v.as_array().map(|a| a.iter().filter_map(Value::as_u64).map(|b| b as u8).collect()).unwrap_or_default()
+/// The bytes of a JSON array: every element an integer from 0 to 255, else the cause.
+fn bytes_of(v: &Value) -> Result<Vec<u8>, String> {
+    let Some(a) = v.as_array() else { return Ok(Vec::new()) };
+    a.iter()
+        .map(|e| e.as_u64().and_then(|b| u8::try_from(b).ok()).ok_or_else(|| format!("{e} is not a byte (an integer from 0 to 255)")))
+        .collect()
 }
 
-/// Read a server frame; `None` for text that is not JSON or not a known frame.
+/// Read a server frame; `None` for text that is not JSON or not a known frame,
+/// and for a frame whose bytes are not all bytes: refused whole, its cause
+/// written to the local log.
 pub fn parse_door_frame(text: &str) -> Option<ServerFrame> {
     let v: Value = serde_json::from_str(text).ok()?;
-    Some(match v["type"].as_str()? {
+    match frame_of(&v) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("relay: frame refused, nothing sent: {e}");
+            None
+        }
+    }
+}
+
+fn frame_of(v: &Value) -> Result<Option<ServerFrame>, String> {
+    let Some(kind) = v["type"].as_str() else { return Ok(None) };
+    Ok(Some(match kind {
         "hello" => ServerFrame::Hello {
             code: v["code"].as_str().unwrap_or("?").to_string(),
             user: v["user"].as_str().unwrap_or("").to_string(),
         },
         "midi_out" => ServerFrame::MidiOut {
             port: v["port"].as_str().unwrap_or("").to_string(),
-            data: bytes_of(&v["data"]),
+            data: bytes_of(&v["data"])?,
         },
         "confirm" => ServerFrame::Confirm {
             id: v["id"].clone(),
             port: v["port"].as_str().unwrap_or("").to_string(),
-            messages: v["messages"].as_array().map(|a| a.iter().map(bytes_of).collect()).unwrap_or_default(),
+            messages: match v["messages"].as_array() {
+                Some(a) => a.iter().map(bytes_of).collect::<Result<_, _>>()?,
+                None => Vec::new(),
+            },
             bytes: v["bytes"].as_u64().unwrap_or(0),
             gap_ms: v["gap_ms"].as_u64().unwrap_or(0),
             why: v["why"].as_str().map(str::to_string),
@@ -81,8 +101,8 @@ pub fn parse_door_frame(text: &str) -> Option<ServerFrame> {
         "confirm_cancel" => ServerFrame::ConfirmCancel { id: v["id"].clone() },
         "paired" => ServerFrame::Paired,
         "error" => ServerFrame::Error { error: v["error"].clone() },
-        _ => return None,
-    })
+        _ => return Ok(None),
+    }))
 }
 
 /// The door's port list.

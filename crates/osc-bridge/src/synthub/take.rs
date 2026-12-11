@@ -63,8 +63,8 @@ fn firmware_of(m: &[u8]) -> Option<String> {
     crate::recognition::parse_identity_reply(m).map(|id| id.version.iter().map(u8::to_string).collect::<Vec<_>>().join("."))
 }
 
-fn messages_of(hexes: &str) -> Vec<Vec<u8>> {
-    crate::librarian::parse_hex(hexes).map(|b| crate::librarian::split_sysex(&b)).unwrap_or_default()
+fn messages_of(hexes: &str) -> Result<Vec<Vec<u8>>, String> {
+    crate::librarian::parse_hex(hexes).map(|b| crate::librarian::split_sysex(&b)).map_err(|e| e.to_string())
 }
 
 /// The synths answering on `port` (every port if None), among those the
@@ -101,7 +101,7 @@ pub fn find(midi: &mut dyn Midi, lib: &Value, ask: Ask, port: Option<&str>) -> R
                 if (round == 1 && !is_named) || (round == 2 && is_named) { continue; }
                 for d in s["detect"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                     if round != 1 && !d.starts_with("F0") { continue; }
-                    for m in messages_of(d) {
+                    for m in messages_of(d)? {
                         if !batch.contains(&m) { batch.push(m); }
                     }
                 }
@@ -143,7 +143,7 @@ pub fn find(midi: &mut dyn Midi, lib: &Value, ask: Ask, port: Option<&str>) -> R
 pub fn take(midi: &mut dyn Midi, ask: Ask, f: &Found, program: Option<u64>, max: Duration) -> Result<Taken, String> {
     let r = ask("request", &json!({ "synth": f.synth, "channel": f.channel, "program": program }))?;
     let what = match program { Some(p) => format!("its program {}", p + 1), None => "the sound it is playing".into() };
-    midi.send(&f.port, &messages_of(r["request"].as_str().unwrap_or_default()),
+    midi.send(&f.port, &messages_of(r["request"].as_str().unwrap_or_default())?,
               &format!("ask {} for {what} (reads it; changes nothing)", f.name))?;
     let start = Instant::now();
     let mut so_far = String::new();
@@ -154,12 +154,12 @@ pub fn take(midi: &mut dyn Midi, ask: Ask, f: &Found, program: Option<u64>, max:
             let r = ask("receive", &json!({ "synth": f.synth, "channel": f.channel, "so_far": so_far, "message": message }))?;
             if r["part"] != json!(true) { continue; }
             so_far = if so_far.is_empty() { message } else { format!("{so_far} {message}") };
-            let answer = messages_of(r["answer"].as_str().unwrap_or_default());
+            let answer = messages_of(r["answer"].as_str().unwrap_or_default())?;
             if !answer.is_empty() {
                 midi.send(&f.port, &answer, &format!("answer {} while it sends its sound (it asks for each part)", f.name))?;
             }
             if r["complete"] == json!(true) {
-                let messages = messages_of(r["keep"].as_str().unwrap_or_default());
+                let messages = messages_of(r["keep"].as_str().unwrap_or_default())?;
                 return Ok(Taken { name: r["name"].as_str().unwrap_or_default().to_string(), messages });
             }
         }

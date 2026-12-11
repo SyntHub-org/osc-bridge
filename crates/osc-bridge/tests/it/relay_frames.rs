@@ -217,3 +217,25 @@ fn a_frame_without_any_sysex_start_goes_without_the_person_even_when_malformed()
         assert!(!needs_confirmation(&data), "{name}: {data:02X?}");
     }
 }
+
+#[test]
+fn a_midi_out_frame_with_a_value_that_is_not_a_byte_is_refused_whole() {
+    for data in [json!([240, 256, 247]), json!([240, -1, 247]), json!([240, "x", 247]), json!([240, 1.5, 247]), json!([240, null, 247])] {
+        let text = json!({ "type": "midi_out", "port": "Out A", "data": data }).to_string();
+        assert_eq!(parse_door_frame(&text), None, "{text}");
+    }
+}
+
+#[test]
+fn a_midi_out_frame_with_bytes_from_0_to_255_is_read_whole() {
+    let text = json!({ "type": "midi_out", "port": "Out A", "data": [0, 255, 7] }).to_string();
+    assert_eq!(parse_door_frame(&text), Some(ServerFrame::MidiOut { port: "Out A".into(), data: vec![0, 255, 7] }));
+}
+
+#[test]
+fn a_confirm_frame_with_one_bad_element_is_refused_whole() {
+    for messages in [json!([[240, 1, 247], [240, 256, 247]]), json!([[240, 1, 247], [240, "x", 247]]), json!([[240, -1, 247]]), json!([[240, 1.5, 247]])] {
+        let text = json!({ "type": "confirm", "id": "c1", "port": "Out A", "messages": messages, "bytes": 3, "gap_ms": 0 }).to_string();
+        assert_eq!(parse_door_frame(&text), None, "{text}");
+    }
+}

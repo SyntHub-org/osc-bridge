@@ -1256,13 +1256,11 @@ fn handle_message(msg: OscMessage, state: &DeviceDispatch, send_osc: &SendOsc, r
     let raw = full_osc_path(dev, "/raw/syx");
     if msg.addr == raw {
         if let Some(OscType::String(s)) = msg.args.first() {
-            let bytes: Vec<u8> = s.split_ascii_whitespace()
-                .filter_map(|t| u8::from_str_radix(t.trim_start_matches("0x"), 16).ok())
-                .collect();
-            if bytes.first() == Some(&0xF0) && bytes.last() == Some(&0xF7) {
-                enqueue(tx, bytes, &msg.addr, ans);
-                return;
+            match crate::librarian::parse_one_sysex(s) {
+                Ok(bytes) => enqueue(tx, bytes, &msg.addr, ans),
+                Err(e) => ans.fault(&msg.addr, e.to_string()),
             }
+            return;
         }
     }
 

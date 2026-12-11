@@ -2,6 +2,8 @@
 mod common;
 
 mod account_isolation_guard;
+mod raw_syx_strict;
+mod take_invalid_hex;
 mod control_ways;
 mod descriptor_versions;
 mod emitted_bytes;

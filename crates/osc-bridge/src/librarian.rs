@@ -116,17 +116,52 @@ pub fn split_sysex(bytes: &[u8]) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// Parse `"F0 43 20 00 F7"` (spaces optional, `0x` prefixes allowed).
+/// Parse `"F0 43 20 00 F7"`, token by token: blanks between tokens, an optional
+/// `0x`/`0X` prefix, any case; a token holds an even number of hex digits,
+/// each pair one byte (`"F043"` is two bytes). A token that is not so, or a
+/// data byte above 0x7F between an F0 and its F7, is an error naming it.
 pub fn parse_hex(s: &str) -> Result<Vec<u8>> {
-    let cleaned: String = s.split_whitespace()
-        .map(|t| t.trim_start_matches("0x").trim_start_matches("0X"))
-        .collect();
-    if !cleaned.len().is_multiple_of(2) {
-        bail!("odd number of hex digits in {s:?}");
+    let mut out = Vec::new();
+    for tok in s.split_whitespace() {
+        let digits = tok.strip_prefix("0x").or_else(|| tok.strip_prefix("0X")).unwrap_or(tok);
+        if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_hexdigit()) {
+            bail!("{tok:?} is not a hex byte");
+        }
+        if !digits.len().is_multiple_of(2) {
+            bail!("{tok:?} has an odd number of hex digits");
+        }
+        for i in (0..digits.len()).step_by(2) {
+            out.push(u8::from_str_radix(&digits[i..i + 2], 16).map_err(|e| anyhow!("{tok:?}: {e}"))?);
+        }
     }
-    (0..cleaned.len()).step_by(2)
-        .map(|i| u8::from_str_radix(&cleaned[i..i + 2], 16).map_err(|e| anyhow!("bad hex {s:?}: {e}")))
-        .collect()
+    let mut in_sysex = false;
+    for (i, &b) in out.iter().enumerate() {
+        if in_sysex {
+            match b {
+                0xF7 => in_sysex = false,
+                0x80..=0xFF => bail!("byte {b:02X} at position {} is not a data byte (above 7F) inside a SysEx F0 … F7", i + 1),
+                _ => {}
+            }
+        } else if b == 0xF0 {
+            in_sysex = true;
+        }
+    }
+    Ok(out)
+}
+
+/// Read the one SysEx message `F0 … F7` a string must hold, and nothing else.
+pub fn parse_one_sysex(s: &str) -> Result<Vec<u8>> {
+    let bytes = parse_hex(s)?;
+    if bytes.first() != Some(&0xF0) {
+        bail!("a SysEx message starts with F0");
+    }
+    if bytes.last() != Some(&0xF7) {
+        bail!("a SysEx message ends with F7");
+    }
+    if bytes.iter().filter(|&&b| b == 0xF0).count() > 1 {
+        bail!("exactly one SysEx message F0 … F7 is expected, the string holds several");
+    }
+    Ok(bytes)
 }
 
 /// Resolve a port given as an index (`"3"`) or a name fragment

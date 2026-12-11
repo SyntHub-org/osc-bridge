@@ -40,6 +40,43 @@ fn parses_hex_with_or_without_spaces() {
 }
 
 #[test]
+fn a_hex_token_is_read_as_whole_bytes_of_even_digits() {
+    assert_eq!(parse_hex("F043 10  0X4c").unwrap(), vec![0xF0, 0x43, 0x10, 0x4C]);
+    assert_eq!(parse_hex("").unwrap(), Vec::<u8>::new());
+}
+
+#[test]
+fn a_token_that_is_not_hex_or_has_odd_digits_is_an_error_naming_it_as_written() {
+    for bad in ["0G", "4", "F", "0x4", "0xZZ", "123"] {
+        let e = parse_hex(&format!("F0 43 {bad} 7F F7")).unwrap_err().to_string();
+        assert!(e.contains(bad), "{bad}: {e}");
+    }
+    assert!(parse_hex("F0 4 3 F7").is_err(), "digits do not join across blanks");
+    assert!(parse_hex("F 0").is_err());
+}
+
+#[test]
+fn a_non_ascii_character_is_an_error_not_a_panic() {
+    for bad in ["F0 é3 F7", "F0 4é F7", "F0 43 日本 F7", "é"] {
+        assert!(parse_hex(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_data_byte_above_7f_inside_a_sysex_is_refused_with_its_cause() {
+    assert!(parse_hex("F0 43 80 F7").is_err());
+    assert!(parse_hex("F0 43 FF 00 F7").is_err());
+    assert!(parse_hex("F0 01 F7 F0 02 90 F7").is_err(), "every message of the string is checked");
+    assert!(parse_hex("F0 01 F7 F0 02 03 F7").is_ok());
+    assert_eq!(parse_hex("F0 43 7F 00 F7").unwrap(), vec![0xF0, 0x43, 0x7F, 0x00, 0xF7]);
+}
+
+#[test]
+fn a_string_without_f0_is_read_as_before() {
+    assert_eq!(parse_hex("90 3C 7F 80 FF").unwrap(), vec![0x90, 0x3C, 0x7F, 0x80, 0xFF]);
+}
+
+#[test]
 fn resolves_ports_by_index_or_unique_name_fragment() {
     let names = vec!["Midi Through".to_string(), "Minilab3 MIDI".to_string(), "TR-8S".to_string()];
     let ports = vec![(); 3];

@@ -706,7 +706,8 @@ impl Online {
         let (status, v) = self.get("/v1/detect")?;
         if status != 200 { bail!("detect probes: HTTP {status}"); }
         v["probes"].as_array().into_iter().flatten().map(|p| {
-            let request = crate::librarian::parse_hex(p["request_hex"].as_str().unwrap_or_default())?;
+            let hex = p["request_hex"].as_str().unwrap_or_default();
+            let request = crate::librarian::parse_hex(hex).map_err(|e| anyhow!("a detect probe of the service {hex:?}: {e}"))?;
             if let Some(fault) = crate::recognition::maker_request_fault(&request) { bail!("a detect probe of the service: {fault}"); }
             let ports = p["ports"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
             // `usb` and `match_ports` are optional: a probe without them is held back without consent.

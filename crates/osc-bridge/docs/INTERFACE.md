@@ -29,8 +29,9 @@ The application offers three published surfaces: its command line, its MCP tools
 `crate::synthub::relay_protocol` publishes the frames of the relay door, one contract with the service, whose browser door reads the same reference frames (`tests/fixtures/relay_frames.json`):
 
 - built: `ports_frame(outputs, inputs)`, `share_frame(enabled, private)`, `midi_in_frame(port, data)`, `confirm_reply_frame(id, accepted)`, each a JSON value;
-- read: `parse_door_frame(text)` gives a `ServerFrame` (`Hello`, `MidiOut`, `Confirm`, `ConfirmCancel`, `Paired`, `Error`) or nothing for text that is not a known frame;
+- read: `parse_door_frame(text)` gives a `ServerFrame` (`Hello`, `MidiOut`, `Confirm`, `ConfirmCancel`, `Paired`, `Error`) or nothing for text that is not a known frame, and also for a known `midi_out` or `confirm` frame whose `data` or `messages` hold a value that is not an integer from 0 to 255 (the whole frame is refused, nothing is sent, and the cause goes to the bridge's local log);
 - the rule `needs_confirmation`, on a frame cut into MIDI 1.0 messages (status bytes, running status, real-time bytes between bytes, SysEx F0…F7): the frame waits for the person as soon as one message is a SysEx other than the Identity Request (`is_identity_request`, on one message), or a part forms no complete message; a frame with no F0 byte goes. The door refuses the whole frame or delivers it whole.
+- `parse_hex` (the librarian) is the one strict reader of hexadecimal bytes (`/raw/syx`, the service, MCP and the relay frames take it): token by token, optional `0x`, even count of hex digits per token, an invalid token or a non-ASCII character is an error naming the token, and a data byte above 0x7F between F0 and F7 is refused. `/<prefix>/raw/syx` takes exactly one F0…F7 message and answers `/bridge/fault` with the cause otherwise.
 - `split_sysex` (the librarian, read by the MIDI input, `.syx` files, MCP and the take) keeps the SysEx of a byte string; a real-time byte (F8–FF) inside a SysEx is left out of the message, any other status byte inside one drops it.
 
 ## The driver format
