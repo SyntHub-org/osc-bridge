@@ -1605,5 +1605,90 @@
       "openWorldHint": true
     },
     "description": "A device's corrections, and `base`."
+  },
+  {
+    "name": "list_apps",
+    "description": "Musical apps and where they run, by words of the name, category, system or device.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "category": {
+          "type": "string"
+        },
+        "system": {
+          "type": "string"
+        },
+        "device": {
+          "type": "string"
+        },
+        "sort": {
+          "type": "string",
+          "enum": [
+            "name",
+            "date"
+          ]
+        },
+        "user_id": {
+          "type": "string"
+        }
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "idempotentHint": true
+    }
+  },
+  {
+    "name": "get_app",
+    "description": "One musical app: its OSD descriptor and each hardware it runs on.",
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "app"
+      ],
+      "properties": {
+        "app": {
+          "type": "string"
+        },
+        "user_id": {
+          "type": "string"
+        }
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "idempotentHint": true
+    }
+  },
+  {
+    "name": "get_registry_entry",
+    "description": "0x7C identity codes: by family and member, or by maker and model.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "family": {
+          "type": "integer"
+        },
+        "member": {
+          "type": "integer"
+        },
+        "maker": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "user_id": {
+          "type": "string"
+        }
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "idempotentHint": true
+    }
   }
 ]
