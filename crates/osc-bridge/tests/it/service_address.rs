@@ -458,7 +458,7 @@ fn the_published_texts_give_the_service_address_and_the_site_pages_at_the_same_p
     const MCP: &str = "https://mcp.synthub.org/mcp";
     const SITE: &str = "https://synthub.org/";
     let expected: &[(&str, &[&str])] = &[
-        ("README.md", &[MCP, SITE, "https://synthub.org/api/v1/index.json", "https://synthub.org/connect/"]),
+        ("README.md", &[MCP, SITE, "https://synthub.org/api/", "https://synthub.org/connect/"]),
         ("CONTRIBUTING.md", &[SITE]),
         ("PRIVACY.md", &["mcp.synthub.org", "https://synthub.org/api/"]),
         ("docs/MCP.md", &[MCP, SITE, "https://synthub.org/connect/",
@@ -475,6 +475,21 @@ fn the_published_texts_give_the_service_address_and_the_site_pages_at_the_same_p
             assert!(text.contains(link), "{file} does not give {link}");
         }
     }
+}
+
+#[test]
+fn no_published_text_of_the_root_cites_a_whole_catalogue_file() {
+    let mut files: Vec<PathBuf> = PUBLISHED.iter().map(|f| root().join(f)).collect();
+    files_under(&root().join(".github"), &mut files);
+    let gone = ["/api/v1/index.json", "/devices.json", "/v1/catalogue", "SUPPORTED_DEVICES.md"];
+    let found: Vec<String> = files
+        .iter()
+        .flat_map(|f| {
+            let text = read(f);
+            gone.iter().flat_map(|g| lines_with(&f.display().to_string(), &text, &g.to_lowercase())).collect::<Vec<_>>()
+        })
+        .collect();
+    assert!(found.is_empty(), "a retired catalogue address is cited:\n{}", found.join("\n"));
 }
 
 #[test]

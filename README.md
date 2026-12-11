@@ -108,7 +108,7 @@ environments, with each driver's source and how far users confirmed it — is
 on SyntHub:
 
 - 🔎 Interactive browser → **<https://synthub.org/>** (live search by vendor / model / author / source).
-- 🤖 For scripts and AI agents → JSON API at <https://synthub.org/api/v1/index.json> (each driver at `/api/v1/devices/<vendor>/<driver>.json`), or the hosted MCP server at <https://mcp.synthub.org/mcp> — see [API for agents](https://synthub.org/api/).
+- 🤖 For scripts and AI agents → one JSON file per driver at `/api/v1/devices/<vendor>/<driver>.json` — see [API for agents](https://synthub.org/api/) — or the hosted MCP server at <https://mcp.synthub.org/mcp>.
 
 Each driver declares its source in `sources[]`: `✅ hardware-verified`, `✅ software-verified`, `📘 vendor-doc`, `📡 vendor-osc-api` / `📡 third-party-osc`, `🎛️ electra-preset`, `📦 pencilresearch` (a `contributed` source whose `provider` is `electra-one` or `pencilresearch`).
 
