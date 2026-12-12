@@ -25,4 +25,14 @@ cargo build --release --target "$windows" -p osc-bridge || die "the Windows buil
 cp "$tdir/$linux/release/osc-bridge" "$bins/osc-bridge-linux-x86_64"
 cp "$tdir/$windows/release/osc-bridge.exe" "$bins/osc-bridge-windows-x86_64.exe"
 
+# The Windows binary is started before anything leaves: under Wine, it answers the version request and
+# a minimal MCP session (initialize, offline). A binary that does not start blocks the release.
+exe="$tdir/$windows/release/osc-bridge.exe"
+export WINEDEBUG=${WINEDEBUG:--all}
+out=$(wine "$exe" --version </dev/null 2>/dev/null) || die "the Windows binary does not start under Wine (--version failed); nothing deposited"
+case "$out" in *osc-bridge*) ;; *) die "the Windows binary does not answer the version request under Wine; nothing deposited" ;; esac
+init='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"release-check","version":"0"}}}'
+out=$(printf '%s\n' "$init" | timeout 120 wine "$exe" mcp --offline 2>/dev/null) || die "the Windows binary does not run an MCP session under Wine; nothing deposited"
+case "$out" in *'"result"'*serverInfo*) ;; *) die "the Windows binary does not answer the MCP initialize under Wine; nothing deposited" ;; esac
+
 bash "$root/.github/workflows/deposit-release.sh" "$version" "$bins"

@@ -59,3 +59,12 @@ fn the_release_step_rule_flags_release_uploads_and_keeps_other_lines() {
     assert!(github_release_step("# gh release is not used").is_empty());
     assert!(github_release_step("rsync -rt dir/ host:/downloads/").is_empty());
 }
+
+#[test]
+fn the_platforms_flow_on_github_is_gone_from_the_repository_and_from_the_flow_list() {
+    assert!(!repo().join(".github/workflows/platforms.yml").exists());
+    let pkg: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(repo().join("package.json")).unwrap()).unwrap();
+    let flux = pkg["grillhouse"]["flux"].as_object().unwrap();
+    assert!(flux.keys().all(|k| !k.contains("platforms.yml")), "{:?}", flux.keys().collect::<Vec<_>>());
+}

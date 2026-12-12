@@ -70,6 +70,40 @@ printf '%s\n' "$@" > "$FAKE_LOG/rsync/$n"
 exit 0
 "#,
         );
+        // A stand-in for Wine: it runs a Windows binary by its path, then its arguments. It logs
+        // each call (arguments, standard input, what the deposit target held at that moment) and
+        // answers like the application would; FAKE_WINE_FAIL picks the call that fails: `version`,
+        // `mcp`, `silent` (the session exits 0 and answers nothing) or `missing` (exit 127).
+        executable(
+            &p.join("fakebin/wine"),
+            r#"#!/usr/bin/env bash
+mkdir -p "$FAKE_LOG/wine"
+n=$(ls "$FAKE_LOG/wine" | wc -l)
+input=""
+if [ ! -t 0 ]; then input=$(cat); fi
+{
+  echo "args: $*"
+  echo "target: $(ls "$OSC_BRIDGE_DEPOSIT_TARGET" 2>/dev/null | tr '\n' ' ')"
+  echo "stdin: $input"
+} > "$FAKE_LOG/wine/$n"
+[ "$FAKE_WINE_FAIL" = "missing" ] && { echo "wine: command not found" >&2; exit 127; }
+case "$*" in
+  *--version*)
+    [ "$FAKE_WINE_FAIL" = "version" ] && { echo "wine: err:module:import_dll" >&2; exit 1; }
+    echo "osc-bridge 1.2.3"
+    ;;
+  *)
+    [ "$FAKE_WINE_FAIL" = "mcp" ] && { echo "wine: crashed" >&2; exit 1; }
+    [ "$FAKE_WINE_FAIL" = "silent" ] && exit 0
+    printf '%s\n' "$input" | while IFS= read -r line; do
+      id=$(printf '%s' "$line" | sed -n 's/.*"id" *: *\([0-9]*\).*/\1/p')
+      [ -n "$id" ] && echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"serverInfo\":{\"name\":\"osc-bridge\",\"version\":\"1.2.3\"}}}"
+    done
+    ;;
+esac
+exit 0
+"#,
+        );
         Rig { work }
     }
 
@@ -89,6 +123,7 @@ exit 0
             .env_remove("OSC_BRIDGE_DEPOSIT_KEY")
             .env_remove("OSC_BRIDGE_DEPOSIT_KNOWN_HOSTS")
             .env_remove("FAKE_CARGO_FAIL")
+            .env_remove("FAKE_WINE_FAIL")
             .env_remove("FAKE_RSYNC_FAIL");
         c
     }
@@ -147,6 +182,35 @@ exit 0
         std::fs::read_to_string(self.path("log/cargo"))
             .map(|t| t.lines().map(str::to_string).collect())
             .unwrap_or_default()
+    }
+
+    /// What each fake wine call logged (arguments, standard input, deposit target listing), in order.
+    fn wine_calls(&self) -> Vec<String> {
+        let dir = self.path("log/wine");
+        let mut files: Vec<(u32, PathBuf)> = std::fs::read_dir(&dir)
+            .map(|r| {
+                r.map(|e| {
+                    let e = e.unwrap();
+                    (e.file_name().to_string_lossy().parse().unwrap(), e.path())
+                })
+                .collect()
+            })
+            .unwrap_or_default();
+        files.sort();
+        files.into_iter().map(|(_, p)| std::fs::read_to_string(p).unwrap()).collect()
+    }
+
+    /// Runs the release script with a Wine call that fails as `how` says.
+    fn release_with_wine_failing(&self, how: &str, remote: bool) -> Output {
+        let mut c = self.command(&release_script());
+        c.arg("1.2.3").env("FAKE_WINE_FAIL", how);
+        if remote {
+            c.env("OSC_BRIDGE_DEPOSIT_TARGET", "deposit@home.example:/downloads");
+            self.remote_env(&mut c, true, false);
+        } else {
+            c.env("OSC_BRIDGE_DEPOSIT_TARGET", self.path("target"));
+        }
+        c.output().unwrap()
     }
 
     /// The arguments of each fake rsync call, in order of the calls.
@@ -321,5 +385,67 @@ fn every_send_refuses_a_server_whose_host_key_is_not_in_the_given_file() {
         assert!(!t.contains("StrictHostKeyChecking=no") && !t.contains("accept-new"), "{t}");
         assert!(!t.contains("/dev/null"), "{t}");
         assert!(t.contains("-4") && t.contains(&rig.path("key").display().to_string()), "{t}");
+    }
+}
+
+#[test]
+fn the_windows_binary_is_started_under_wine_and_answers_the_version_request_before_the_deposit() {
+    let rig = Rig::new();
+    let out = rig.release_local("1.2.3", None);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let calls = rig.wine_calls();
+    let version = calls.iter().find(|c| c.contains("--version")).unwrap_or_else(|| panic!("no version call: {calls:?}"));
+    let line = version.lines().next().unwrap();
+    assert!(line.contains(&format!("{WINDOWS}/release/osc-bridge.exe")), "{line}");
+    for c in &calls {
+        assert!(c.lines().nth(1).unwrap().trim() == "target:", "the deposit target was not empty at the call: {c}");
+    }
+}
+
+#[test]
+fn the_windows_binary_opens_a_minimal_mcp_session_under_wine_before_the_deposit() {
+    let rig = Rig::new();
+    let out = rig.release_local("1.2.3", None);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let calls = rig.wine_calls();
+    let session = calls
+        .iter()
+        .find(|c| c.contains("mcp") && c.contains("initialize"))
+        .unwrap_or_else(|| panic!("no mcp session call that sends initialize: {calls:?}"));
+    assert!(session.lines().next().unwrap().contains("osc-bridge.exe"), "{session}");
+    assert!(session.contains("--offline"), "the session does not reach the network: {session}");
+}
+
+#[test]
+fn only_the_windows_binary_runs_under_wine() {
+    let rig = Rig::new();
+    assert!(rig.release_local("1.2.3", None).status.success());
+    let calls = rig.wine_calls();
+    assert!(!calls.is_empty());
+    for c in &calls {
+        let args = c.lines().next().unwrap();
+        assert!(args.contains(".exe"), "{args}");
+        assert!(!args.contains(LINUX), "{args}");
+    }
+}
+
+#[test]
+fn a_windows_binary_that_does_not_start_blocks_the_release_with_nothing_deposited() {
+    for how in ["version", "mcp", "silent", "missing"] {
+        let rig = Rig::new();
+        let out = rig.release_with_wine_failing(how, false);
+        assert!(!out.status.success(), "{how}");
+        assert!(listing(&rig.path("target")).is_empty(), "{how}: {:?}", listing(&rig.path("target")));
+        assert!(stderr(&out).to_lowercase().contains("windows"), "{how}: the refusal names the Windows binary: {}", stderr(&out));
+    }
+}
+
+#[test]
+fn a_windows_binary_that_does_not_start_sends_nothing_to_a_remote_target() {
+    for how in ["version", "mcp", "silent", "missing"] {
+        let rig = Rig::new();
+        let out = rig.release_with_wine_failing(how, true);
+        assert!(!out.status.success(), "{how}");
+        assert!(rig.rsync_calls().is_empty(), "{how}: {:?}", rig.rsync_calls());
     }
 }

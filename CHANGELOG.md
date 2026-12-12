@@ -11,6 +11,11 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+### Changed — the Windows binary is started under Wine before the release leaves
+
+- `scripts/release.sh` runs the cross-built Windows binary under Wine (version request, then a minimal offline MCP session) before the deposit; a binary that does not start blocks the release and nothing is deposited.
+- The GitHub `platforms.yml` flow is removed. **The Windows (and macOS) run of the tests and of clippy goes with it**: nothing now plays them on Windows. The real Windows APIs (MIDI, paths, rights) are not proved by Wine and stay outside.
+
 ### Changed — the agent doors ask the person's consent before any SysEx other than the Identity Request
 
 - The MCP tools `send` and `take_sound` gain `confirm_overwrite` and are no longer marked non-destructive. A message that is a SysEx other than the Identity Request (`/raw/syx`, a SysEx parameter or command, mixed bytes) is refused without it, sending nothing, and the refusal says how to give it. `load_preset` judges the bytes of the sound whether or not the service says `device_data`, and opens the port through the session's opener. The OSC port (the person's own door) is unchanged.

@@ -24,9 +24,6 @@
     "version": "0.56.4",
     "flux": {
       ".github/workflows/cla.yml": [],
-      ".github/workflows/platforms.yml": [
-        "osc-bridge"
-      ],
       ".github/workflows/version-mirrors.yml": [],
       ".github/workflows/docs.yml": []
     },
