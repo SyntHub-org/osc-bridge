@@ -6,6 +6,7 @@
 //! document the export gives. The listener adds HOST_INFO.
 //! Zeroconf advertising (`_oscjson._tcp`) is not done.
 
+use crate::places::Places;
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
@@ -149,7 +150,8 @@ fn percent_decode(s: &str) -> String {
 }
 
 /// Serve the namespace of `devices` over HTTP on `bind`. Returns the bound
-/// address; requests are answered on background threads.
+/// address; requests are answered on background threads, at most 32 connections
+/// at once: one more is closed.
 pub fn serve(bind: &str, devices: &[Device], osc: SocketAddr, ws: Option<SocketAddr>) -> Result<SocketAddr> {
     let listener = TcpListener::bind(bind).with_context(|| format!("bind OSCQuery {bind}"))?;
     let local = listener.local_addr()?;
@@ -159,10 +161,14 @@ pub fn serve(bind: &str, devices: &[Device], osc: SocketAddr, ws: Option<SocketA
     }
     let shared = std::sync::Arc::new((served.namespace, host_info(devices, osc, ws)));
     std::thread::spawn(move || {
+        let places = Places::default();
         for stream in listener.incoming() {
             let Ok(stream) = stream else { continue };
+            // No place left: the connection is dropped, which closes it.
+            let Some(place) = places.take() else { continue };
             let shared = shared.clone();
             std::thread::spawn(move || {
+                let _place = place;
                 if let Err(e) = handle(stream, &shared.0, &shared.1) {
                     eprintln!("OSCQuery: {e}");
                 }

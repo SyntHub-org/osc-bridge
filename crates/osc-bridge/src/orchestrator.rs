@@ -63,7 +63,7 @@ use crate::runtime::{
 
 mod links;
 pub use links::LinkTable;
-use links::{CompiledRoute, Links};
+use links::{CompiledRoute, Links, MAX_LINKS};
 
 thread_local! {
     static ROUTE_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
@@ -435,6 +435,9 @@ impl Orchestrator {
         }
 
         // The table of links: the file's links, changed afterwards by the control addresses.
+        if cfg.routes.len() > MAX_LINKS {
+            bail!("{} links declared, the table holds at most {MAX_LINKS}", cfg.routes.len());
+        }
         let links = Arc::new(Links::new(&cfg.routes, &devices));
         if !cfg.routes.is_empty() {
             eprintln!("Routes: {} declared", cfg.routes.len());

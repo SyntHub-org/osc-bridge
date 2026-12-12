@@ -2,7 +2,8 @@ use super::*;
 use crate::export::{export, Format};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{SocketAddr, TcpStream};
+use std::time::{Duration, Instant};
 
 fn load(id: &str) -> osd::Device {
     crate::device::load(format!("tests/fixtures/devices/{id}.json")).unwrap_or_else(|e| panic!("{id}: {e}"))
@@ -100,5 +101,67 @@ fn two_served_devices_are_merged_under_one_root() {
     for dev in [&a, &b] {
         let name = dev.device.osc_prefix.trim_start_matches('/');
         assert!(root.get(name).is_some(), "{name} under the root: {:?}", root.as_object().map(|o| o.keys().collect::<Vec<_>>()));
+    }
+}
+
+// ---- at most 32 connections at once ----
+
+const MAX_CONNECTIONS: usize = 32;
+
+fn served() -> SocketAddr {
+    let osc = "127.0.0.1:7777".parse().unwrap();
+    serve("127.0.0.1:0", &[load("novation/bass_station_ii")], osc, None).unwrap()
+}
+
+fn open(addr: SocketAddr) -> TcpStream {
+    let s = TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    s
+}
+
+/// Sends a request on `s` and reads to the end: empty when the connection is closed unserved.
+fn get(mut s: TcpStream) -> String {
+    let mut out = Vec::new();
+    if s.write_all(b"GET /?HOST_INFO HTTP/1.1\r\nHost: x\r\n\r\n").is_ok() {
+        if let Err(e) = s.read_to_end(&mut out) {
+            assert!(!matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut),
+                "the connection is neither served nor refused");
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[test]
+fn a_connection_over_32_is_refused_and_the_others_are_still_served() {
+    let addr = served();
+    let held: Vec<TcpStream> = (0..MAX_CONNECTIONS).map(|_| open(addr)).collect();
+    for _ in 0..2 {
+        let answer = get(open(addr));
+        assert!(!answer.starts_with("HTTP/1.1 200"), "a 33rd connection is served: {answer}");
+    }
+    for s in held {
+        let answer = get(s);
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    }
+}
+
+#[test]
+fn a_connection_that_ends_gives_its_place_to_a_new_one() {
+    let addr = served();
+    let mut held: Vec<TcpStream> = (0..MAX_CONNECTIONS).map(|_| open(addr)).collect();
+    assert!(get(held.pop().unwrap()).starts_with("HTTP/1.1 200"));
+    // The place is given back once the server has closed: ask until it is.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !get(open(addr)).starts_with("HTTP/1.1 200") {
+        assert!(Instant::now() < deadline, "the place of the ended connection is not given back");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // And again, more times than there are places.
+    for _ in 0..MAX_CONNECTIONS + 8 {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !get(open(addr)).starts_with("HTTP/1.1 200") {
+            assert!(Instant::now() < deadline, "places leak");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }

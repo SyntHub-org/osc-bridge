@@ -21,6 +21,17 @@ is tracked explicitly under each release.
 - A request to an orchestrator ends within 500 ms in all, not 500 ms after its last reply.
 - The `run` command a detection proposes quotes a path that holds a space.
 
+### Fixed — what the network reaches is filtered and bounded
+
+- A message received on the reply port of an OSC device from another address than the device's is not relayed. The
+  port it is sent from is not judged.
+- The table of links holds 256 links at most, those of the configuration file included: `/bridge/link/add` beyond
+  answers `/bridge/link/error`, and a configuration declaring more is refused at start.
+- The OSCQuery server holds 32 connections at once at most, and the WebSocket server 32, a handshake in progress
+  included: one more is closed, the others are served, and a connection that ends frees its place.
+- A WebSocket client's `/bridge/fault` and `/bridge/done` reach that client alone, no longer every WebSocket client.
+- Judging a new link no longer walks every path of a densely linked table: a chain over four hops is refused at once.
+
 ### Fixed — the learn mode names the recognised card
 
 - The learn mode names the card it recognised, the one `detect` puts first, and not the better ranked firmware that

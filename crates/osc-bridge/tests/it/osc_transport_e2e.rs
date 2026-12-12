@@ -94,6 +94,81 @@ fn passthrough_like(target_port: u16, reply_port: u16) -> osd::Device {
     }}"#))
 }
 
+// ---- only the device's address is heard on its reply port ----
+
+fn send_to_port(from: &UdpSocket, addr: &str, port: u16) {
+    let p = OscPacket::Message(OscMessage { addr: addr.into(), args: vec![] });
+    from.send_to(&rosc::encoder::encode(&p).unwrap(), format!("127.0.0.1:{port}")).unwrap();
+}
+
+/// The address of the next message `sock` receives.
+fn next_addr(sock: &UdpSocket) -> String {
+    sock.set_read_timeout(Some(DEADLINE)).unwrap();
+    let mut buf = [0u8; 65536];
+    let (n, _) = sock.recv_from(&mut buf).expect("a message");
+    match rosc::decoder::decode_udp(&buf[..n]).unwrap().1 {
+        OscPacket::Message(m) => m.addr,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_reply_from_another_address_than_the_device_is_not_relayed() {
+    // The device at one address, a stranger at another; then the other way round.
+    for (device, stranger) in [("127.0.0.1", "127.0.0.2"), ("127.0.0.2", "127.0.0.1")] {
+        let target = UdpSocket::bind(format!("{device}:0")).unwrap();
+        let reply_port = pick_free_port();
+        let client = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let json = format!(r#"{{
+            "device": {{ "name": "Passthrough (fake)", "vendor": "Test", "revision": "1", "osc_prefix": "/sonicpi", "kind": "software",
+                "transport": {{ "kind": "osc", "host": "{device}", "port": {}, "reply_port": {reply_port},
+                    "passthrough_prefix": "" }} }}
+        }}"#, target.local_addr().unwrap().port());
+        start_bridge(RuntimeOptions {
+            device: device_of(&json),
+            midi_out_port_idx: 0,
+            midi_in_port_idx: None,
+            osc_bind: "127.0.0.1:0".to_string(),
+            osc_clients: vec![client.local_addr().unwrap()],
+            ws_bind: None,
+            ws_allow_origins: vec![],
+            oscquery_bind: None,
+        });
+
+        send_to_port(&UdpSocket::bind(format!("{stranger}:0")).unwrap(), "/from-a-stranger", reply_port);
+        // The device answers from a port of its own choosing: only its address counts.
+        send_to_port(&UdpSocket::bind(format!("{device}:0")).unwrap(), "/from-the-device", reply_port);
+        assert_eq!(next_addr(&client), "/sonicpi/from-the-device", "device {device}, stranger {stranger}");
+    }
+}
+
+#[test]
+fn in_an_orchestrator_each_reply_port_hears_its_own_device_alone() {
+    let client = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let client_addr = client.local_addr().unwrap();
+    let (one, two) = (pick_free_port(), pick_free_port());
+    let _started = crate::common::orchestrator_rig::start_orchestrator("reply-senders", |_osc_port, dir| {
+        let body: String = [("/one", "127.0.0.1", one), ("/two", "127.0.0.2", two)].iter().map(|(prefix, host, reply_port)| {
+            let path = dir.join(format!("{}.json", &prefix[1..]));
+            std::fs::write(&path, format!(r#"{{ "device": {{ "name": "Test {prefix}", "vendor": "Test", "osc_prefix": "{prefix}",
+                "kind": "software", "transport": {{ "kind": "osc", "host": "{host}", "port": 9, "reply_port": {reply_port},
+                "passthrough_prefix": "" }} }} }}"#)).unwrap();
+            format!("[[devices]]\nspec = \"{}\"\n", path.display().to_string().replace('\\', "\\\\"))
+        }).collect();
+        (format!("clients = [\"{client_addr}\"]"), body)
+    });
+    let first = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let second = UdpSocket::bind("127.0.0.2:0").unwrap();
+
+    send_to_port(&second, "/stray", one);
+    send_to_port(&first, "/own", one);
+    assert_eq!(next_addr(&client), "/one/own");
+
+    send_to_port(&first, "/stray", two);
+    send_to_port(&second, "/own", two);
+    assert_eq!(next_addr(&client), "/two/own");
+}
+
 #[test]
 fn osc_passthrough_roundtrip() {
     let fake_target = UdpSocket::bind("127.0.0.1:0").unwrap();

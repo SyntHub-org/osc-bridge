@@ -13,12 +13,16 @@
 //!    `/bridge/link/list/end <count>`
 
 use rosc::OscMessage;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, RwLock};
 
 use super::{LoadedDevice, MapRule, RouteRule, ROUTE_MAX_DEPTH};
 use crate::device::under_prefix;
 use crate::runtime::{match_osc_path, parse_osc_tpl, Part};
 use osd::Device;
+
+/// Links the table holds at most, those of the file included.
+pub(super) const MAX_LINKS: usize = 256;
 
 /// Where a link comes from: the configuration file, or an agent while the
 /// orchestrator runs.
@@ -201,64 +205,82 @@ impl KnownAddresses {
     }
 }
 
-/// The longest chain of concrete links through `from -> to` once it is added,
-/// or the loop it closes (second value true). Links with captures are left to
-/// the cut at four hops that applies while a message runs.
+/// The concrete links as a graph: from each address, the addresses it leads to.
+type Graph<'a> = HashMap<&'a str, Vec<&'a str>>;
+
+/// The chain of concrete links through `from -> to` once it is added, or the
+/// loop it closes (second value true). Each side of the link is followed for
+/// `ROUTE_MAX_DEPTH` links at most: that is enough to know the chain is too
+/// long, and the paths of a densely linked set are not all walked. Links with
+/// captures are left to the cut at four hops that applies while a message runs.
 fn chain_through(table: &[Arc<CompiledRoute>], from: &str, to: &str) -> (Vec<String>, bool) {
-    let edges: Vec<(&str, &str)> = table
-        .iter()
-        .filter(|r| !r.from.contains('{') && !r.to_template.contains('{'))
-        .map(|r| (r.from.as_str(), r.to_template.as_str()))
-        .collect();
+    let owned = |chain: Vec<&str>| chain.into_iter().map(str::to_string).collect::<Vec<_>>();
+    let (mut after, mut before) = (Graph::new(), Graph::new());
+    for r in table.iter().filter(|r| !r.from.contains('{') && !r.to_template.contains('{')) {
+        after.entry(r.from.as_str()).or_default().push(r.to_template.as_str());
+        before.entry(r.to_template.as_str()).or_default().push(r.from.as_str());
+    }
     if from == to {
-        return (vec![from.to_string(), to.to_string()], true);
+        return (owned(vec![from, to]), true);
     }
-    let (ahead, looped) = longest(&edges, to, true, &mut vec![to], Some(from));
-    if looped {
-        let mut chain = vec![from.to_string()];
-        chain.extend(ahead.iter().map(|s| s.to_string()));
-        return (chain, true);
+    if let Some(back_to_from) = shortest(&after, to, from) {
+        let mut chain = vec![from];
+        chain.extend(back_to_from);
+        return (owned(chain), true);
     }
-    let (back, _) = longest(&edges, from, false, &mut vec![from], None);
-    let mut chain: Vec<String> = back.iter().rev().map(|s| s.to_string()).collect();
-    chain.extend(ahead.iter().map(|s| s.to_string()));
-    (chain, false)
+    let mut chain = longest(&before, &mut vec![from]);
+    chain.reverse();
+    chain.extend(longest(&after, &mut vec![to]));
+    (owned(chain), false)
 }
 
-/// The longest path from `at` along the links (`forward`) or against them,
-/// never visiting an address twice; stops at once, flagged, on reaching `stop`.
-fn longest<'a>(
-    edges: &[(&'a str, &'a str)],
-    at: &'a str,
-    forward: bool,
-    path: &mut Vec<&'a str>,
-    stop: Option<&str>,
-) -> (Vec<&'a str>, bool) {
-    let mut best = path.clone();
-    for (a, b) in edges {
-        let (here, next) = if forward { (*a, *b) } else { (*b, *a) };
-        if here != at {
-            continue;
+/// The shortest path from `start` to `goal`, both included.
+fn shortest<'a>(graph: &Graph<'a>, start: &'a str, goal: &'a str) -> Option<Vec<&'a str>> {
+    let mut parent: HashMap<&str, &str> = HashMap::new();
+    let mut queue = VecDeque::from([start]);
+    while let Some(at) = queue.pop_front() {
+        for &next in graph.get(at).into_iter().flatten() {
+            if next == start || parent.contains_key(next) {
+                continue;
+            }
+            parent.insert(next, at);
+            if next == goal {
+                let mut path = vec![goal];
+                let mut n = goal;
+                while n != start {
+                    n = parent[n];
+                    path.push(n);
+                }
+                path.reverse();
+                return Some(path);
+            }
+            queue.push_back(next);
         }
-        if stop == Some(next) {
-            let mut closed = path.clone();
-            closed.push(next);
-            return (closed, true);
+    }
+    None
+}
+
+/// The longest path that prolongs `path`, never visiting an address twice; the
+/// search ends at the first one of `ROUTE_MAX_DEPTH` links.
+fn longest<'a>(graph: &Graph<'a>, path: &mut Vec<&'a str>) -> Vec<&'a str> {
+    let full = ROUTE_MAX_DEPTH as usize + 1;
+    let mut best = path.clone();
+    let at = path[path.len() - 1];
+    for &next in graph.get(at).into_iter().flatten() {
+        if best.len() >= full {
+            break;
         }
         if path.contains(&next) {
             continue;
         }
         path.push(next);
-        let (found, looped) = longest(edges, next, forward, path, stop);
+        let found = longest(graph, path);
         path.pop();
-        if looped {
-            return (found, true);
-        }
         if found.len() > best.len() {
             best = found;
         }
     }
-    (best, false)
+    best
 }
 
 /// The table and what judges a change to it: the one entry point of the
@@ -355,11 +377,15 @@ impl Links {
     }
 }
 
-/// Refuse a link already there, one that closes a loop, or one that makes a
-/// chain of more than four hops with the links already present.
+/// Refuse a link already there, one more than the table holds, one that closes
+/// a loop, or one that makes a chain of more than four hops with the links
+/// already present.
 fn refuse_chain(table: &[Arc<CompiledRoute>], from: &str, to: &str) -> Result<(), String> {
     if table.iter().any(|r| r.from == from && r.to_template == to) {
         return Err(format!("{from} is already linked to {to}"));
+    }
+    if table.len() >= MAX_LINKS {
+        return Err(format!("the table already holds {MAX_LINKS} links, those of the file included: remove one first"));
     }
     let (chain, looped) = chain_through(table, from, to);
     let shown = chain.join(" -> ");

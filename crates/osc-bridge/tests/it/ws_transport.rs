@@ -199,6 +199,155 @@ fn ws_client_end_to_end_on_osc_passthrough_runtime() {
     assert!(matches!(m.args[0], OscType::Float(f) if (f - 1.5).abs() < 0.01));
 }
 
+// ---- A fault and a `/bridge/done` reach the client that asked, alone ----
+
+fn say(socket: &mut WebSocket<MaybeTlsStream<TcpStream>>, addr: &str, args: Vec<OscType>) {
+    socket.send(Message::Binary(encode(OscMessage { addr: addr.into(), args }).into())).unwrap();
+}
+
+fn heard(socket: &mut WebSocket<MaybeTlsStream<TcpStream>>) -> OscMessage {
+    decode(&next_binary(socket))
+}
+
+/// Connects and syncs: once its own `/bridge/done` is read, the client is registered.
+fn connect_synced(port: u16, tag: &str) -> WebSocket<MaybeTlsStream<TcpStream>> {
+    let mut socket = connect(port);
+    say(&mut socket, "/bridge/sync", vec![OscType::String(tag.into())]);
+    loop {
+        let m = heard(&mut socket);
+        if m.addr == "/bridge/done" && m.args == vec![OscType::String(tag.into())] {
+            return socket;
+        }
+    }
+}
+
+/// `a` asks for something refused, then syncs; `b` hears none of it. The device then speaks
+/// (`marker`, to every client): it is the next thing each of them hears.
+fn assert_answers_reach_the_asker_alone(ws_port: u16, refused: &str, device: &UdpSocket, reply_port: u16, marker: &str) {
+    let mut a = connect_synced(ws_port, "a");
+    let mut b = connect_synced(ws_port, "b");
+
+    say(&mut a, refused, vec![]);
+    say(&mut a, "/bridge/sync", vec![OscType::Int(7)]);
+    let fault = heard(&mut a);
+    assert_eq!(fault.addr, "/bridge/fault", "{fault:?}");
+    assert_eq!(fault.args[0], OscType::String(refused.into()));
+    let done = heard(&mut a);
+    assert_eq!((done.addr.as_str(), done.args), ("/bridge/done", vec![OscType::Int(7)]));
+
+    device.send_to(&encode(OscMessage { addr: "/marker".into(), args: vec![] }), format!("127.0.0.1:{reply_port}")).unwrap();
+    assert_eq!(heard(&mut b).addr, marker, "the other client hears the device, not the asker's answers");
+    assert_eq!(heard(&mut a).addr, marker);
+}
+
+#[test]
+fn a_fault_and_a_done_reach_the_websocket_client_that_asked_alone() {
+    let device = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let reply_port = pick_free_udp_port();
+    let ws_port = pick_free_tcp_port();
+    let bound = Runtime::bind(RuntimeOptions {
+        device: passthrough_like(device.local_addr().unwrap().port(), reply_port),
+        midi_out_port_idx: 0,
+        midi_in_port_idx: None,
+        osc_bind: "127.0.0.1:0".to_string(),
+        osc_clients: vec![],
+        ws_bind: Some(format!("127.0.0.1:{ws_port}")),
+        ws_allow_origins: vec![],
+        oscquery_bind: None,
+    })
+    .unwrap_or_else(|e| panic!("bridge failed to bind: {e:#}"));
+    std::thread::spawn(move || {
+        let _ = bound.serve();
+    });
+    assert_answers_reach_the_asker_alone(ws_port, "/elsewhere/x", &device, reply_port, "/sonicpi/marker");
+}
+
+#[test]
+fn an_orchestrator_answers_the_websocket_client_that_asked_alone() {
+    let device = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let target_port = device.local_addr().unwrap().port();
+    let reply_port = pick_free_udp_port();
+    let ws_port = pick_free_tcp_port();
+    let _started = crate::common::orchestrator_rig::start_orchestrator("ws-asker", |_osc_port, dir| {
+        let path = dir.join("sonicpi.json");
+        std::fs::write(&path, format!(r#"{{ "device": {{ "name": "Passthrough", "vendor": "Test", "osc_prefix": "/sonicpi",
+            "kind": "software", "transport": {{ "kind": "osc", "host": "127.0.0.1", "port": {target_port},
+            "reply_port": {reply_port}, "passthrough_prefix": "" }} }} }}"#)).unwrap();
+        (
+            format!("ws_bind = \"127.0.0.1:{ws_port}\""),
+            format!("[[devices]]\nspec = \"{}\"\n", path.display().to_string().replace('\\', "\\\\")),
+        )
+    });
+    assert_answers_reach_the_asker_alone(ws_port, "/nobody/x", &device, reply_port, "/sonicpi/marker");
+}
+
+// ---- At most 32 clients at once ----
+
+const MAX_CLIENTS: usize = 32;
+
+/// A client connection that may be refused: `None` when the handshake is.
+fn try_connect(port: u16) -> Option<WebSocket<TcpStream>> {
+    let stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
+    stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    tungstenite::client(format!("ws://127.0.0.1:{port}"), stream).ok().map(|(s, _)| s)
+}
+
+/// A refused connection ends; it does not stay open, silent or served.
+fn assert_refused(socket: Option<WebSocket<TcpStream>>) {
+    let Some(mut socket) = socket else { return };
+    match socket.read() {
+        Ok(Message::Close(_)) => {}
+        Ok(other) => panic!("the connection over the limit is served: {other:?}"),
+        Err(tungstenite::Error::Io(e))
+            if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) =>
+        {
+            panic!("the connection over the limit stays open")
+        }
+        Err(_) => {}
+    }
+}
+
+#[test]
+fn a_websocket_connection_over_32_is_refused_and_a_departure_frees_the_place() {
+    let dispatch: WsDispatch = Arc::new(|_pkt, _from| {});
+    let clients = WsClients::new();
+    let addr = ws::serve("127.0.0.1:0", clients.clone(), dispatch, vec![]).unwrap();
+    let mut held: Vec<_> = (0..MAX_CLIENTS).map(|_| connect(addr.port())).collect();
+    wait_until("32 clients registered", || clients.client_count() == MAX_CLIENTS);
+
+    for _ in 0..2 {
+        assert_refused(try_connect(addr.port()));
+    }
+    clients.broadcast(&encode(OscMessage { addr: "/still".into(), args: vec![] }));
+    for socket in &mut held {
+        assert_eq!(heard(socket).addr, "/still", "the clients already there are served");
+    }
+
+    let mut leaving = held.pop().unwrap();
+    leaving.close(None).unwrap();
+    while leaving.read().is_ok() {}
+    drop(leaving);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(mut socket) = try_connect(addr.port()) {
+            std::thread::sleep(Duration::from_millis(20));
+            clients.broadcast(&encode(OscMessage { addr: "/welcome".into(), args: vec![] }));
+            if matches!(socket.read(), Ok(Message::Binary(_))) {
+                return;
+            }
+        }
+        assert!(Instant::now() < deadline, "the place of the client that left is not given back");
+    }
+}
+
+#[test]
+fn connections_still_in_their_handshake_count_in_the_32() {
+    let dispatch: WsDispatch = Arc::new(|_pkt, _from| {});
+    let addr = ws::serve("127.0.0.1:0", WsClients::new(), dispatch, vec![]).unwrap();
+    let _silent: Vec<_> = (0..MAX_CLIENTS).map(|_| TcpStream::connect(addr).unwrap()).collect();
+    assert_refused(try_connect(addr.port()));
+}
+
 // ---- Origin check: a site open in the browser must not reach the bridge ----
 
 #[test]

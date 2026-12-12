@@ -16,8 +16,10 @@
 //! forward reaching the synth's target proves every message sent before it has
 //! been handled, so an absence is judged without guessing a delay.
 
+use osc_bridge::orchestrator::Orchestrator;
 use rosc::{OscMessage, OscPacket, OscType};
 use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::path::Path;
 use std::time::{Duration, Instant};
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message, WebSocket};
@@ -394,4 +396,89 @@ fn a_device_without_sources_keeps_working_and_a_link_to_its_addresses_is_accepte
     assert!(forward_of(&got, "/fx/vol").is_some(), "the file's link still follows: {got:?}");
     let e = add(&rig, "/ctl/nothing", "/synth/vol", None);
     assert_eq!(e.addr, "/bridge/link/error", "the sourced device's addresses are still judged: {e:?}");
+}
+
+// ---- the table holds at most 256 links, those of the file included ----
+
+/// `n` file links besides the three every rig starts with (the two of `start` and the rig's own).
+fn file_links(n: usize) -> String {
+    (0..n).map(|i| format!("[[routes]]\nfrom = \"/ctl/extra{i}\"\nto = \"/synth/extra{i}\"\n")).collect()
+}
+
+#[test]
+fn an_addition_beyond_256_links_is_refused_and_a_removal_frees_the_place() {
+    let rig = start(&file_links(252), None); // 255 links
+    let r = add(&rig, "/ctl/wheel", "/synth/a", None);
+    assert_eq!(r.addr, "/bridge/link/added", "the 256th link fits: {r:?}");
+    for to in ["/synth/b", "/synth/c"] {
+        let r = add(&rig, "/ctl/wheel", to, None);
+        assert_eq!(r.addr, "/bridge/link/error", "a 257th link: {r:?}");
+        assert!(!text(&r).is_empty(), "the refusal says why");
+    }
+    let got = forwards_after(&rig, "/ctl/wheel", vec![f(1.0)]);
+    assert!(forward_of(&got, "/fx/a").is_some(), "{got:?}");
+    assert!(forward_of(&got, "/fx/b").is_none(), "a refused link is not followed: {got:?}");
+
+    assert_eq!(remove(&rig, "/ctl/wheel", "/synth/a").addr, "/bridge/link/removed");
+    assert_eq!(add(&rig, "/ctl/wheel", "/synth/b", None).addr, "/bridge/link/added");
+    assert_eq!(add(&rig, "/ctl/wheel", "/synth/c", None).addr, "/bridge/link/error", "full again");
+}
+
+#[test]
+fn the_links_of_the_file_count_in_the_256_and_removing_one_frees_a_place() {
+    let rig = start(&file_links(253), None); // 256 links, all from the file
+    let r = add(&rig, "/ctl/wheel", "/synth/a", None);
+    assert_eq!(r.addr, "/bridge/link/error", "{r:?}");
+    assert_eq!(remove(&rig, "/ctl/extra7", "/synth/extra7").addr, "/bridge/link/removed");
+    assert_eq!(add(&rig, "/ctl/wheel", "/synth/a", None).addr, "/bridge/link/added");
+}
+
+#[test]
+fn a_configuration_declaring_more_than_256_links_is_refused_at_start() {
+    let dir = crate::common::temp("too-many-links");
+    let toml = dir.path().join("bridge.toml");
+    let card = dir.path().join("synth.json");
+    std::fs::write(&card, device_json("/synth", 9, &["vol"], true)).unwrap();
+    std::fs::write(&toml, format!("[osc]\nbind = \"127.0.0.1:0\"\n\n[[devices]]\nspec = \"{}\"\n\n{}",
+        card.display().to_string().replace('\\', "\\\\"), file_links(257))).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let result = Orchestrator::run(&toml, |spec: &Path| Ok(spec.to_path_buf()));
+        let _ = tx.send(result.map(|()| "returned without an error".to_string()).unwrap_or_else(|e| format!("{e:#}")));
+    });
+    // A start that is not refused serves forever: the deadline ends the wait.
+    let error = rx.recv_timeout(DEADLINE).expect("the start is refused");
+    assert!(error.contains("256"), "the error says the limit: {error}");
+}
+
+// ---- judging a chain does not enumerate every path ----
+
+/// An orchestrator whose file links sixteen addresses of one device to each other (240 links).
+fn start_complete_set() -> Rig {
+    let target = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = target.local_addr().unwrap().port();
+    let routes: String = (0..16)
+        .flat_map(|a| (0..16).filter(move |b| *b != a).map(move |b| (a, b)))
+        .map(|(a, b)| format!("[[routes]]\nfrom = \"/k/n{a}\"\nto = \"/k/n{b}\"\n"))
+        .collect();
+    let started = crate::common::orchestrator_rig::start_orchestrator("complete-links", |_osc_port, dir| {
+        let k = dir.join("k.json");
+        std::fs::write(&k, format!(r#"{{ "device": {{ "name": "K", "vendor": "Test", "osc_prefix": "/k", "kind": "software",
+            "transport": {{ "kind": "osc", "host": "127.0.0.1", "port": {port}, "passthrough_prefix": "" }} }} }}"#)).unwrap();
+        (String::new(), format!("[[devices]]\nspec = \"{}\"\n{routes}", k.display().to_string().replace('\\', "\\\\")))
+    });
+    Rig { orch: started.orch, synth_target: target, _started: started }
+}
+
+#[test]
+fn a_link_prolonging_a_densely_linked_set_is_refused_as_too_long_without_stalling_the_bridge() {
+    // Downstream of the set, then upstream of it.
+    for (from, to) in [("/k/n0", "/k/new"), ("/k/new", "/k/n0")] {
+        let rig = start_complete_set();
+        let r = add(&rig, from, to, None);
+        assert_eq!(r.addr, "/bridge/link/error", "{from} -> {to}: {r:?}");
+        assert!(text(&r).contains("chain"), "refused for the chain: {}", text(&r));
+        let next = remove(&rig, "/k/none", "/k/nothing");
+        assert_eq!(next.addr, "/bridge/link/error", "the next message is handled: {next:?}");
+    }
 }

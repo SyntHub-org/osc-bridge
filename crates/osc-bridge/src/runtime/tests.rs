@@ -207,3 +207,88 @@ fn a_midi_send_fault_with_no_read_in_progress_goes_to_the_declared_clients_alone
     midi_send_fault(&send_osc, "port gone");
     assert_eq!(declared.lock().unwrap().len(), 1);
 }
+
+// ---- a WebSocket client that reads a parameter hears the answer once ----
+
+type Ws = tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>;
+
+fn ws_next(ws: &mut Ws) -> OscMessage {
+    loop {
+        if let tungstenite::Message::Binary(b) = ws.read().expect("a frame") {
+            match rosc::decoder::decode_udp(&b).unwrap().1 {
+                OscPacket::Message(m) => return m,
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+}
+
+/// Two WebSocket clients on the bridge's own wiring (what it broadcasts reaches every client,
+/// what it answers goes by `ws_reply_to`). The first `readers` of them read the pan, then
+/// `device` speaks; gives, per client, how many messages at `addr` it heard.
+fn heard_by_each_client(readers: usize, addr: &str, device_speaks: impl Fn(&DeviceDispatch, &SendOsc)) -> [usize; 2] {
+    let dev = device(r#","sysex":{"header":[240,67],"footer":[247]},
+        "params":{"value_type":"u7","set_frame":[{"arg":"p"},{"arg":"val"}],"get_frame":[{"arg":"p"}],
+        "entries":[{"osc":"/out/pan","pr":0,"p":9,"c":0,"r":0,"range":[0,127]}]},
+        "replies":[{"match_frame":[9,{"capture":"v"}],"emit_osc":"/n/out/pan","emit_args":[{"capture":"v"}]}]"#);
+    let (tx, rx) = bounded::<crate::programs::Paced>(8);
+    let st = Arc::new(DeviceDispatch::build(dev, tx));
+    let clients = crate::ws::WsClients::new();
+    let all = clients.clone();
+    let send_osc: SendOsc = Arc::new(move |m| all.broadcast(&rosc::encoder::encode(&OscPacket::Message(m)).unwrap()));
+    let reply_to = ws_reply_to(Some(clients.clone()));
+    let (state, send) = (st.clone(), send_osc.clone());
+    let dispatch: crate::ws::WsDispatch = Arc::new(move |pkt, from| dispatch_packet_to_device(&state, pkt, &send, &reply_to, from));
+    let bound = crate::ws::serve("127.0.0.1:0", clients.clone(), dispatch, vec![]).unwrap();
+
+    let mut sockets: [Ws; 2] = std::array::from_fn(|_| {
+        let (ws, _) = tungstenite::connect(format!("ws://{bound}")).unwrap();
+        if let tungstenite::stream::MaybeTlsStream::Plain(s) = ws.get_ref() {
+            s.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+        }
+        ws
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while clients.client_count() < 2 {
+        assert!(std::time::Instant::now() < deadline, "both clients register");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let get = OscMessage { addr: "/n/param/get".into(), args: [0, 9, 0, 0].map(OscType::Int).to_vec() };
+    for ws in sockets.iter_mut().take(readers) {
+        let bytes = rosc::encoder::encode(&OscPacket::Message(get.clone())).unwrap();
+        ws.send(tungstenite::Message::Binary(bytes.into())).unwrap();
+        rx.recv_timeout(std::time::Duration::from_secs(5)).expect("the read is sent to the device");
+    }
+
+    device_speaks(&st, &send_osc);
+    send_osc(OscMessage { addr: "/marker".into(), args: vec![] });
+
+    sockets.map(|mut ws| {
+        let mut count = 0;
+        loop {
+            match ws_next(&mut ws).addr {
+                a if a == "/marker" => return count,
+                a if a == addr => count += 1,
+                _ => {}
+            }
+        }
+    })
+}
+
+#[test]
+fn each_websocket_client_hears_the_answer_to_a_read_once() {
+    for readers in [1, 2] {
+        let heard = heard_by_each_client(readers, "/n/out/pan", |st, send_osc| {
+            handle_midi_in(&[0xF0, 0x43, 9, 64, 0xF7], &st.device, send_osc, &st.routes, &st.scripts)
+        });
+        assert_eq!(heard, [1, 1], "{readers} reader(s)");
+    }
+}
+
+#[test]
+fn each_websocket_client_hears_the_midi_out_fault_of_a_read_once() {
+    for readers in [1, 2] {
+        let heard = heard_by_each_client(readers, "/bridge/fault", |_, send_osc| midi_send_fault(send_osc, "port gone"));
+        assert_eq!(heard, [1, 1], "{readers} reader(s)");
+    }
+}

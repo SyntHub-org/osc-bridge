@@ -8,7 +8,10 @@
 //! Semantics: a connected WS client is equivalent to a dynamic `--osc-client`
 //! — it receives every outbound message the bridge broadcasts (decoded MIDI-in,
 //! SysEx replies, `/bridge/status` responses), and every binary frame it sends
-//! goes through the exact same dispatch as OSC received over UDP.
+//! goes through the exact same dispatch as OSC received over UDP. What answers
+//! one client alone (its faults, its `/bridge/done`) reaches that client only.
+//! At most 32 connections are held at once, a handshake in progress included;
+//! one more is closed.
 //!
 //! Origin check: a browser sends the page's origin with the handshake, and
 //! any site open in that browser could otherwise reach the bridge. Accepted:
@@ -22,6 +25,7 @@
 //! both directions over a single socket: a short read timeout (1 ms) bounds
 //! the added latency for outbound frames queued by `broadcast`.
 
+use crate::places::Places;
 use anyhow::{anyhow, bail, Context, Result};
 use crossbeam_channel::{bounded, Receiver, Sender, TrySendError};
 use rosc::OscPacket;
@@ -55,7 +59,15 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// already-encoded OSC packet out to every live connection.
 #[derive(Clone, Default)]
 pub struct WsClients {
-    senders: Arc<Mutex<Vec<Sender<Vec<u8>>>>>,
+    senders: Arc<Mutex<Vec<Client>>>,
+}
+
+/// A registered client: its TCP peer address and its outbound queue.
+type Client = (SocketAddr, Sender<Vec<u8>>);
+
+/// Queue `bytes` on `tx`; false once the connection is gone.
+fn queue(tx: &Sender<Vec<u8>>, bytes: &[u8]) -> bool {
+    !matches!(tx.try_send(bytes.to_vec()), Err(TrySendError::Disconnected(_)))
 }
 
 impl WsClients {
@@ -80,17 +92,21 @@ impl WsClients {
     /// keep their connection.
     pub fn broadcast(&self, bytes: &[u8]) {
         let Ok(mut g) = self.senders.lock() else { return };
-        g.retain(|tx| match tx.try_send(bytes.to_vec()) {
-            Ok(()) => true,
-            Err(TrySendError::Full(_)) => true,
-            Err(TrySendError::Disconnected(_)) => false,
-        });
+        g.retain(|(_, tx)| queue(tx, bytes));
     }
 
-    fn register(&self) -> Receiver<Vec<u8>> {
+    /// Queue `bytes` to the client connected from `peer`, and to no other.
+    pub(crate) fn send_to(&self, peer: SocketAddr, bytes: &[u8]) {
+        let Ok(g) = self.senders.lock() else { return };
+        for (_, tx) in g.iter().filter(|(p, _)| *p == peer) {
+            queue(tx, bytes);
+        }
+    }
+
+    fn register(&self, peer: SocketAddr) -> Receiver<Vec<u8>> {
         let (tx, rx) = bounded(OUTBOUND_QUEUE);
         if let Ok(mut g) = self.senders.lock() {
-            g.push(tx);
+            g.push((peer, tx));
         }
         rx
     }
@@ -104,12 +120,16 @@ pub fn serve(bind: &str, clients: WsClients, dispatch: WsDispatch, allowed_origi
     let local = listener.local_addr()?;
     let allowed = Arc::new(allowed_origins);
     std::thread::spawn(move || {
+        let places = Places::default();
         for stream in listener.incoming() {
             let Ok(stream) = stream else { continue };
+            // No place left: the connection is dropped, which closes it.
+            let Some(place) = places.take() else { continue };
             let clients = clients.clone();
             let dispatch = dispatch.clone();
             let allowed = allowed.clone();
             std::thread::spawn(move || {
+                let _place = place;
                 if let Err(e) = handle_conn(stream, clients, dispatch, &allowed) {
                     eprintln!("WS conn: {e}");
                 }
@@ -171,7 +191,7 @@ fn handle_conn(stream: TcpStream, clients: WsClients, dispatch: WsDispatch, allo
     };
     ws.get_ref().set_read_timeout(Some(READ_TIMEOUT))?;
 
-    let rx = clients.register();
+    let rx = clients.register(peer);
     eprintln!("WS +client {peer}");
     let outcome = conn_loop(&mut ws, &rx, peer, &dispatch);
     eprintln!("WS -client {peer}");

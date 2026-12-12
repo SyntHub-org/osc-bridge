@@ -753,6 +753,12 @@ fn note_read(send_osc: &SendOsc, reply_to: &ReplyTo, from: SocketAddr) {
     reads.push(PendingRead { bridge, from, reply_to: reply_to.clone(), at: now });
 }
 
+thread_local! {
+    /// Set while `tell_askers` runs: its message goes to every WebSocket client by the broadcast
+    /// that follows, so the route back to one of them stays silent.
+    static TELLING_ASKERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Sends `m` to the author of each read still in progress on this bridge.
 fn tell_askers(send_osc: &SendOsc, m: &OscMessage) {
     let bridge = bridge_key(send_osc);
@@ -762,7 +768,9 @@ fn tell_askers(send_osc: &SendOsc, m: &OscMessage) {
         reads.retain(|r| now.duration_since(r.at) < READ_WINDOW);
         reads.iter().filter(|r| r.bridge == bridge).map(|r| (r.from, r.reply_to.clone())).collect()
     };
+    TELLING_ASKERS.set(true);
     for (from, reply_to) in askers { reply_to(from, m.clone()); }
+    TELLING_ASKERS.set(false);
 }
 
 /// A MIDI port that refuses a frame: the frame has left its sender's message, so the fault
@@ -1024,10 +1032,12 @@ pub(crate) fn udp_reply_to(sock: UdpSocket) -> ReplyTo {
     })
 }
 
-/// The route back to a WebSocket peer: the WebSocket broadcast (no per-peer channel).
+/// The route back to a WebSocket peer: its own connection.
 pub(crate) fn ws_reply_to(clients: Option<crate::ws::WsClients>) -> ReplyTo {
-    Arc::new(move |_, m| {
-        if let (Some(w), Ok(bytes)) = (&clients, rosc::encoder::encode(&OscPacket::Message(m))) { w.broadcast(&bytes); }
+    Arc::new(move |to, m| {
+        // What the askers of a read are told is broadcast too: a WebSocket client has it there.
+        if TELLING_ASKERS.get() { return; }
+        if let (Some(w), Ok(bytes)) = (&clients, rosc::encoder::encode(&OscPacket::Message(m))) { w.send_to(to, &bytes); }
     })
 }
 
@@ -1975,13 +1985,22 @@ pub fn send_osc_to_target(sock: &UdpSocket, target: SocketAddr, msg: &OscMessage
     }
 }
 
+/// Relays what the device of `dev` says on its reply port; a datagram from another address than
+/// the device's `transport.host` is dropped. Its port is not judged: a device answers from one of its choosing.
 pub fn run_osc_reply_loop(sock: UdpSocket, dev: Arc<Device>, send_osc: SendOsc) {
+    let host = dev.device.transport.as_ref().and_then(|t| t.host.as_deref()).unwrap_or("127.0.0.1");
+    // The reading of the host that gives the address the bridge sends to.
+    let Ok(device) = format!("{host}:0").parse::<SocketAddr>() else {
+        eprintln!("OSC reply: {host} is not an address, no reply is relayed");
+        return;
+    };
     let mut buf = [0u8; 65536];
     loop {
-        let (n, _from) = match sock.recv_from(&mut buf) {
+        let (n, from) = match sock.recv_from(&mut buf) {
             Ok(p) => p,
             Err(e) => { eprintln!("OSC reply recv: {e}"); continue; }
         };
+        if from.ip() != device.ip() { continue; }
         match rosc::decoder::decode_udp(&buf[..n]) {
             Ok((_, pkt)) => handle_osc_reply_packet(pkt, &dev, &send_osc),
             Err(e) => eprintln!("OSC reply decode err: {e}"),
