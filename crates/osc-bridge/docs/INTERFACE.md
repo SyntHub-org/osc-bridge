@@ -38,7 +38,7 @@ The application offers three published surfaces: its command line, its MCP tools
 
 ## The driver format
 
-osc-bridge reads and writes Open Synth Descriptors (OSD) 0.7, through the `osd` reader, pinned to a commit of the 0.7 candidate.
+osc-bridge reads and writes Open Synth Descriptors (OSD) 0.7, through the `osd` reader published on crates.io.
 
 - **One conversion.** Every driver and profile, from a file, a folder, the cache or the service, is converted to 0.7 (`osd::convert_to`) before it is read and resolved. The file kept on disk stays as it was received.
 - **A refused document.** A document the converter or the reader refuses is an error naming the file and `osd`'s fault: when it is loaded; when the index is built, one line per refused file on the standard error; and as the answer of every device tool that names its `maker/name` id. `list_devices` leaves it out. When the service gives a refused document and the cache holds an earlier copy that reads, that copy is served, and the refusal goes to the standard error.

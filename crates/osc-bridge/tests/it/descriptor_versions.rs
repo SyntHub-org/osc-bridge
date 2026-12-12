@@ -129,6 +129,85 @@ fn building_the_index_says_one_line_per_refused_file_on_the_standard_error() {
     assert!(!said.contains("acme/good"), "{said}");
 }
 
+// ---- drafts -----------------------------------------------------------------
+
+const D08: &str = "https://w3id.org/osd/0.8/device.schema.json";
+const P08: &str = "https://w3id.org/osd/0.8/profile.schema.json";
+
+fn sheet_of(schema: &str) -> String {
+    format!(r#"{{"$schema":"{schema}","device":{{"name":"Next","vendor":"Acme","osc_prefix":"/next"}},
+        "cc_params":{{"entries":[{{"osc":"/a","ways":[{{"ctrlType":"cc","ctrlIndex":[7]}}]}}]}}}}"#)
+}
+
+/// The fault `osd` gives for `text`, in the file `id`.
+fn unread(id: &str, text: &str, kind: osd::Kind) -> String {
+    let mut fault = osd::read(text, kind).expect_err("osd does not read it");
+    assert_eq!((fault.kind, fault.pointer.as_str()), (osd::FaultKind::UnreadVersion, "/$schema"), "{fault}");
+    fault.file.get_or_insert_with(|| id.to_string());
+    fault.to_string()
+}
+
+/// After the whole fault, what osc-bridge reads and what the person can do.
+fn says_what_is_read(said: &str, fault: &str) {
+    let at = said.find(fault).unwrap_or_else(|| panic!("the whole fault of osd, {fault:?}, is in {said:?}"));
+    let after = &said[at + fault.len()..];
+    for word in ["osc-bridge", "0.7", "draft", "option", "profile"] {
+        assert!(after.contains(word), "{word:?} after the fault: {after:?}");
+    }
+}
+
+#[test]
+fn a_draft_sheet_is_refused_saying_that_osc_bridge_reads_osd_up_to_0_7() {
+    let root = temp("versions-draft");
+    let text = sheet_of(D08);
+    files(root.path(), &[("acme/next.json", &text)]);
+    let path = root.path().join("acme/next.json");
+    let fault = unread("acme/next", &text, osd::Kind::Device);
+    for (way, refused) in [("load", load(&path)), ("read_own", osc_bridge::device::read_own(&path))] {
+        let error = refused.expect_err(way);
+        assert!(error.chain().any(|cause| cause.is::<osd::Fault>()), "{way} keeps the fault of osd: {error:#}");
+        let said = format!("{error:#}");
+        assert!(said.contains("next.json"), "{way}: {said}");
+        says_what_is_read(&said, &fault);
+    }
+}
+
+#[test]
+fn a_0_7_sheet_whose_maker_profile_is_a_draft_is_refused_naming_the_profile() {
+    let root = temp("versions-draft-profile");
+    let profile = format!(r#"{{"$schema":"{P08}","identity":{{"reply":[240,126]}}}}"#);
+    let device = format!(r#"{{"$schema":"{D07}","device":{{"name":"Box","vendor":"Acme","osc_prefix":"/box"}},
+        "identity":{{"profile":"acme"}}}}"#);
+    files(root.path(), &[("acme/_profile.json", &profile), ("acme/box.json", &device)]);
+    let said = format!("{:#}", load(root.path().join("acme/box.json")).expect_err("the profile is a draft"));
+    assert!(said.contains("_profile") || said.contains("acme: /$schema"), "the profile is named: {said}");
+    let fault = unread("acme/_profile", &profile, osd::Kind::Profile);
+    let (_, fault_without_file) = fault.split_once(": ").unwrap();
+    says_what_is_read(&said, fault_without_file);
+}
+
+#[test]
+fn a_fault_other_than_an_unread_version_says_nothing_of_drafts() {
+    let root = catalogue();
+    for file in ["dup", "flat"] {
+        let said = format!("{:#}", load(root.path().join(format!("acme/{file}.json"))).expect_err(file));
+        assert!(!said.contains("draft"), "{said}");
+    }
+}
+
+#[test]
+fn a_draft_sheet_of_the_service_is_refused_by_the_tools_with_the_file_and_the_fault() {
+    let dir = temp("versions-service-draft");
+    let (server_dir, cache) = (dir.path().join("server"), dir.path().join("cache"));
+    let text = sheet_of(D08);
+    files(&server_dir, &[("acme/next.json", &text)]);
+    let server = FakeSynthHub::start(&server_dir, None);
+    let replies = mcp_session(&server.base, &cache, &[tool_call(1, "list_routes", json!({ "device": "acme/next" }))]);
+    assert_eq!(replies[0]["result"]["isError"], json!(true), "{}", replies[0]);
+    let said = replies[0]["result"]["content"].as_array().unwrap().iter().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n");
+    says_what_is_read(&said, &unread("acme/next", &text, osd::Kind::Device));
+}
+
 // ---- the cache and the service ----------------------------------------------
 
 #[test]

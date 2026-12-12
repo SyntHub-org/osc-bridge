@@ -185,12 +185,12 @@ impl ScriptEngine {
             .map_err(|e| anyhow!("set u7_clamp: {e}"))?;
         ob.set("checksum_xor", lua.create_function(|_, t: Vec<i64>| {
             let bytes: Vec<u8> = t.iter().map(|b| (*b & 0xFF) as u8).collect();
-            Ok(i64::from(crate::frame::checksum_byte(osd::Algorithm::Xor7, &bytes)))
+            Ok(crate::frame::checksum_byte(osd::Algorithm::Xor7, &bytes).map(i64::from))
         }).map_err(|e| anyhow!("checksum_xor: {e}"))?)
             .map_err(|e| anyhow!("set checksum_xor: {e}"))?;
         ob.set("checksum_sum", lua.create_function(|_, t: Vec<i64>| {
             let bytes: Vec<u8> = t.iter().map(|b| (*b & 0xFF) as u8).collect();
-            Ok(i64::from(crate::frame::checksum_byte(osd::Algorithm::Sum7, &bytes)))
+            Ok(crate::frame::checksum_byte(osd::Algorithm::Sum7, &bytes).map(i64::from))
         }).map_err(|e| anyhow!("checksum_sum: {e}"))?)
             .map_err(|e| anyhow!("set checksum_sum: {e}"))?;
         ob.set("log", lua.create_function(|_, s: String| {

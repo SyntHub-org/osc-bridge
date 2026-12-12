@@ -56,8 +56,8 @@ fn lua_checksum_helpers_give_the_byte_of_frame_checksum_byte() {
     ];
     for bytes in inputs {
         let ints: Vec<i64> = bytes.iter().map(|b| i64::from(*b)).collect();
-        assert_eq!(lua("ob.checksum_xor", &ints), i64::from(checksum_byte(Algorithm::Xor7, bytes)), "xor of {bytes:02X?}");
-        assert_eq!(lua("ob.checksum_sum", &ints), i64::from(checksum_byte(Algorithm::Sum7, bytes)), "sum of {bytes:02X?}");
+        assert_eq!(lua("ob.checksum_xor", &ints), i64::from(checksum_byte(Algorithm::Xor7, bytes).unwrap()), "xor of {bytes:02X?}");
+        assert_eq!(lua("ob.checksum_sum", &ints), i64::from(checksum_byte(Algorithm::Sum7, bytes).unwrap()), "sum of {bytes:02X?}");
     }
 }
 

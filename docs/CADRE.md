@@ -8,7 +8,7 @@
 
 - **R2** The lots the circuit integrates on main, each judged green by the CI of its branch.
 - **R3** The owner's word for a release: a version number and its line in the changelog.
-- **R4** The `osd` reader and `osd-formats`, pinned to one commit of the OSD repository.
+- **R4** The `osd` reader and `osd-formats`, each at one version published on crates.io.
 
 ## Returns
 

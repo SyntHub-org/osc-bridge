@@ -60,7 +60,7 @@ impl Checksum {
 
     /// The checksum byte of `written`, the message so far (nothing after the
     /// checksum, never the closing F7). Refused when it does not fit in the 7
-    /// bits of a MIDI data byte (`sum8`).
+    /// bits of a MIDI data byte (`sum8`), or holds two bytes (`sum14`).
     pub fn compute(&self, written: &[u8]) -> Result<u8> {
         let end = match self.length {
             Some(l) => self.from.checked_add(l).filter(|e| *e <= written.len())
@@ -70,7 +70,9 @@ impl Checksum {
         let covered = written.get(self.from..end)
             .filter(|c| !c.is_empty())
             .ok_or_else(|| anyhow!("{}: offset {} is past the {} bytes written", self.describe(), self.from, written.len()))?;
-        let byte = checksum_byte(self.algorithm, covered);
+        let Some(byte) = checksum_byte(self.algorithm, covered) else {
+            bail!("{}: the checksum holds two bytes, a frame takes one", self.describe());
+        };
         if byte > 0x7F {
             bail!("{}: the checksum is {byte}, which does not fit in the 7 bits of a MIDI data byte", self.describe());
         }
@@ -167,13 +169,18 @@ fn algorithm_name(a: Algorithm) -> &'static str {
         Algorithm::Sum7 => "sum7",
         Algorithm::Xor7 => "xor7",
         Algorithm::Sum8 => "sum8",
+        Algorithm::Sum14 => "sum14",
     }
 }
 
 /// The checksum byte of `bytes`, as the `osd` reader computes it: on 7 bits,
-/// except `sum8`, on 8 bits.
-pub fn checksum_byte(algorithm: Algorithm, bytes: &[u8]) -> u8 {
-    algorithm.of(bytes)
+/// except `sum8`, on 8 bits. None for an algorithm whose sum holds more than one
+/// byte (`sum14`).
+pub fn checksum_byte(algorithm: Algorithm, bytes: &[u8]) -> Option<u8> {
+    match algorithm.of(bytes)[..] {
+        [byte] => Some(byte),
+        _ => None,
+    }
 }
 
 /// The checksums no frame could compute, one line each (nothing refuses a

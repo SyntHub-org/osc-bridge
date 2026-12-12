@@ -21,6 +21,15 @@ is tracked explicitly under each release.
 - The `private` list of `settings.toml` does not hide a port from the relay; `PRIVACY.md` and the comments of that
   file say so.
 
+### Changed — Open Synth Descriptors is read by the published `osd` 0.7.0
+
+`osd` and `osd-formats` come from crates.io in 0.7.0 (they were pinned to revision `602a0fd` of the OSD repository). osc-bridge still reads and writes OSD 0.7. What changes for you:
+
+- A sound transfer in `bits7_lsb_first` whose coded length the coding does not produce (remainder 1 modulo 8) is now refused, with an error naming the file and the fault.
+- `in_data` or `values` on a place of a program number after the first is now refused.
+- A draft 0.8 sheet, or a 0.7 sheet whose maker profile is a draft 0.8, is refused. The error names the file and the fault, then says that osc-bridge reads OSD up to 0.7, has no option to read a draft, and that a 0.7 version of the sheet or profile is needed.
+- A frame a program builds with the `sum14` checksum (OSD 0.8, two bytes) is refused and nothing is sent. In the library, `checksum_byte` now returns `Option<u8>`.
+
 ### Changed — the Windows binary is started under Wine before the release leaves
 
 - `scripts/release.sh` runs the cross-built Windows binary under Wine (version request, then a minimal offline MCP session) before the deposit; a binary that does not start blocks the release and nothing is deposited.

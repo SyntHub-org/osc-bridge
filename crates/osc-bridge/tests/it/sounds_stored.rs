@@ -259,6 +259,35 @@ fn a_backup_of_a_device_with_transfers_of_one_message_keeps_only_those() {
 }
 
 #[test]
+fn a_sound_in_bits7_is_read_only_at_a_coded_length_that_the_coding_produces() {
+    let load = |coded: usize| {
+        let root = crate::common::temp("bits7");
+        let frame: Vec<String> = ["240".to_string(), "125".to_string()]
+            .into_iter()
+            .chain(std::iter::repeat_n("\"any\"".to_string(), coded))
+            .chain(["247".to_string()])
+            .collect();
+        let text = format!(
+            r#"{{"$schema":"https://w3id.org/osd/0.7/device.schema.json",
+            "device":{{"name":"Box","vendor":"Acme","osc_prefix":"/box"}},
+            "sound_transfers":[{{"id":"voice","carries":"sound","match_frame":[{}],
+            "elements":{{"data":{{"from":2,"length":{coded},"coding":"bits7_lsb_first"}}}}}}]}}"#,
+            frame.join(",")
+        );
+        crate::common::files(root.path(), &[("acme/box.json", &text)]);
+        osc_bridge::device::load(root.path().join("acme/box.json"))
+    };
+    for coded in [2, 7, 8, 10, 16] {
+        load(coded).unwrap_or_else(|e| panic!("{coded} coded bytes: {e:#}"));
+    }
+    for coded in [1, 9, 17] {
+        let said = format!("{:#}", load(coded).expect_err(&format!("{coded} coded bytes")));
+        assert!(said.contains("box.json"), "{coded}: {said}");
+        assert!(said.contains("/sound_transfers/0/elements/data: BadValue"), "{coded}: {said}");
+    }
+}
+
+#[test]
 fn a_transfer_is_recognised_and_readdressed_whatever_the_value_at_each_place_of_its_program_number() {
     let single = r#"{"id":"slot","carries":"sound","match_frame":[240,67,"any",0,0,"any",0,247],
         "elements":{"channel":{"from":2,"length":1},"program_number":{"from":3,"length":1},"data":{"from":5,"length":1}}}"#;

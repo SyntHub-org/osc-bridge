@@ -20,6 +20,13 @@ fn converted(id: &str, text: &str) -> Result<String, osd::Fault> {
     let kind = if profile { osd::Kind::Profile } else { osd::Kind::Device };
     osd::convert_to(text, kind, VERSION).map_err(|mut fault| {
         fault.file.get_or_insert_with(|| id.to_string());
+        // `osd` opens drafts on request only, and the engine never asks.
+        if fault.kind == osd::FaultKind::UnreadVersion {
+            fault.rule.push_str(&format!(
+                ". osc-bridge reads OSD up to {} and has no option to read a draft: a {0} version of the sheet or profile is needed",
+                VERSION.name()
+            ));
+        }
         fault
     })
 }

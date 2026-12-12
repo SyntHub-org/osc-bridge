@@ -769,8 +769,9 @@ dependencies = [
 
 [[package]]
 name = "osd"
-version = "0.6.0"
-source = "git+https://gitlab.com/roomi-fields/open-synth-descriptors?rev=602a0fd82cd6500aba845db643c982a541079828#602a0fd82cd6500aba845db643c982a541079828"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bf5fd497caec7f01bb808d882504df8d58d0626235a567ee33807a6297108efe"
 dependencies = [
  "regex-syntax",
  "serde_json",
@@ -779,8 +780,9 @@ dependencies = [
 
 [[package]]
 name = "osd-formats"
-version = "0.6.0"
-source = "git+https://gitlab.com/roomi-fields/open-synth-descriptors?rev=602a0fd82cd6500aba845db643c982a541079828#602a0fd82cd6500aba845db643c982a541079828"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d5e4a70f63f274137036ada8fabcd55dc7db7571b7152beb08549e61885daf8e"
 dependencies = [
  "osd",
  "serde_json",

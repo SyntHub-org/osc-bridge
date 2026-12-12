@@ -9,6 +9,7 @@ mod control_ways;
 mod descriptor_versions;
 mod emitted_bytes;
 mod port_rules;
+mod registry_dependencies;
 mod recognition_ties;
 mod preset_licence;
 mod possible_meanings;

@@ -22,7 +22,8 @@ use crate::common;
 
 use osc_bridge::recognition::probe_of;
 use osc_bridge::device::{full_osc_path, load as load_driver};
-use osc_bridge::frame::{build_message, Bindings};
+use osc_bridge::frame::{build_frame, build_message, checksum_byte, Bindings};
+use osd::Algorithm;
 use osc_bridge::programs;
 use osc_bridge::runtime::{encode, handle_midi_in, ScriptCell};
 use osc_bridge::routing::DynamicRoutes;
@@ -103,6 +104,33 @@ fn a_sum8_of_128_or_more_refuses_the_command_and_sends_nothing() {
         let frame = d.commands.as_ref().unwrap()[i].frame.as_ref().unwrap();
         assert!(build_message(frame, &Bindings::new()).is_err(), "{osc}: an error says the refusal");
     }
+}
+
+// ---- sum14 (OSD 0.8): two bytes, never sent as one ----
+
+#[test]
+fn checksum_byte_gives_the_byte_of_each_algorithm_of_one_byte_and_none_for_sum14() {
+    let bytes = [100u8, 100, 100];
+    for (algorithm, byte) in [(Algorithm::Twos7, 84), (Algorithm::Sum7, 44), (Algorithm::Xor7, 100), (Algorithm::Sum8, 44)] {
+        assert_eq!(checksum_byte(algorithm, &bytes), Some(byte), "{algorithm:?}");
+    }
+    for bytes in [&[][..], &[1, 2, 3], &[127; 200]] {
+        assert_eq!(checksum_byte(Algorithm::Sum14, bytes), None, "{bytes:?}");
+    }
+}
+
+#[test]
+fn a_frame_built_with_sum14_is_refused_naming_the_algorithm_and_nothing_is_sent() {
+    let mut d = sum8_device(&[("/a", &[1, 2, 3])]);
+    let frame = d.commands.as_mut().unwrap()[0].frame.as_mut().unwrap();
+    let at = frame.len() - 2;
+    frame[at] = osd::FrameToken::Part(osd::FramePart::Checksum { algorithm: Algorithm::Sum14, from: 1, length: None });
+    let frame = frame.clone();
+    for (way, built) in [("build_message", build_message(&frame, &Bindings::new())), ("build_frame", build_frame(&d, &frame, &Bindings::new()))] {
+        let said = format!("{:#}", built.expect_err(way));
+        assert!(said.contains("sum14"), "{way}: {said}");
+    }
+    assert!(command(&d, "/a").is_empty(), "no message leaves");
 }
 
 // ---- criterion 1, 5: one test per algorithm on a known message ----
