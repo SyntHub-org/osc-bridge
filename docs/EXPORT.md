@@ -41,9 +41,15 @@ declares nothing it receives is refused.
 A write may overwrite a file on the device, which is not read first: without
 `--yes` (`confirm_overwrite: true`) nothing is sent, and the format, the way,
 the path, the size and what the format could not carry are shown. A target that
-is not plugged in is refused before any message. A send that fails on the way
-says the step reached and the messages already sent; nothing is retried or
-undone. The library function is `osc_bridge::install::install`.
+is not plugged in is refused before any message. A reply is waited for as long as
+the descriptor declares, 1000 ms otherwise. A failure says the step reached and
+the messages already sent; nothing is retried. When the opening or the writing
+fails after the opening message has gone (no reply, a send refused, a message
+that cannot be built), the closing message is sent once, unless it needs a value
+the opening did not return; the error says whether it went, that the file may
+have stayed open when it did not, and, after a failure at the writing, that the
+file of the target is incomplete and to reinstall. The library function is
+`osc_bridge::install::install`.
 
 The library function is `osc_bridge::export::export(&device, format)`: it
 returns the document with the list of what the format could not carry. The

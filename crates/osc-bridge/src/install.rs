@@ -112,53 +112,98 @@ struct Facts<'a> {
     captured: &'a HashMap<String, String>,
 }
 
+/// How long a reply is waited for when the step declares no delay.
+const DEFAULT_REPLY_TIMEOUT_MS: i64 = 1000;
+
 fn play(steps: &[Step], path: &str, file: &[u8], port: &str, midi: &mut dyn Midi, clock: &mut dyn Clock, name: &str) -> Result<usize, String> {
-    let mut sent = 0usize;
-    let mut captured: HashMap<String, String> = HashMap::new();
-    for kind in [StepKind::Open, StepKind::Write, StepKind::Close] {
-        let step = steps.iter().find(|s| s.step == kind).ok_or_else(|| format!("{name}: no {} step", step_name(kind)))?;
-        let chunks: Vec<&[u8]> = if kind == StepKind::Write {
-            let n = step.chunk_bytes.unwrap_or(1).max(1) as usize;
-            file.chunks(n).collect()
-        } else {
-            vec![&[][..]]
-        };
-        for (i, chunk) in chunks.iter().enumerate() {
-            let offset = i * step.chunk_bytes.unwrap_or(0).max(0) as usize;
-            let facts = Facts { path, size: file.len(), offset, chunk, captured: &captured };
-            let message = build(step, &facts).map_err(|e| stopped(kind, name, sent, e))?;
-            midi.send(port, &[message], &format!("write {path} on {name}")).map_err(|e| stopped(kind, name, sent, e))?;
-            sent += 1;
-            if let Some(reply) = &step.reply {
-                let wait = Duration::from_millis(step.reply_timeout_ms.unwrap_or(0).max(0) as u64);
-                let got = midi.received(wait);
-                let mut found = None;
-                for (from, m) in &got {
-                    if from != port {
-                        continue;
-                    }
-                    if let Some(c) = recognise(reply, m).map_err(|e| stopped(kind, name, sent, e))? {
-                        found = Some(c);
-                        break;
-                    }
-                }
-                match found {
-                    Some(c) => captured.extend(c),
-                    None => return Err(stopped(kind, name, sent, format!("no reply within {} ms", wait.as_millis()))),
-                }
-            }
-            if let Some(ms) = step.delay_ms.filter(|ms| *ms > 0) {
-                clock.sleep(Duration::from_millis(ms as u64));
-            }
+    let mut run = Run { path, size: file.len(), port, midi, clock, name, sent: 0, captured: HashMap::new() };
+    for kind in [StepKind::Open, StepKind::Write] {
+        if let Err(why) = run.step(steps, kind, file) {
+            let failed = stopped(kind, name, run.sent, why);
+            // Nothing is open on the target while the open message has not gone.
+            return Err(if run.sent == 0 { failed } else { run.give_up(steps, kind, failed) });
         }
     }
-    Ok(sent)
+    run.step(steps, StepKind::Close, file).map_err(|why| stopped(StepKind::Close, name, run.sent, why))?;
+    Ok(run.sent)
 }
 
-/// The error of a send that fails on the way: the step reached and the
+/// One file write on its way to the target.
+struct Run<'a> {
+    path: &'a str,
+    size: usize,
+    port: &'a str,
+    midi: &'a mut dyn Midi,
+    clock: &'a mut dyn Clock,
+    name: &'a str,
+    /// The messages sent so far.
+    sent: usize,
+    /// What the replies gave.
+    captured: HashMap<String, String>,
+}
+
+impl Run<'_> {
+    fn step(&mut self, steps: &[Step], kind: StepKind, file: &[u8]) -> Result<(), String> {
+        let step = declared(steps, kind)?;
+        let chunk_bytes = step.chunk_bytes.unwrap_or(1).max(1) as usize;
+        let chunks: Vec<&[u8]> = if kind == StepKind::Write { file.chunks(chunk_bytes).collect() } else { vec![&[]] };
+        for (i, chunk) in chunks.iter().enumerate() {
+            self.send(step, i * chunk_bytes, chunk)?;
+            if let Some(reply) = &step.reply {
+                self.await_reply(reply, step.reply_timeout_ms)?;
+            }
+            if let Some(ms) = step.delay_ms.filter(|ms| *ms > 0) {
+                self.clock.sleep(Duration::from_millis(ms as u64));
+            }
+        }
+        Ok(())
+    }
+
+    fn send(&mut self, step: &Step, offset: usize, chunk: &[u8]) -> Result<(), String> {
+        let message = build(step, &Facts { path: self.path, size: self.size, offset, chunk, captured: &self.captured })?;
+        self.midi.send(self.port, &[message], &format!("write {} on {}", self.path, self.name))?;
+        self.sent += 1;
+        Ok(())
+    }
+
+    fn await_reply(&mut self, reply: &[ReplyToken], declared_ms: Option<i64>) -> Result<(), String> {
+        let wait = Duration::from_millis(declared_ms.unwrap_or(DEFAULT_REPLY_TIMEOUT_MS).max(0) as u64);
+        for (from, m) in self.midi.received(wait) {
+            if from != self.port {
+                continue;
+            }
+            if let Some(c) = recognise(reply, &m)? {
+                self.captured.extend(c);
+                return Ok(());
+            }
+        }
+        Err(format!("no reply within {} ms", wait.as_millis()))
+    }
+
+    /// After a failure at `kind`, the open message gone: send the close once, and
+    /// say in the error whether it went and what state the file may be in. A close
+    /// that cannot be built (it needs what the open did not return) is not sent.
+    fn give_up(&mut self, steps: &[Step], kind: StepKind, failed: String) -> String {
+        let close = declared(steps, StepKind::Close).and_then(|step| self.send(step, 0, &[]));
+        let mut said = match &close {
+            Ok(()) => format!("{failed}; the close message was sent"),
+            Err(why) => format!("{failed}; the close message did not go ({why}): the file may have stayed open on {}", self.name),
+        };
+        if kind == StepKind::Write {
+            said.push_str(&format!("; the file {} on {} is incomplete: reinstall it", self.path, self.name));
+        }
+        said
+    }
+}
+
+fn declared(steps: &[Step], kind: StepKind) -> Result<&Step, String> {
+    steps.iter().find(|s| s.step == kind).ok_or_else(|| format!("no {} step is declared", step_name(kind)))
+}
+
+/// The error of a step that fails on the way: the step reached and the
 /// messages already sent.
 fn stopped(kind: StepKind, name: &str, sent: usize, why: String) -> String {
-    format!("{} step of the file write on {name}: {why} ({sent} message(s) already sent, no retry, nothing undone)", step_name(kind))
+    format!("{} step of the file write on {name}: {why} ({sent} message(s) already sent, no retry)", step_name(kind))
 }
 
 /// The word a descriptor gives a step: `open`, `write`, `close`.

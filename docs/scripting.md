@@ -100,7 +100,14 @@ print(...)           -- goes to the log (standard error), never to standard outp
 - **Memory cap**: 1 MiB per Lua instance. Allocating past that aborts the
   script with an error.
 - **Timeout**: 10 ms hard deadline. An infinite loop is killed and the message
-  is dropped (the runtime logs a warning; it does not crash).
+  is dropped (the runtime logs a warning; it does not crash). It holds inside
+  `string.find`, `match`, `gmatch` and `gsub` too, which keep the patterns of
+  Lua 5.4.
+- **Table functions**: `table.move`, `insert`, `remove`, `sort` and `concat`
+  refuse more than 1,000,000 elements.
+- **What a script returns or gives `ob.json_encode`**: a table that holds
+  itself, more than 128 levels, more than 1,000,000 values or 4 MiB of text is
+  an error. A number with a whole value is written as an integer.
 - **One instance per device**, initialized lazily the first time a script is
   actually needed. Devices without scripts pay zero overhead.
 

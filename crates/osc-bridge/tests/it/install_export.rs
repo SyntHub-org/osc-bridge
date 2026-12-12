@@ -116,13 +116,17 @@ struct Bench {
     sent: Vec<(String, Vec<u8>)>,
     attempts: usize,
     fail_at: Option<usize>,
+    /// Every attempt from this one on is refused.
+    broken_from: Option<usize>,
+    /// How long each wait for a reply was asked to last.
+    waits: Vec<Duration>,
     deaf: bool,
     answer: fn(&[u8]) -> Option<Vec<u8>>,
 }
 
 impl Bench {
     fn new(ports: &[&str], answer: fn(&[u8]) -> Option<Vec<u8>>) -> Self {
-        Bench { ports: ports.iter().map(|p| p.to_string()).collect(), waiting: vec![], sent: vec![], attempts: 0, fail_at: None, deaf: false, answer }
+        Bench { ports: ports.iter().map(|p| p.to_string()).collect(), waiting: vec![], sent: vec![], attempts: 0, fail_at: None, broken_from: None, waits: vec![], deaf: false, answer }
     }
     fn messages(&self) -> Vec<Vec<u8>> {
         self.sent.iter().map(|(_, m)| m.clone()).collect()
@@ -136,7 +140,7 @@ impl Midi for Bench {
     fn send(&mut self, port: &str, messages: &[Vec<u8>], _why: &str) -> Result<(), String> {
         for m in messages {
             self.attempts += 1;
-            if self.fail_at == Some(self.attempts) {
+            if self.fail_at == Some(self.attempts) || self.broken_from.is_some_and(|n| self.attempts >= n) {
                 return Err("port closed".into());
             }
             self.sent.push((port.to_string(), m.clone()));
@@ -148,7 +152,8 @@ impl Midi for Bench {
         }
         Ok(())
     }
-    fn received(&mut self, _wait: Duration) -> Vec<(String, Vec<u8>)> {
+    fn received(&mut self, wait: Duration) -> Vec<(String, Vec<u8>)> {
+        self.waits.push(wait);
         std::mem::take(&mut self.waiting)
     }
 }
@@ -348,8 +353,9 @@ fn a_send_that_fails_on_the_way_says_the_step_reached_and_the_messages_already_s
     assert!(e.contains("write"), "the step: {e}");
     assert!(e.contains('2'), "the two messages sent: {e}");
     assert!(e.contains("port closed"), "{e}");
-    assert_eq!(bench.sent.len(), 2);
-    assert_eq!(bench.attempts, 3, "no retry, no rollback message");
+    assert_eq!(bench.sent.len(), 3, "the open, the first write, the close");
+    assert_eq!(bench.messages()[2], deluge_close());
+    assert_eq!(bench.attempts, 4, "no retry: the failed write, then the close");
 }
 
 #[test]
@@ -360,6 +366,201 @@ fn a_device_that_does_not_answer_the_open_step_stops_the_gesture_at_that_step() 
     let e = r.unwrap_err();
     assert!(e.contains("open"), "{e}");
     assert_eq!(bench.sent.len(), 1, "only the open went");
+}
+
+// ---- a failure after the open: the file is closed -------------------------------------------
+
+/// The close message of the Deluge for the file its open captured.
+fn deluge_close() -> Vec<u8> {
+    with(&HEAD, "{\"close\":{\"fid\":7}}", &[0xF7])
+}
+
+fn steps_of(device: &mut osd::Device) -> &mut Vec<osd::Step> {
+    let resource = &mut device.resources.as_mut().unwrap()[0];
+    resource.via.as_mut().unwrap().file_write.as_mut().unwrap().steps.as_mut().unwrap()
+}
+
+/// Every captured value of the step `at` changed by `by`.
+fn replace_captured(device: &mut osd::Device, at: usize, by: impl Fn(&mut osd::SendToken)) {
+    for token in &mut steps_of(device)[at].send {
+        if matches!(token, osd::SendToken::Captured { .. }) {
+            by(token);
+        }
+    }
+}
+
+/// A Deluge whose close names the file by its path: it needs nothing from the open.
+fn closing_by_path() -> osd::Device {
+    let mut d = deluge();
+    replace_captured(&mut d, 2, |t| *t = osd::SendToken::File { item: osd::FileItem::Path, as_: None });
+    d
+}
+
+fn answers_the_open_only(m: &[u8]) -> Option<Vec<u8>> {
+    deluge_answers(m).filter(|_| has(m, "\"open\""))
+}
+
+fn answers_all_but_the_writes(m: &[u8]) -> Option<Vec<u8>> {
+    deluge_answers(m).filter(|_| !has(m, "\"write\":{\"fid\""))
+}
+
+fn failed(target: &osd::Device, bench: &mut Bench) -> String {
+    run(&source(), target, true, bench).0.unwrap_err()
+}
+
+fn closes(bench: &Bench) -> usize {
+    bench.sent.iter().filter(|(_, m)| has(m, "\"close\"")).count()
+}
+
+#[test]
+fn a_write_left_without_reply_sends_the_close_once_and_keeps_the_cause_and_the_step() {
+    let mut bench = Bench::new(&["Deluge MIDI 1"], answers_all_but_the_writes);
+    let e = failed(&deluge(), &mut bench);
+    assert_eq!(bench.sent.len(), 3, "open, one write, close");
+    assert_eq!(bench.messages()[2], deluge_close());
+    assert!(e.contains("write") && e.contains("no reply") && e.contains("close"), "{e}");
+}
+
+#[test]
+fn a_close_left_without_reply_after_a_failed_write_is_not_sent_again() {
+    let mut bench = Bench::new(&["Deluge MIDI 1"], answers_the_open_only);
+    let e = failed(&deluge(), &mut bench);
+    assert_eq!(closes(&bench), 1);
+    assert_eq!(bench.attempts, 3);
+    assert!(e.contains("write") && e.contains("no reply"), "{e}");
+}
+
+#[test]
+fn a_write_message_that_cannot_be_built_sends_the_close_once() {
+    let mut target = deluge();
+    steps_of(&mut target)[1].coding = None;
+    let mut bench = Bench::new(&["Deluge MIDI 1"], deluge_answers);
+    let e = failed(&target, &mut bench);
+    assert_eq!(bench.sent.len(), 2, "open, close");
+    assert_eq!(bench.messages()[1], deluge_close());
+    assert!(e.contains("write") && e.contains("coding") && e.contains("close"), "{e}");
+}
+
+#[test]
+fn the_error_says_whether_the_close_went() {
+    let mut went = Bench::new(&["Deluge MIDI 1"], deluge_answers);
+    went.fail_at = Some(3);
+    let mut refused = Bench::new(&["Deluge MIDI 1"], deluge_answers);
+    refused.broken_from = Some(3);
+    let (with_close, without) = (failed(&deluge(), &mut went), failed(&deluge(), &mut refused));
+    assert_eq!((closes(&went), closes(&refused)), (1, 0));
+    assert_eq!((went.attempts, refused.attempts), (4, 4), "the close is tried once");
+    for e in [&with_close, &without] {
+        assert!(e.contains("write") && e.contains("port closed") && e.contains("close"), "{e}");
+    }
+    assert_ne!(with_close, without);
+}
+
+#[test]
+fn an_open_left_without_reply_sends_a_close_that_needs_nothing_from_it() {
+    let mut bench = Bench::new(&["Deluge MIDI 1"], deluge_answers);
+    bench.deaf = true;
+    let e = failed(&closing_by_path(), &mut bench);
+    assert_eq!(bench.sent.len(), 2, "open, close");
+    assert!(has(&bench.messages()[1], "MIDI_DEVICES/DEFINITION/Acme/Box.xml"));
+    assert_eq!(closes(&bench), 1);
+    assert!(e.contains("open") && e.contains("no reply") && e.contains("close"), "{e}");
+}
+
+#[test]
+fn an_open_that_was_never_sent_is_followed_by_no_close() {
+    let mut bench = Bench::new(&["Deluge MIDI 1"], deluge_answers);
+    bench.fail_at = Some(1);
+    let e = failed(&closing_by_path(), &mut bench);
+    assert_eq!(bench.attempts, 1);
+    assert!(e.contains("open") && e.contains("port closed"), "{e}");
+}
+
+#[test]
+fn a_close_that_needs_a_value_the_open_did_not_return_is_not_sent() {
+    let mut target = deluge();
+    replace_captured(&mut target, 2, |t| {
+        if let osd::SendToken::Captured { name, .. } = t {
+            *name = "token".into();
+        }
+    });
+    let mut bench = Bench::new(&["Deluge MIDI 1"], answers_all_but_the_writes);
+    let e = failed(&target, &mut bench);
+    assert_eq!(bench.attempts, 2, "open and write, nothing else");
+    assert!(e.contains("write") && e.contains("no reply"), "{e}");
+}
+
+// ---- what the person is told about the file of the target -----------------------------------
+
+#[test]
+fn a_failure_at_the_write_says_the_file_of_the_target_is_incomplete_and_to_reinstall() {
+    let mut refused = Bench::new(&["Deluge MIDI 1"], deluge_answers);
+    refused.fail_at = Some(3);
+    let mut unanswered = Bench::new(&["Deluge MIDI 1"], answers_all_but_the_writes);
+    for bench in [&mut refused, &mut unanswered] {
+        let e = failed(&deluge(), bench);
+        assert!(e.contains("incomplete") && e.contains("reinstall"), "{e}");
+    }
+}
+
+#[test]
+fn an_open_left_without_reply_and_without_a_possible_close_says_the_file_may_have_stayed_open() {
+    let mut bench = Bench::new(&["Deluge MIDI 1"], deluge_answers);
+    bench.deaf = true;
+    let e = failed(&deluge(), &mut bench);
+    assert_eq!(bench.attempts, 1);
+    assert!(e.contains("may have stayed open"), "{e}");
+}
+
+// ---- the wait for a reply -------------------------------------------------------------------
+
+#[test]
+fn a_step_that_waits_for_a_reply_without_a_declared_delay_waits_1000_ms() {
+    let mut target = deluge();
+    steps_of(&mut target).iter_mut().for_each(|s| s.reply_timeout_ms = None);
+    let mut bench = Bench::new(&["Deluge MIDI 1"], deluge_answers);
+    run(&source(), &target, true, &mut bench).0.unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(bench.waits, vec![Duration::from_millis(1000); bench.sent.len()]);
+}
+
+#[test]
+fn a_declared_reply_delay_is_waited_as_declared() {
+    for declared in [1u64, 250, 3000] {
+        let mut target = deluge();
+        steps_of(&mut target).iter_mut().for_each(|s| s.reply_timeout_ms = Some(declared as i64));
+        let mut bench = Bench::new(&["Deluge MIDI 1"], deluge_answers);
+        run(&source(), &target, true, &mut bench).0.unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(bench.waits, vec![Duration::from_millis(declared); bench.sent.len()]);
+    }
+}
+
+// ---- the chunks of a write without a declared size ------------------------------------------
+
+/// The bytes packed in `msb_first_7in8`.
+fn unpack(packed: &[u8]) -> Vec<u8> {
+    packed.chunks(8).flat_map(|g| g[1..].iter().enumerate().map(|(i, b)| b | (((g[0] >> i) & 1) << 7))).collect()
+}
+
+#[test]
+fn without_a_declared_chunk_size_each_chunk_is_sent_at_its_offset() {
+    let file = exported(&source(), osd_formats::Format::Deluge).value.into_bytes();
+    let mut target = deluge();
+    steps_of(&mut target)[1].chunk_bytes = None;
+    let mut bench = Bench::new(&["Deluge MIDI 1"], deluge_answers);
+    run(&source(), &target, true, &mut bench).0.unwrap_or_else(|e| panic!("{e}"));
+
+    let mut written = Vec::new();
+    let messages = bench.messages();
+    for m in &messages[1..messages.len() - 1] {
+        let body = &m[HEAD.len()..m.len() - 1];
+        let end = body.iter().position(|b| *b == 0).unwrap();
+        let head: Value = serde_json::from_slice(&body[..end]).unwrap();
+        let chunk = unpack(&body[end + 1..]);
+        assert_eq!(head["write"]["addr"], json!(written.len()), "the offset of this chunk");
+        assert_eq!(head["write"]["size"], json!(chunk.len()));
+        written.extend(chunk);
+    }
+    assert_eq!(written, file);
 }
 
 // ---- the coding of the chunks ----------------------------------------------------------------

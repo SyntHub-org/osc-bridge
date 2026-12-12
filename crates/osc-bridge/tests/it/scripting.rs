@@ -2,6 +2,7 @@
 
 use osc_bridge::routing::DynamicRoutes;
 use osc_bridge::scripting::{Profile, ScriptContext, ScriptEngine};
+use serde_json::{json, Value};
 use std::time::Instant;
 
 #[test]
@@ -389,4 +390,326 @@ fn routing_fns_error_on_engine_without_handle() {
     assert!(err.is_err(), "must fail loudly when no routes handle is attached");
     let msg = format!("{:#}", err.unwrap_err());
     assert!(msg.contains("new_with_routes"), "error should hint at the fix, got: {msg}");
+}
+
+// ---- what a script returns ------------------------------------------------------------------
+
+fn returned(e: &ScriptEngine, code: &str) -> anyhow::Result<Value> {
+    e.call_json(code, &json!({}))
+}
+
+fn still_runs(e: &ScriptEngine) {
+    assert_eq!(e.eval_transform("return value + 1", 1).unwrap(), 2, "the engine runs the next script");
+}
+
+/// A table of ${levels} tables, one inside the other.
+fn nested(levels: usize) -> String {
+    format!("local t = {{1}} for i = 2, {levels} do t = {{t}} end ")
+}
+
+const CYCLES: [&str; 4] = [
+    "local t = {} t.me = t ",
+    "local t = {} t[1] = t ",
+    "local t, u = {}, {} t.u = u u.t = t ",
+    "local t = {1, 2} t[3] = {deep = {t}} ",
+];
+
+#[test]
+fn a_script_returning_a_cyclic_table_is_a_script_error() {
+    for cycle in CYCLES {
+        let e = ScriptEngine::new().unwrap();
+        assert!(returned(&e, &format!("{cycle}return t")).is_err(), "{cycle}");
+        still_runs(&e);
+    }
+}
+
+#[test]
+fn a_script_returning_a_table_deeper_than_the_limit_is_a_script_error() {
+    let e = ScriptEngine::new().unwrap();
+    assert!(returned(&e, &format!("{}return t", nested(200))).is_err());
+    still_runs(&e);
+}
+
+#[test]
+fn a_script_returning_a_table_100_levels_deep_gets_it_back_whole() {
+    let e = ScriptEngine::new().unwrap();
+    let got = returned(&e, &format!("{}return t", nested(100))).unwrap();
+    let expected = (0..100).fold(json!(1), |inner, _| json!([inner]));
+    assert_eq!(got, expected);
+}
+
+#[test]
+fn a_table_referenced_twice_without_a_cycle_is_returned_whole() {
+    let e = ScriptEngine::new().unwrap();
+    let got = returned(&e, "local a = {1, {x = 2}} return {a, a, {again = a}}").unwrap();
+    let a = json!([1, {"x": 2}]);
+    assert_eq!(got, json!([a, a, {"again": a}]));
+}
+
+#[test]
+fn a_shallow_table_whose_shared_references_blow_up_the_result_is_a_script_error() {
+    for grow in ["t = {t, t}", "t = {a = t, b = t}"] {
+        let e = ScriptEngine::new().unwrap();
+        // 20 levels: more than a million values once every reference is written out.
+        assert!(returned(&e, &format!("local t = {{1}} for i = 1, 20 do {grow} end return t")).is_err(), "{grow}");
+        still_runs(&e);
+    }
+}
+
+#[test]
+fn a_number_with_a_whole_value_is_returned_as_an_integer() {
+    let e = ScriptEngine::new().unwrap();
+    let got = returned(&e, "return {128 / 2, -6 / 2, 2.0, 1.5, 7, {n = 4 / 2}}").unwrap();
+    assert_eq!(got, json!([64, -3, 2, 1.5, 7, {"n": 2}]));
+}
+
+fn device_with_recall(script: &str) -> osd::Device {
+    let script = serde_json::to_string(script).unwrap();
+    crate::common::device_of(&format!(
+        r#"{{"$schema":"https://w3id.org/osd/0.6/device.schema.json","device":{{"name":"R","vendor":"V","osc_prefix":"/r"}},"capabilities":["lua"],
+            "programs":{{"banks":[{{"name":"A","size":64}}],"recall_script":{script}}}}}"#
+    ))
+}
+
+#[test]
+fn a_whole_number_returned_by_a_recall_script_is_taken_as_a_byte() {
+    for (script, messages) in [
+        ("return {{192, 128 / 2}}", vec![vec![192u8, 64]]),
+        ("return {240, 6 / 2, 510 / 2, 0.0, 247}", vec![vec![240, 3, 255, 0, 247]]),
+    ] {
+        let got = osc_bridge::programs::recall(&device_with_recall(script), "A", 1, None);
+        assert_eq!(got, Ok(messages), "{script}");
+    }
+}
+
+#[test]
+fn a_number_that_is_not_a_byte_is_refused_from_a_recall_script() {
+    for script in ["return {1.5}", "return {512 / 2}", "return {-2 / 2}"] {
+        let got = osc_bridge::programs::recall(&device_with_recall(script), "A", 1, None);
+        assert!(got.is_err(), "{script}: {got:?}");
+    }
+}
+
+#[test]
+fn json_encode_of_a_cyclic_or_too_deep_table_is_an_error_to_the_script() {
+    let deep = nested(200);
+    for build in CYCLES.iter().copied().chain([deep.as_str()]) {
+        let e = ScriptEngine::new().unwrap();
+        let got = returned(&e, &format!("{build}local ok = pcall(ob.json_encode, t) return {{ok = ok}}")).unwrap();
+        assert_eq!(got, json!({"ok": false}), "{build}");
+        still_runs(&e);
+    }
+}
+
+#[test]
+fn json_encode_writes_a_100_levels_deep_table_and_a_table_referenced_twice() {
+    let e = ScriptEngine::new().unwrap();
+    let code = format!("{}local a = {{2}} return {{deep = ob.json_encode(t), twice = ob.json_encode({{a, a}})}}", nested(100));
+    let got = returned(&e, &code).unwrap();
+    assert_eq!(got["deep"], json!(format!("{}1{}", "[".repeat(100), "]".repeat(100))));
+    assert_eq!(got["twice"], json!("[[2],[2]]"));
+}
+
+// ---- the deadline inside the pattern functions ----------------------------------------------
+
+/// A search that fails only after trying every way to split the subject: seconds of work.
+const BACKTRACKING: &str = "local s, p = string.rep('a', 150), 'a*a*a*a*b' ";
+
+#[test]
+fn a_script_past_its_deadline_inside_a_pattern_function_is_interrupted() {
+    for call in [
+        "return string.find(s, p)",
+        "return s:find(p)",
+        "return s:match(p)",
+        "return string.gmatch(s, p)()",
+        "return s:gsub(p, '')",
+    ] {
+        let e = ScriptEngine::new().unwrap();
+        let got = returned(&e, &format!("{BACKTRACKING}{call}"));
+        let err = format!("{:#}", got.expect_err(call));
+        assert!(err.contains("Timeout"), "{call}: {err}");
+        still_runs(&e);
+    }
+}
+
+// ---- what gsub builds stays under the memory cap --------------------------------------------
+
+#[test]
+fn a_gsub_whose_replacement_grows_past_the_memory_cap_is_a_script_error() {
+    for call in [
+        // One match written 2000 times, then 2000 matches of one byte written 2000 times each:
+        // 4 MB or so, past the 1 MiB of the run.
+        "return (string.rep('a', 2000):gsub('.+', string.rep('%0', 2000)))",
+        "return (string.rep('a', 2000):gsub('.', string.rep('%0', 2000)))",
+    ] {
+        let e = ScriptEngine::new().unwrap();
+        assert!(returned(&e, call).is_err(), "{call}");
+        still_runs(&e);
+    }
+}
+
+#[test]
+fn a_gsub_past_the_memory_cap_stops_before_the_remaining_matches() {
+    let e = ScriptEngine::new().unwrap();
+    // 2000 matches replaced by 4000 bytes each: the cap is passed after some 260 of them.
+    let code = "local n, big = 0, string.rep('b', 4000) \
+        local ok = pcall(string.gsub, string.rep('a', 2000), 'a', function() n = n + 1 return big end) \
+        return {ok = ok, stopped = n < 1000}";
+    assert_eq!(returned(&e, code).unwrap(), json!({"ok": false, "stopped": true}));
+    still_runs(&e);
+}
+
+// ---- the pattern functions keep the results of Lua 5.4 --------------------------------------
+
+/// Every value the expression returns, each through the Lua tostring, joined by a bar.
+fn results(expr: &str) -> String {
+    let e = ScriptEngine::new().unwrap();
+    let code = format!(
+        "local function show(...) local r, o = table.pack(...), {{}} for i = 1, r.n do o[i] = tostring(r[i]) end return table.concat(o, '|') end return show({expr})"
+    );
+    returned(&e, &code).unwrap_or_else(|x| panic!("{expr}: {x:#}")).as_str().unwrap().to_string()
+}
+
+fn check(cases: &[(&str, &str)]) {
+    for (expr, expected) in cases {
+        assert_eq!(results(expr), *expected, "{expr}");
+    }
+}
+
+#[test]
+fn find_and_match_give_positions_captures_anchors_classes_and_plain_search() {
+    check(&[
+        (r"string.find('hello world', 'o w')", "5|7"),
+        (r"('hello'):find('l+')", "3|4"),
+        (r"string.find('hello', 'z')", "nil"),
+        (r"string.find('hello', '')", "1|0"),
+        (r"string.find('hello', 'l', -2)", "4|4"),
+        (r"string.find('hello', '', 10)", "nil"),
+        (r"string.find('a.b+c', '.b+', 1, true)", "2|4"),
+        (r"string.find('key=val', '(%w+)=(%w+)')", "1|7|key|val"),
+        (r"string.find(12345, 34)", "3|4"),
+        (r"string.match('key = val', '^(%a+)%s*=%s*(%a+)$')", "key|val"),
+        (r"string.match('xabc', '^abc')", "nil"),
+        (r"string.match('abc123', '%d+')", "123"),
+        (r"string.match('abc123', '%D+')", "abc"),
+        (r"string.match('a1 B2', '[%u%d]+', 3)", "B2"),
+        (r"string.match('hello', '[^h-l]+')", "e"),
+        (r"string.match('aaa', 'a-b')", "nil"),
+        (r"string.match('<a><b>', '<(.-)>')", "a"),
+        (r"string.match('color', 'colou?r')", "color"),
+        (r"string.match('a$b', 'a$b')", "a$b"),
+        (r"string.match('hello', '()ll()')", "3|5"),
+        (r"string.match('f(a(b)c)d', '%b()')", "(a(b)c)"),
+        (r"string.match('THE (quick) fox', '%f[%a]%a+', 4)", "quick"),
+        (r"string.find('THE', '%f[%A]')", "4|3"),
+        (r#"string.match('say "hi" now', '(["])(.-)%1')"#, "\"|hi"),
+        (r"string.byte(string.match('\240\1\247', '\240(.)\247'))", "1"),
+        (r"string.find('a\0b\0', '%z')", "2|2"),
+    ]);
+}
+
+#[test]
+fn gmatch_iterates_over_every_match() {
+    let e = ScriptEngine::new().unwrap();
+    let got = returned(
+        &e,
+        "local out = {} for k, v in string.gmatch('a=1, b=2', '(%w+)=(%w+)') do out[#out + 1] = k .. v end
+         for w in ('one two'):gmatch('%a+') do out[#out + 1] = w end
+         for p in ('ab'):gmatch('()') do out[#out + 1] = tostring(p) end
+         for w in string.gmatch('one two', '%a+', 4) do out[#out + 1] = w end return out",
+    )
+    .unwrap();
+    assert_eq!(got, json!(["a1", "b2", "one", "two", "1", "2", "3", "two"]));
+}
+
+#[test]
+fn gsub_replaces_by_string_table_or_function() {
+    check(&[
+        (r"string.gsub('hello world', 'o', '0')", "hell0 w0rld|2"),
+        (r"('hello world'):gsub('(%w+)', '<%1>', 1)", "<hello> world|1"),
+        (r"string.gsub('ab', '%w', '%0%0%%')", "aa%bb%|2"),
+        (r"string.gsub('abc', '', '-')", "-a-b-c-|4"),
+        (r"string.gsub('aaa', '^a', 'b')", "baa|1"),
+        (r"string.gsub('abc', 'b', 5)", "a5c|1"),
+        (r"string.gsub('$a $b', '%$(%w)', {a = 'x'})", "x $b|2"),
+        (r"string.gsub('1 2', '%d', function(d) return d * 2 end)", "2 4|2"),
+        (r"string.gsub('ab', '%a', function() return false end)", "ab|2"),
+        (r"string.gsub('k=v', '(%w)=(%w)', '%2=%1')", "v=k|1"),
+    ]);
+}
+
+#[test]
+fn a_malformed_or_too_complex_pattern_is_a_script_error() {
+    for call in [
+        "string.find('a', '[a')",
+        "string.match('a', '(a')",
+        "string.match('a', 'a)')",
+        "string.find('a', '%')",
+        "string.find('a', '%f')",
+        "string.find('a', '%b')",
+        "string.gsub('a', 'a', '%2')",
+        "string.gsub('a', 'a', function() return {} end)",
+        "string.gmatch('a', '[')()",
+        "string.find(string.rep('a', 300), string.rep('a?', 300))",
+        "string.find('a', string.rep('(', 40))",
+    ] {
+        let e = ScriptEngine::new().unwrap();
+        let err = returned(&e, &format!("return {call}")).expect_err(call);
+        assert!(!format!("{err:#}").contains("Timeout"), "{call}: {err:#}");
+        still_runs(&e);
+    }
+}
+
+// ---- the other native loops -----------------------------------------------------------------
+
+/// len(n) has a length of n by __len; zeros(n) also reads 0 everywhere, without any Lua code.
+const PROXIES: &str = "
+    local function len(n) return setmetatable({}, {__len = function() return n end}) end
+    local function zeros(n) return setmetatable({}, {__len = function() return n end, __index = rawlen, __newindex = rawlen}) end ";
+
+#[test]
+fn a_table_function_over_more_than_a_million_elements_is_a_script_error() {
+    for call in [
+        "table.move({}, 1, 1100000, 2)",
+        "table.move({}, -550000, 550000, 1, {})",
+        "table.insert(len(1100000), 1, 0)",
+        "table.remove(len(1100000), 1)",
+        "table.sort(zeros(1100000))",
+        "table.concat(zeros(1100000))",
+        "table.concat(zeros(0), '', 1, 1100000)",
+    ] {
+        let e = ScriptEngine::new().unwrap();
+        assert!(e.exec(&format!("{PROXIES}{call}"), Profile::PresetIngest).is_err(), "{call}");
+        still_runs(&e);
+    }
+}
+
+#[test]
+fn the_table_functions_keep_their_results() {
+    let e = ScriptEngine::new().unwrap();
+    let got = returned(
+        &e,
+        "local t = {3, 1, 2} table.insert(t, 4) table.insert(t, 1, 0) local first = table.remove(t, 1) table.sort(t)
+         local down = {1, 2, 3} table.sort(down, function(a, b) return a > b end)
+         local moved = table.move({1, 2, 3}, 1, 3, 2)
+         return {t = t, first = first, down = table.concat(down, ','), moved = moved, last = table.remove(moved)}",
+    )
+    .unwrap();
+    assert_eq!(got, json!({"t": [1, 2, 3, 4], "first": 0, "down": "3,2,1", "moved": [1, 1, 2], "last": 3}));
+}
+
+#[test]
+fn a_table_function_over_a_million_elements_is_accepted() {
+    let e = ScriptEngine::new().unwrap();
+    e.exec("table.move({}, 1, 1000000, 2)", Profile::PresetIngest).unwrap();
+}
+
+#[test]
+fn an_empty_string_repeated_with_an_empty_separator_is_returned_at_once() {
+    for call in ["string.rep('', 1 << 31, '')", "(''):rep(1 << 31)"] {
+        let e = ScriptEngine::new().unwrap();
+        // The loop lets the deadline be seen: a repetition that took its time ends in a timeout.
+        let code = format!("local s = {call} for i = 1, 1000 do end assert(s == '')");
+        e.exec(&code, Profile::PresetIngest).unwrap_or_else(|x| panic!("{call}: {x:#}"));
+    }
 }

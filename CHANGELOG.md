@@ -11,6 +11,19 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+### Fixed — a faulty script or install gives an error, never a stop or a file left open
+
+- A script that returns, or gives `ob.json_encode`, a table that holds itself, is more than 128 levels deep or writes out
+  too much (1,000,000 values, 4 MiB of text) gets a script error; the bridge goes on.
+- A number with a whole value returned by a script is an integer, so `128 / 2` is accepted as a byte.
+- The deadline of a script holds inside `string.find`, `match`, `gmatch` and `gsub` (matched in Rust from
+  `lua-patterns` 0.4.0, MIT, with the results of Lua 5.4). `table.move`, `insert`, `remove`, `sort` and `concat`
+  refuse more than 1,000,000 elements.
+- An install without a declared chunk size sends each chunk at its offset. A step that waits for a reply without a
+  declared delay waits 1000 ms.
+- After a failed opening or writing, the file on the target is closed when it can be, and the error says what state the
+  file is in.
+
 ### Fixed — a passing incident of the service costs no driver, account or session
 
 - A driver whose fetch met a passing fault is asked for again at the next call of the same MCP session; one fetched, or

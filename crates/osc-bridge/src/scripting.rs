@@ -19,7 +19,7 @@
 use anyhow::{anyhow, bail, Context, Result};
 use mlua::{Lua, LuaOptions, StdLib, Table, Value};
 use serde_json::Value as JsonValue;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -27,6 +27,9 @@ use std::collections::HashMap;
 
 use osd::{Command, Device};
 use crate::routing::{CcRoute, DynamicRoutes};
+
+mod luapat;
+mod natives;
 
 const DEFAULT_MEMORY_LIMIT_BYTES: usize = 1_024 * 1_024; // 1 MiB
 const PRESET_INGEST_MEMORY_LIMIT_BYTES: usize = 4 * 1_024 * 1_024; // 4 MiB
@@ -37,6 +40,11 @@ const INSTRUCTION_INTERVAL: u32 = 200;
 /// The wall-clock timeout above stays as the guard of last resort.
 const DEFAULT_INSTRUCTION_BUDGET: u64 = 100_000;
 const PRESET_INGEST_INSTRUCTION_BUDGET: u64 = 20_000_000;
+/// Bounds of what a script returns or encodes as JSON: tables one inside the
+/// other (the limit of `ob.json_decode`), values written out, and bytes of text.
+const MAX_JSON_DEPTH: usize = 128;
+const MAX_JSON_VALUES: usize = 1_000_000;
+const MAX_JSON_TEXT_BYTES: usize = PRESET_INGEST_MEMORY_LIMIT_BYTES;
 
 /// Execution budget for a single script invocation.
 #[derive(Debug, Clone, Copy)]
@@ -107,6 +115,8 @@ pub struct ScriptEngine {
     /// Instructions consumed by the current call, and the profile's budget.
     instructions_used: Arc<AtomicU64>,
     instruction_budget: Arc<AtomicU64>,
+    /// The memory cap of the current run.
+    memory_limit: Arc<AtomicUsize>,
     /// Blocks queued during the current/most-recent script call. Drained by
     /// the runtime after each invocation and enqueued to the MIDI-out channel.
     emit_queue: Arc<Mutex<Vec<EmitBlock>>>,
@@ -171,6 +181,12 @@ impl ScriptEngine {
         }
 
         install_print(&lua)?;
+
+        let epoch = Instant::now();
+        let deadline_nanos = Arc::new(AtomicU64::new(u64::MAX));
+        let memory_limit = Arc::new(AtomicUsize::new(DEFAULT_MEMORY_LIMIT_BYTES));
+        let bounds = natives::Bounds { deadline_nanos: deadline_nanos.clone(), epoch, memory: memory_limit.clone() };
+        natives::install(&lua, bounds).map_err(|e| anyhow!("bounded library: {e}"))?;
 
         // Inject `ob.*` helpers.
         let ob = lua.create_table().map_err(|e| anyhow!("ob table: {e}"))?;
@@ -252,8 +268,6 @@ impl ScriptEngine {
         let values: Arc<Mutex<HashMap<String, i64>>> = Arc::new(Mutex::new(HashMap::new()));
         if let Some(dev) = dev { install_electra_api(&lua, dev, values.clone())?; }
 
-        let epoch = Instant::now();
-        let deadline_nanos = Arc::new(AtomicU64::new(u64::MAX));
         let deadline_hook = deadline_nanos.clone();
         let triggers = mlua::HookTriggers::new().every_nth_instruction(INSTRUCTION_INTERVAL);
         let used = Arc::new(AtomicU64::new(0));
@@ -270,7 +284,7 @@ impl ScriptEngine {
             }
         });
 
-        Ok(Self { lua, deadline_nanos, epoch, instructions_used: used, instruction_budget: budget, emit_queue, osc_queue, values })
+        Ok(Self { lua, deadline_nanos, epoch, instructions_used: used, instruction_budget: budget, memory_limit, emit_queue, osc_queue, values })
     }
 
     /// Drain SysEx blocks emitted during the last script call. The runtime
@@ -301,6 +315,7 @@ impl ScriptEngine {
         let prev_mem = self.lua.set_memory_limit(new_mem)
             .map_err(|e| anyhow!("set memory limit: {e}"))?;
 
+        self.memory_limit.store(new_mem, Ordering::Relaxed);
         self.instructions_used.store(0, Ordering::Relaxed);
         self.instruction_budget.store(profile.instructions(), Ordering::Relaxed);
         let deadline = self.epoch.elapsed().as_nanos() as u64 + dur.as_nanos() as u64;
@@ -646,54 +661,102 @@ fn json_to_lua(lua: &Lua, v: &JsonValue) -> Result<Value> {
     })
 }
 
+/// `v` as JSON, refused when a table holds itself or what it writes out passes
+/// the bounds above (a table referenced twice is written twice).
 fn lua_to_json(v: &Value) -> Result<JsonValue> {
-    Ok(match v {
-        Value::Nil => JsonValue::Null,
-        Value::Boolean(b) => JsonValue::Bool(*b),
-        Value::Integer(i) => JsonValue::Number((*i).into()),
-        Value::Number(n) => serde_json::Number::from_f64(*n)
-            .map(JsonValue::Number)
-            .unwrap_or(JsonValue::Null),
-        Value::String(s) => JsonValue::String(
-            s.to_str().map_err(|e| anyhow!("lua str: {e}"))?.to_string(),
-        ),
-        Value::Table(t) => {
-            // Detect sequence: keys 1..N contiguous. Otherwise treat as object.
-            let len = t.raw_len();
-            let mut is_seq = len > 0;
-            if is_seq {
-                for i in 1..=len {
-                    if t.raw_get::<Value>(i as i64).map(|v| matches!(v, Value::Nil)).unwrap_or(true) {
-                        is_seq = false;
-                        break;
-                    }
+    JsonWalk::default().value(v)
+}
+
+/// What one conversion has met so far.
+#[derive(Default)]
+struct JsonWalk {
+    /// The tables being written, the outermost first.
+    ancestors: Vec<*const std::ffi::c_void>,
+    values: usize,
+    text_bytes: usize,
+}
+
+impl JsonWalk {
+    fn text(&mut self, s: &mlua::String) -> Result<String> {
+        self.text_bytes += s.as_bytes().len();
+        if self.text_bytes > MAX_JSON_TEXT_BYTES {
+            bail!("json: more than {MAX_JSON_TEXT_BYTES} bytes of text");
+        }
+        Ok(s.to_str().map_err(|e| anyhow!("lua str: {e}"))?.to_string())
+    }
+
+    fn value(&mut self, v: &Value) -> Result<JsonValue> {
+        self.values += 1;
+        if self.values > MAX_JSON_VALUES {
+            bail!("json: more than {MAX_JSON_VALUES} values");
+        }
+        Ok(match v {
+            Value::Nil => JsonValue::Null,
+            Value::Boolean(b) => JsonValue::Bool(*b),
+            Value::Integer(i) => JsonValue::Number((*i).into()),
+            Value::Number(n) => number_to_json(*n),
+            Value::String(s) => JsonValue::String(self.text(s)?),
+            Value::Table(t) => {
+                if self.ancestors.contains(&t.to_pointer()) {
+                    bail!("json: a table holds itself");
                 }
+                if self.ancestors.len() >= MAX_JSON_DEPTH {
+                    bail!("json: tables more than {MAX_JSON_DEPTH} levels deep");
+                }
+                self.ancestors.push(t.to_pointer());
+                let written = self.table(t);
+                self.ancestors.pop();
+                written?
             }
-            if is_seq {
-                let mut arr = Vec::with_capacity(len);
-                for i in 1..=len {
-                    let item: Value = t.raw_get(i as i64)
-                        .map_err(|e| anyhow!("lua arr get: {e}"))?;
-                    arr.push(lua_to_json(&item)?);
+            _ => bail!("json_encode: unsupported lua value"),
+        })
+    }
+
+    fn table(&mut self, t: &Table) -> Result<JsonValue> {
+        // Detect sequence: keys 1..N contiguous. Otherwise treat as object.
+        let len = t.raw_len();
+        let mut is_seq = len > 0;
+        if is_seq {
+            for i in 1..=len {
+                if t.raw_get::<Value>(i as i64).map(|v| matches!(v, Value::Nil)).unwrap_or(true) {
+                    is_seq = false;
+                    break;
                 }
-                JsonValue::Array(arr)
-            } else {
-                let mut map = serde_json::Map::new();
-                for pair in t.clone().pairs::<Value, Value>() {
-                    let (k, vv) = pair.map_err(|e| anyhow!("lua obj iter: {e}"))?;
-                    let key = match k {
-                        Value::String(s) => s.to_str().map_err(|e| anyhow!("lua key: {e}"))?.to_string(),
-                        Value::Integer(i) => i.to_string(),
-                        Value::Number(n) => n.to_string(),
-                        _ => bail!("json_encode: unsupported table key type"),
-                    };
-                    map.insert(key, lua_to_json(&vv)?);
-                }
-                JsonValue::Object(map)
             }
         }
-        _ => bail!("json_encode: unsupported lua value"),
-    })
+        if is_seq {
+            let mut arr = Vec::new();
+            for i in 1..=len {
+                let item: Value = t.raw_get(i as i64)
+                    .map_err(|e| anyhow!("lua arr get: {e}"))?;
+                arr.push(self.value(&item)?);
+            }
+            Ok(JsonValue::Array(arr))
+        } else {
+            let mut map = serde_json::Map::new();
+            for pair in t.clone().pairs::<Value, Value>() {
+                let (k, vv) = pair.map_err(|e| anyhow!("lua obj iter: {e}"))?;
+                let key = match k {
+                    Value::String(s) => self.text(&s)?,
+                    Value::Integer(i) => i.to_string(),
+                    Value::Number(n) => n.to_string(),
+                    _ => bail!("json_encode: unsupported table key type"),
+                };
+                map.insert(key, self.value(&vv)?);
+            }
+            Ok(JsonValue::Object(map))
+        }
+    }
+}
+
+/// A float with a whole value is written as an integer, as lua-cjson does.
+fn number_to_json(n: f64) -> JsonValue {
+    // 2^63, the first whole value an i64 does not hold.
+    const BEYOND: f64 = 9_223_372_036_854_775_808.0;
+    if n.fract() == 0.0 && (-BEYOND..BEYOND).contains(&n) {
+        return JsonValue::Number((n as i64).into());
+    }
+    serde_json::Number::from_f64(n).map(JsonValue::Number).unwrap_or(JsonValue::Null)
 }
 
 /// Structured context passed to a `script` block.
