@@ -4,7 +4,7 @@ State tracker for getting osc-bridge discoverable across the MCP ecosystem.
 Per the PLAYBOOK, the growth engine is **MCP directories + Google SEO**, not
 social. This file tracks the directory half.
 
-**Package**: `@roomi-fields/osc-bridge` (npm) · `io.github.roomi-fields/osc-bridge` (registry)
+**Package**: `@roomi-fields/osc-bridge` (npm) · `org.synthub/osc-bridge` (registry)
 **Positioning everywhere**: *OSC ↔ MIDI bridge for synths and DAWs, with the SynthHub catalogue — a MIDI MCP and OSC MCP.*
 **Hosted endpoint first** (since 2026-10-23): every listing leads with the hosted server,
 `https://mcp.synthub.org/mcp` (SynthHub), the local copy (`npx`) second. No
@@ -20,7 +20,7 @@ Legend: ✅ live · ⚠️ submitted, pending · 🔄 auto-indexing in progress 
 | Channel | Status | Notes |
 |---|---|---|
 | npm — `@roomi-fields/osc-bridge` | ✅ | v0.16.0 (2026-10-24), catalogue bundled up to 0.16 (later versions fetch each driver from SynthHub), README leads with the hosted endpoint; published by npm trusted publishing from `release.yml` (no token) |
-| Official MCP Registry — `io.github.roomi-fields/osc-bridge` | ✅ | v0.16.0 published 2026-10-24 by the release job (OIDC), remote `mcp.synthub.org/mcp` |
+| Official MCP Registry — `org.synthub/osc-bridge` | ❌ | published by the GitLab flow from the next version tag, once the owner has made the settings of [INTERFACE.md](INTERFACE.md); the former `io.github.*` entry stays frozen |
 | GitHub repo metadata | ✅ | public; About description + homepage (Pages site) set to the 3-strata framing; topics include `mcp`, `mcp-server`, `model-context-protocol`, `midi`, `osc`, `claude`, `ableton`, `bitwig`, `reaper`, `daw`, `live-coding` (20-topic cap reached — dropped the long-tail vendor topics) |
 | `roomi-fields/claude-plugins` marketplace | ✅ | entry added 2026-05-14 |
 | Site — synthub.org | ✅ | built from SynthHub since 2026-10-23: a page per device, 10 articles, JSON-LD, llms.txt; GitHub Pages is a pointer page |

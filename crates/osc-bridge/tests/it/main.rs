@@ -73,6 +73,7 @@ mod out_queue;
 mod osc_transport_e2e;
 mod relay_frames;
 mod release_deposit;
+mod registry_publication;
 mod osd_driver;
 mod output_input_pairing;
 mod presets_with_device;

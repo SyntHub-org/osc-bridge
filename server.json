@@ -1,11 +1,11 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.roomi-fields/osc-bridge",
+  "name": "org.synthub/osc-bridge",
   "title": "osc-bridge",
   "description": "OSC ↔ MIDI bridge for synthesizers and DAWs, with the SyntHub catalogue. A MIDI MCP and OSC MCP.",
   "repository": {
-    "url": "https://github.com/roomi-fields/osc-bridge",
-    "source": "github"
+    "url": "https://gitlab.com/Roomi-Fields/osc-bridge",
+    "source": "gitlab"
   },
   "version": "0.27.0",
   "packages": [

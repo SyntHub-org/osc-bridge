@@ -23,7 +23,12 @@ is tracked explicitly under each release.
   `gitlab.com/Roomi-Fields/osc-bridge`.
 - `scripts/release.sh <version>` refuses a version that is not that of `npm/package.json`, version mirrors that differ
   and a tree that is not clean; after the deposit it pushes the tag `v<version>` to `OSC_BRIDGE_RELEASE_REMOTE`.
-- No step of a release publishes to the MCP registry.
+
+### Changed — the MCP registry entry is `org.synthub/osc-bridge`
+
+- The server is published to the MCP registry as `org.synthub/osc-bridge`, proved by the domain synthub.org, and
+  declares the repository `gitlab.com/Roomi-Fields/osc-bridge`. On a version tag the GitLab flow publishes it after
+  the npm package. The former entry `io.github.roomi-fields/osc-bridge` stays frozen.
 
 ### Changed — breaking: an out-of-range value is refused, no longer bounded
 

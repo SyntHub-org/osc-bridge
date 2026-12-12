@@ -14,3 +14,16 @@ publish-npm:
       aud: sigstore
   script:
     - bash scripts/publish-npm.sh "$CI_COMMIT_TAG"
+
+# Publishes server.json to the MCP registry as org.synthub/osc-bridge, once npm holds the version.
+# MCP_PRIVATE_KEY, a masked and protected CI variable, proves the domain synthub.org.
+publish-registry:
+  image: node:24
+  tags:
+    - saas-linux-small-amd64
+  needs:
+    - publish-npm
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+$/
+  script:
+    - bash scripts/publish-registry.sh "$CI_COMMIT_TAG"

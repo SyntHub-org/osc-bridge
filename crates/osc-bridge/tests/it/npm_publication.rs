@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use regex::Regex;
 use yaml_rust2::{Yaml, YamlLoader};
 
-fn repo() -> PathBuf {
+pub(crate) fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
@@ -19,14 +19,14 @@ fn the_npm_package_declares_the_gitlab_project_that_publishes_it_with_its_case()
     assert_eq!(package["repository"]["url"], "git+https://gitlab.com/Roomi-Fields/osc-bridge.git");
 }
 
-fn pipeline() -> Yaml {
+pub(crate) fn pipeline() -> Yaml {
     let text = std::fs::read_to_string(repo().join(".gitlab-ci.yml")).expect(".gitlab-ci.yml exists");
     let mut documents = YamlLoader::load_from_str(&text).expect(".gitlab-ci.yml is YAML");
     documents.pop().expect("a pipeline")
 }
 
 /// The lines of a script entry: a string, or a list of strings.
-fn lines(value: &Yaml) -> Vec<String> {
+pub(crate) fn lines(value: &Yaml) -> Vec<String> {
     match value {
         Yaml::String(s) => vec![s.clone()],
         Yaml::Array(v) => v.iter().flat_map(lines).collect(),
@@ -79,7 +79,11 @@ fn the_gitlab_flow_publishes_the_tagged_version_by_the_publication_script() {
 #[test]
 fn the_gitlab_flow_runs_on_version_tags_only_however_the_pipeline_was_started() {
     let pipeline = pipeline();
-    let job = publishing_job(&pipeline);
+    assert_runs_on_version_tags_only(&pipeline, publishing_job(&pipeline));
+}
+
+/// Every rule that lets `job` run asks for a version tag, and none asks for a person.
+pub(crate) fn assert_runs_on_version_tags_only(pipeline: &Yaml, job: &Yaml) {
     let rules = if job["rules"].is_badvalue() { &pipeline["workflow"]["rules"] } else { &job["rules"] };
     let rules = rules.as_vec().expect("rules say when the publication runs");
     let admitting: Vec<&Yaml> = rules.iter().filter(|r| r["when"].as_str() != Some("never")).collect();
