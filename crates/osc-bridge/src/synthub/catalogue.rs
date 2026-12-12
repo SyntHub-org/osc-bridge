@@ -6,12 +6,15 @@
 //! variant of the device): linked to the server, the driver is fetched into
 //! the cache (`online::cache_dir`), downloaded again only when the server's
 //! copy changed, and loaded from there; offline, only the cached drivers are
-//! found.
+//! found. A driver the `private` list covers comes from the cache; missing
+//! there, it is asked for without the machine's account.
 
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
 
-use crate::synthub::online::{driver_path, is_driver_id, Online};
+use crate::mcp::DeviceIndex;
+use crate::synthub::mcp::{covers_card, private_device};
+use crate::synthub::online::{driver_path, is_driver_id, read_settings, Account, Online};
 
 /// The file of the driver `spec` names: a file on this machine, else a
 /// catalogue id or OSC prefix, fetched when linked (`online::linked`), from the
@@ -33,9 +36,20 @@ pub fn is_slug(s: &str) -> bool {
 }
 
 /// Driver `name` (an id or a slug), fetched from `online` into `cache`
-/// when given, else (or when that fails) as cached.
+/// when given, else (or when that fails) as cached. A cached driver the
+/// `private` list of the machine covers is served with nothing asked.
 pub fn from_cache_or_server(name: &str, cache: &Path, online: Option<&Online>) -> Result<PathBuf> {
-    let fetched = online.map(|o| fetch(o, name, cache));
+    let fetched = match online {
+        Some(online) => {
+            let private = read_settings()?.private;
+            let index = DeviceIndex::build(cache, tier_rank);
+            if let (Judged::Private, Some(path)) = (judge(&private, &index, name), cached(name, cache)) {
+                return Ok(path);
+            }
+            Some(designate(online, name, &private, &index).and_then(|d| fetch_designated(online, &d, cache, &private, &index)))
+        }
+        None => None,
+    };
     match fetched {
         Some(Ok(path)) => return Ok(path),
         Some(Err(e)) => match cached(name, cache) {
@@ -51,18 +65,88 @@ pub fn from_cache_or_server(name: &str, cache: &Path, online: Option<&Online>) -
         and this copy is offline (osc-bridge privacy --offline off links it to the SyntHub server)", cache.display()))
 }
 
-/// Fetch driver `name` (an id, or a slug: its best variant) into `cache`.
+/// Fetch driver `name` (an id, or a slug: its best variant) into `cache`, with no `private` list.
 pub fn fetch(online: &Online, name: &str, cache: &Path) -> Result<PathBuf> {
-    let id = if is_driver_id(name) {
-        name.to_string()
-    } else {
-        let found = online.variants(name)?;
-        match found["best"].as_str() {
-            Some(id) => id.to_string(),
-            None => bail!("the SyntHub server named no driver for {name:?}"),
-        }
+    let index = DeviceIndex::build(cache, tier_rank);
+    fetch_designated(online, &designate(online, name, &[], &index)?, cache, &[], &index)
+}
+
+/// What the `private` list says of a name before anything is asked of the service.
+enum Judged {
+    Private,
+    Shared,
+    /// The name alone does not tell: the device it designates has to be looked up.
+    Unjudged,
+}
+
+/// Judge `name` against `private` with the cached drivers of `index`. A name none of them
+/// resolves stays open: a slug as soon as the list is not empty (an entry may name the device by
+/// its id, maker or another prefix), an id when a prefix of the list is on no cached driver.
+fn judge(private: &[String], index: &DeviceIndex, name: &str) -> Judged {
+    if private.is_empty() { return Judged::Shared; }
+    if private_device(index, private, &serde_json::json!({ "device": name })).is_some() { return Judged::Private; }
+    if index.find(name).is_some() { return Judged::Shared; }
+    let unknown_prefix = || private.iter().any(|p| !p.trim_start_matches('/').contains('/')
+        && !index.entries.iter().any(|e| covers_card(index, std::slice::from_ref(p), &e.id, &e.slug)));
+    if !is_driver_id(name) || unknown_prefix() { Judged::Unjudged } else { Judged::Shared }
+}
+
+/// Whether the list cannot judge `name` from the name alone.
+pub(super) fn unjudged(private: &[String], index: &DeviceIndex, name: &str) -> bool {
+    matches!(judge(private, index, name), Judged::Unjudged)
+}
+
+/// The driver a name designates, and whether the `private` list covers it.
+pub(super) struct Designated {
+    pub(super) id: String,
+    pub(super) private: bool,
+}
+
+/// The driver `name` designates. The service is asked under the machine's account only for a
+/// name the list does not cover and can judge alone; an id so judged asks nothing.
+pub(super) fn designate(online: &Online, name: &str, private: &[String], index: &DeviceIndex) -> Result<Designated> {
+    let judged = judge(private, index, name);
+    let account = match judged {
+        Judged::Shared if is_driver_id(name) => return Ok(Designated { id: name.to_string(), private: false }),
+        Judged::Private if is_driver_id(name) => return Ok(Designated { id: name.to_string(), private: true }),
+        Judged::Shared => Account::Presented,
+        Judged::Private | Judged::Unjudged => Account::Withheld,
     };
-    online.fetch_driver(&id, cache)
+    let found = online.variants_as(account, name)?;
+    let id = match found["best"].as_str() {
+        _ if is_driver_id(name) => name.to_string(),
+        Some(id) => id.to_string(),
+        None => bail!("the SyntHub server named no driver for {name:?}"),
+    };
+    let covered = matches!(judged, Judged::Private) || designates_private(private, index, &found, &id, name);
+    Ok(Designated { id, private: covered })
+}
+
+/// Whether the list covers driver `id`, whose OSC prefix the service's answer `found` gives.
+fn designates_private(private: &[String], index: &DeviceIndex, found: &serde_json::Value, id: &str, name: &str) -> bool {
+    let variants = || found["variants"].as_array().into_iter().flatten();
+    let slug = variants().find(|v| v["id"] == id).or_else(|| variants().next())
+        .and_then(|v| v["slug"].as_str()).unwrap_or(name);
+    covers_card(index, private, id, slug.trim_start_matches('/'))
+}
+
+/// Fetch the designated driver into `cache`. Of a private one, every file is asked for without
+/// the account; of another, the files it is built on that the list covers are.
+pub(super) fn fetch_designated(online: &Online, wanted: &Designated, cache: &Path, private: &[String], index: &DeviceIndex) -> Result<PathBuf> {
+    online.fetch_driver_as(&wanted.id, cache, &|file| {
+        if wanted.private { return Account::Withheld; }
+        if file == wanted.id { return Account::Presented; }
+        let covered = match judge(private, index, file) {
+            Judged::Private => true,
+            // A maker profile is no device: only a `vendor/*` or its name covers it.
+            Judged::Unjudged if !file.split_once('/').is_some_and(|(_, f)| f.starts_with("_profile")) =>
+                // The doubt is private.
+                online.variants_as(Account::Withheld, file)
+                    .map_or(true, |found| designates_private(private, index, &found, file, file)),
+            _ => false,
+        };
+        if covered { Account::Withheld } else { Account::Presented }
+    })
 }
 
 /// Lower is more trustworthy: tested on the device, then observed on it or
@@ -88,7 +172,7 @@ pub fn cached(name: &str, cache: &Path) -> Option<PathBuf> {
     if is_driver_id(name) {
         return Some(driver_path(cache, name)).filter(|p| p.is_file());
     }
-    crate::mcp::DeviceIndex::build(cache, tier_rank).find_path(name).map(Path::to_path_buf)
+    DeviceIndex::build(cache, tier_rank).find_path(name).map(Path::to_path_buf)
 }
 
 #[cfg(test)]

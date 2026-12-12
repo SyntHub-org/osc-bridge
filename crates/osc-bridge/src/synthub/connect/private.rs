@@ -49,7 +49,7 @@ pub(super) fn recognise_ports(private: &[String], drivers: Option<&Path>, test_s
     for entry in &uncached {
         kept.notices.push(format!(
             "'{entry}' in the private list covers no driver cached here: every port is kept private. Cache its driver \
-             (`osc-bridge inspect {entry}`, which asks the SyntHub service for that name), then restart `osc-bridge connect`."));
+             (`osc-bridge inspect {entry}`, which asks the SyntHub service for that name without your account), then restart `osc-bridge connect`."));
     }
     let capture = observe(open, uncached.is_empty(), LISTEN, &[], &[])?;
     let found = replay(&capture);
@@ -66,7 +66,7 @@ pub(super) fn recognise_ports(private: &[String], drivers: Option<&Path>, test_s
                     if *why == Some(Why::Doubt) && std::ptr::eq(whys, &own) {
                         kept.notices.push(format!(
                             "{name}: kept private, its device is not recognised. To share it, cache its driver \
-                             (`osc-bridge inspect <device>`), then restart `osc-bridge connect`."));
+                             (`osc-bridge inspect <device>`; a device of your private list is asked for without your account), then restart `osc-bridge connect`."));
                     }
                 }
             }
@@ -103,13 +103,13 @@ pub(crate) fn kept_said(why: Why, index: &DeviceIndex, private: &[String]) -> St
     match why {
         Why::Listed => "not sent to the SyntHub server: the private list covers this device".into(),
         Why::Doubt => format!("not sent to the SyntHub server: its device is not recognised, and the private list is not empty. \
-            If you know the device, cache its driver (`osc-bridge inspect <device>`); else {LIFT} <entry>`) and run the detection again."),
+            If you know the device, cache its driver (`osc-bridge inspect <device>`; a device of your private list is asked for without your account); else {LIFT} <entry>`) and run the detection again."),
         Why::Entry => {
             let uncached = uncached_entries(index, private);
             let named = uncached.iter().map(|e| format!("'{e}'")).collect::<Vec<_>>().join(", ");
             let entry = uncached.first().copied().unwrap_or("<entry>");
             format!("not sent to the SyntHub server: {named} in the private list covers no driver cached here, so every port is \
-                kept private. If you know that device, cache its driver (`osc-bridge inspect {entry}`); else {LIFT} {entry}`) \
+                kept private. If you know that device, cache its driver (`osc-bridge inspect {entry}`, asked for without your account); else {LIFT} {entry}`) \
                 and run the detection again.")
         }
     }

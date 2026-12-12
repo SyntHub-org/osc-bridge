@@ -64,6 +64,8 @@ pub struct Seen {
     pub method: String,
     pub url: String,
     pub if_none_match: Option<String>,
+    /// The account it presented in `X-Synthub-Id`.
+    pub account: Option<String>,
     /// The status it was answered with.
     pub status: u16,
 }
@@ -91,6 +93,8 @@ pub struct FakeSynthHub {
     pub matching: Arc<Mutex<Option<Vec<Value>>>>,
     /// The method, URL and body of every request received.
     pub received: Arc<Mutex<Vec<(String, String, String)>>>,
+    /// When set, a request that presents no account is answered 401, the delivery's own apart.
+    pub signed_only: Arc<Mutex<bool>>,
     /// A body (answered 200) for a request path, query included (`/v1/librarian/request`,
     /// `/v1/presets/<id>/messages`), before anything else the service knows.
     pub canned: Arc<Mutex<std::collections::HashMap<String, Value>>>,
@@ -113,6 +117,8 @@ impl FakeSynthHub {
         let list_delay_ms = Arc::new(Mutex::new(0u64));
         let trust = Arc::new(Mutex::new(serde_json::json!({ "devices": {} })));
         let canned = Arc::new(Mutex::new(std::collections::HashMap::<String, Value>::new()));
+        let signed_only = Arc::new(Mutex::new(false));
+        let guarded = signed_only.clone();
         let (listed, counted, delayed, trusted, prepared) = (tools.clone(), list_requests.clone(), list_delay_ms.clone(), trust.clone(), canned.clone());
         let matching = Arc::new(Mutex::new(None::<Vec<Value>>));
         let received = Arc::new(Mutex::new(Vec::new()));
@@ -127,8 +133,12 @@ impl FakeSynthHub {
                 heard.lock().unwrap().push((method.clone(), url.clone(), sent.clone()));
                 let probes = matched.lock().unwrap().clone();
                 let if_none_match = req.headers().iter().find(|h| h.field.equiv("If-None-Match")).map(|h| h.value.to_string());
+                let account = req.headers().iter().find(|h| h.field.equiv("X-Synthub-Id")).map(|h| h.value.to_string());
                 let canned_body = prepared.lock().unwrap().get(&url).cloned();
-                let (status, body, etag) = if let Some(body) = canned_body {
+                let refused = *guarded.lock().unwrap() && account.is_none() && !url.starts_with("/v1/access/") && !url.starts_with("/u/");
+                let (status, body, etag) = if refused {
+                    (401, br#"{"error":"no account"}"#.to_vec(), None)
+                } else if let Some(body) = canned_body {
                     (200, body.to_string().into_bytes(), None)
                 } else if let (Some(probes), "/v1/detect") = (&probes, url.as_str()) {
                     let answer = if method == "GET" {
@@ -201,7 +211,7 @@ impl FakeSynthHub {
                         None => (404, b"{}".to_vec(), None),
                     },
                 } };
-                seen.lock().unwrap().push(Seen { method: req.method().to_string(), url, if_none_match, status });
+                seen.lock().unwrap().push(Seen { method: req.method().to_string(), url, if_none_match, account, status });
                 let mut resp = tiny_http::Response::from_data(body).with_status_code(status);
                 if let Some(etag) = etag {
                     resp.add_header(header("ETag", &etag));
@@ -213,7 +223,7 @@ impl FakeSynthHub {
                 let _ = req.respond(resp);
             }
         });
-        Self { base, requests, forwarded, tool_answer, tools, list_requests, list_delay_ms, trust, canned, matching, received }
+        Self { base, requests, forwarded, tool_answer, tools, list_requests, list_delay_ms, trust, canned, matching, received, signed_only }
     }
 
     /// The requests received so far for driver files (`/api/v1/devices/…`).

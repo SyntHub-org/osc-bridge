@@ -83,10 +83,18 @@ private = [
   or `OSC_BRIDGE_OFFLINE=1`.
 - A private device: its ports, reports, learned mappings, fixes, presets and trust
   lookups stay on your machine (a detection does not send its ports either, see
-  "The hosted server and the relay" for the doubt). A device named as the list names it is not
-  fetched by that name either; its driver comes from the cache (or a file of
-  yours) — fetching it again means asking the server for it, without your
-  account.
+  "The hosted server and the relay" for the doubt), and its driver comes from the
+  cache (or a file of yours): your agent's calls do not fetch it. When you name it
+  in a command (`inspect`, `run --device`…) and no cached driver is here, the
+  server is asked for it without your account, and none is created for that; its
+  notes and the files it is built from are asked the same way, as is a private
+  file another driver is built from. When the list cannot tell from a name alone
+  whether it is private (a short name against `vendor/*`, for one), the name is
+  looked up without your account first, and the driver is asked for under it only
+  if the device it designates is not private; if it is, or if the server could not
+  say, your agent's reports, fixes and presets about that name stay on your machine. `privacy --private` and `--public`
+  look a name up without your account too. If the server refuses a request made
+  without an account, you get the error: it is not asked again under yours.
 
 - A device fingerprint (what a device answers and sends, learned with
   `detect_hardware` in learn mode or `osc-bridge detect --learn`) is sent to
@@ -160,7 +168,7 @@ that. A port is shared only when its identity reply or its USB ids recognise a
 device the list does not cover; in every other case it stays private, and the
 terminal says so. An entry of the list that covers no cached driver keeps every
 port private (the `--test-synth` synth apart) until you cache its driver with
-`osc-bridge inspect`, which asks the service for that name.
+`osc-bridge inspect`, which asks the service for that name without your account.
 
 A linked detection (`osc-bridge detect`, `detect_hardware`, their learn
 mode) applies the same decision before it asks the service which devices are

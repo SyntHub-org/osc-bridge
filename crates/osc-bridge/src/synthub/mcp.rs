@@ -16,7 +16,7 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::online::{Online, Settings, FORWARDED_TOOLS};
+use super::online::{Account, NoSuchDevice, Online, RefusedWithoutAccount, Settings, FORWARDED_TOOLS};
 use super::service_tools;
 use super::connect::{kept_said, why_kept};
 use super::learn::{learn_shared_matches, learn_tool, share_learned, Learned, Share, Unit};
@@ -36,6 +36,9 @@ struct Link {
     /// Devices the user keeps private on this machine (ids, slugs or `vendor/*`, see
     /// `Settings`): nothing about them is sent.
     private: Vec<String>,
+    /// Names this session holds as private though the list does not say so by itself, each with
+    /// the id to say: those a lookup designated as a covered device, or could not judge.
+    designated: std::sync::Mutex<std::collections::HashMap<String, String>>,
     /// What the service publishes for the relayed tools, read once per session at the first
     /// `tools/list`; empty when it could not be read in time.
     published: std::sync::OnceLock<Vec<Value>>,
@@ -47,7 +50,21 @@ const LIST_WAIT: Duration = Duration::from_secs(3);
 impl Link {
     fn new(base: &str) -> Self {
         Self { client: Online::new(base), user: std::sync::Mutex::new(None), trust: std::sync::RwLock::new(Value::Null),
-               private: Vec::new(), published: std::sync::OnceLock::new() }
+               private: Vec::new(), designated: Default::default(), published: std::sync::OnceLock::new() }
+    }
+
+    /// The device a call is about, when it stays on this machine: the list says so
+    /// (`private_device`), or a lookup of this session did.
+    fn kept_private(&self, index: &DeviceIndex, args: &Value) -> Option<String> {
+        private_device(index, &self.private, args).or_else(|| {
+            let designated = self.designated.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            designated.get(args.get("device")?.as_str()?).cloned()
+        })
+    }
+
+    fn keep_private(&self, name: &str, id: &str) {
+        let mut designated = self.designated.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for key in [name, id] { designated.insert(key.to_string(), id.to_string()); }
     }
 
     /// The definitions the service publishes for the relayed tools: its list is read on the first
@@ -174,10 +191,29 @@ pub fn serve_with_midi(opts: McpOptions, base: &str, cache: Option<PathBuf>, pri
         if let Some(cache) = &cache {
             for name in drivers_wanted(req) {
                 // The doubt is private: unreadable settings or a poisoned index keep the request here.
-                let private = super::online::read_settings().is_err()
-                    || index.read().map_or(true, |g| private_device(&g, &link.private, &json!({ "device": name })).is_some());
-                if private || !fetched.insert(name.to_string()) { continue; }
-                if let Err(e) = super::catalogue::fetch(&link.client, name, cache) {
+                if super::online::read_settings().is_err() { continue; }
+                let Ok(known) = index.read().map(|g| g.clone()) else { continue };
+                if private_device(&known, &link.private, &json!({ "device": name })).is_some()
+                    || !fetched.insert(name.to_string()) { continue; }
+                // A name the list cannot judge is looked up first: a private device's driver is not asked for.
+                let asked = match super::catalogue::designate(&link.client, name, &link.private, &known) {
+                    Ok(wanted) if wanted.private => {
+                        link.keep_private(name, &wanted.id);
+                        continue;
+                    }
+                    Ok(wanted) => super::catalogue::fetch_designated(&link.client, &wanted, cache, &link.private, &known).map(drop),
+                    Err(e) => {
+                        // The doubt is private: a catalogue name the list cannot judge, on which the
+                        // service did not answer. A name with spaces is a maker and model, judged by
+                        // the list alone (`covers_declared`).
+                        if !name.contains(char::is_whitespace) && e.downcast_ref::<NoSuchDevice>().is_none()
+                            && super::catalogue::unjudged(&link.private, &known, name) {
+                            link.keep_private(name, name);
+                        }
+                        Err(e)
+                    }
+                };
+                if let Err(e) = asked {
                     let why = crate::mcp::one_line(&e);
                     eprintln!("{name}: {why}");
                     if !e.chain().any(|cause| cause.is::<osd::Fault>()) { continue; }
@@ -255,7 +291,7 @@ fn call_tool_with(name: &str, args: &Value, opts: &McpOptions, index: &DeviceInd
                   open: crate::midi_port::Opener) -> Result<Value, String> {
     if args.get("slug").is_some() { device_arg(args)?; }
     if FORWARDED_TOOLS.contains(&name) {
-        if let Some(id) = private_device(index, &link.private, args) {
+        if let Some(id) = link.kept_private(index, args) {
             if name == "get_trust" {
                 let trust = link.trust.read().map(|t| t["devices"][&id].clone()).unwrap_or(Value::Null);
                 let structured = private_trust(&id, &trust);
@@ -313,7 +349,7 @@ fn call_tool_with(name: &str, args: &Value, opts: &McpOptions, index: &DeviceInd
 fn routes_note(link: &Link, index: &DeviceIndex, args: &Value, local: &Value) -> Option<Value> {
     let bare = ["commands", "cc_params", "params", "triggers"].iter()
         .all(|list| local["structuredContent"][list].as_array().is_some_and(Vec::is_empty));
-    if !bare || private_device(index, &link.private, args).is_some() { return None; }
+    if !bare || link.kept_private(index, args).is_some() { return None; }
     let id = &index.find(device_arg(args).ok()?)?.id;
     link.forward("list_routes", &json!({ "device": id })).ok()
         .filter(|reply| reply["isError"] != true && reply["structuredContent"]["note"].is_string())
@@ -393,17 +429,26 @@ pub(super) fn covers_declared(private: &[String], name: &str) -> bool {
 pub fn privacy(path: &Path, index: &DeviceIndex, server: Option<&Online>, offline: Option<bool>,
                private: &[String], public: &[String]) -> Result<String> {
     let mut settings = Settings::load(Some(path))?;
-    let id_of = |name: &str| match name.strip_suffix("/*") {
+    // Why the server did not answer for the last name asked.
+    let mut refusal = None;
+    let mut id_of = |name: &str| match name.strip_suffix("/*") {
         Some(vendor) => super::catalogue::is_slug(vendor).then(|| name.to_string())
             .ok_or_else(|| anyhow::anyhow!("'{vendor}' is not a vendor folder of the catalogue")),
         None => index.find(name).map(|e| e.id.clone())
             .or_else(|| {
                 // An id the server knows is kept as it is; a slug stands for its best variant.
-                let found = server?.variants(name).ok()?;
+                // The name may be of a private device: it is looked up without the account.
+                let found = server?.variants_as(Account::Withheld, name).map_err(|e| refusal = Some(e)).ok()?;
                 let known = found["variants"].as_array()?.iter().any(|v| v["id"] == name);
                 if known { Some(name.to_string()) } else { found["best"].as_str().map(str::to_string) }
             })
-            .ok_or_else(|| anyhow::anyhow!("no device '{name}' in the catalogue (use an id or OSC prefix from list_devices, or vendor/*)")),
+            .ok_or_else(|| {
+                let unknown = format!("no device '{name}' in the catalogue (use an id or OSC prefix from list_devices, or vendor/*)");
+                match refusal.take() {
+                    Some(cause) => cause.context(unknown),
+                    None => anyhow::anyhow!(unknown),
+                }
+            }),
     };
     let changed = offline.is_some() || !private.is_empty() || !public.is_empty();
     if let Some(o) = offline { settings.offline = o; }
@@ -412,7 +457,12 @@ pub fn privacy(path: &Path, index: &DeviceIndex, server: Option<&Online>, offlin
         if !settings.private.contains(&id) { settings.private.push(id); }
     }
     for name in public {
-        let id = id_of(name).unwrap_or_else(|_| name.clone());
+        // A name the server does not know is removed as written; its refusal to answer without
+        // an account is the error, unless the list holds that very name.
+        let id = match id_of(name) {
+            Err(e) if e.downcast_ref::<RefusedWithoutAccount>().is_some() && !settings.private.contains(name) => return Err(e),
+            found => found.unwrap_or_else(|_| name.clone()),
+        };
         settings.private.retain(|p| *p != id && p != name);
     }
     if changed { settings.save(path)?; }
@@ -487,7 +537,7 @@ pub(super) fn covers_card(index: &DeviceIndex, private: &[String], id: &str, slu
 /// The driver a tool call is about, when the user keeps it private: the
 /// `device` argument, or the device of a submitted driver. A private id also
 /// covers the other variants of the same device (same slug).
-fn private_device(index: &DeviceIndex, private: &[String], args: &Value) -> Option<String> {
+pub(super) fn private_device(index: &DeviceIndex, private: &[String], args: &Value) -> Option<String> {
     let covers = |id: &str, slug: &str| covers_card(index, private, id, slug);
     if let Some(wanted) = args.get("device").and_then(Value::as_str) {
         // Named as the private list names it, even when no driver of it is here.

@@ -23,6 +23,16 @@ is tracked explicitly under each release.
   recognise. The result still lists such a device, recognised by the cached drivers, and says why it was not sent.
 - `share_fingerprint` sends nothing of a device the list covers, whatever name is declared.
 
+### Fixed — a private device is no longer asked for under the machine's account
+
+- `inspect`, `run --device` and the other commands that name a device serve a private one from the cache with nothing
+  asked. Missing there, its driver, notes and base files are asked for without the account, and none is created.
+- A name the `private` list cannot judge alone is looked up without the account first; `privacy --private` and
+  `--public` look a name up without it. A 401 to such a request is the error: it is not replayed under an account.
+- The local MCP server relays nothing about a device a lookup designated as private, nor about a name it could not
+  judge when the lookup failed.
+- An entry of the `private` list written with a leading slash (`/gadget`) covers the same device as without it.
+
 ### Fixed — the catalogue index and the local MCP server
 
 - A folder of the catalogue that cannot be read is named with its cause on the standard error, and the other drivers are

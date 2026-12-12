@@ -18,11 +18,13 @@
 //!   machine (`account_file`, the same one `osc-bridge connect` uses).
 //!
 //! The server serves nothing without an account. Every request goes through
-//! `Online::send`, which presents the account in `X-Synthub-Id` (a request to
+//! `Online::send_as`, which presents the account in `X-Synthub-Id` (a request to
 //! `/u/<id>/…` carries it in its path), only to the base address. A machine
 //! without one has it delivered first (`GET /v1/access/challenge`, a proof of
 //! work, `POST` of the answer); a 401 gets a new account and one replay; a 429
-//! sentence of the server is the error shown to the person.
+//! sentence of the server is the error shown to the person. The requests for a
+//! private device (`Account::Withheld`) are the exception: they present no
+//! account, have none delivered, and a 401 is their error.
 //!
 //! A reply marking this osc-bridge as deprecated (`Deprecation` with
 //! `Link: <url>; rel="deprecation"`, RFC 9745) is told once per run: on
@@ -184,7 +186,8 @@ private = [
                 || (!entry.contains('/') && entry == model(name))
                 || (!name.contains('/') && name == model(entry))
         }
-        private.iter().any(|p| match p.strip_suffix("/*") {
+        // An entry written as an OSC address stands for the same name without its slash.
+        private.iter().map(|p| p.trim_start_matches('/')).any(|p| match p.strip_suffix("/*") {
             Some(vendor) => id.starts_with(&format!("{vendor}/")),
             None => p == id || p == slug || same(device(p), device(id)),
         })
@@ -275,6 +278,39 @@ pub fn is_driver_id(s: &str) -> bool {
         && c.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.+".contains(&b)))
 }
 
+/// Whether a request presents the machine's account.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Account {
+    Presented,
+    /// A request for a private device: no account presented, none delivered for it.
+    Withheld,
+}
+
+/// The service's 401 to a request made without the account, on the request it names.
+#[derive(Debug)]
+pub(crate) struct RefusedWithoutAccount(String);
+
+impl std::fmt::Display for RefusedWithoutAccount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: the SyntHub server refuses this request without an account (HTTP 401), \
+            and a private device is never asked for under yours", self.0)
+    }
+}
+
+impl std::error::Error for RefusedWithoutAccount {}
+
+/// The service's answer that its catalogue has no device of that name.
+#[derive(Debug)]
+pub(crate) struct NoSuchDevice(String);
+
+impl std::fmt::Display for NoSuchDevice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the SyntHub catalogue has no device {:?} (see list_devices)", self.0)
+    }
+}
+
+impl std::error::Error for NoSuchDevice {}
+
 /// A file the server gave: its text, the ETag it came with, and whether it is
 /// the server's new copy (`fresh`) rather than the one already kept.
 struct Got {
@@ -324,14 +360,26 @@ struct Fetching<'a> {
     online: &'a Online,
     cache: &'a Path,
     got: std::cell::RefCell<std::collections::HashMap<String, Option<Got>>>,
+    /// The account each file is asked under, decided once.
+    accounts: std::cell::RefCell<std::collections::HashMap<String, Account>>,
+    account_of: &'a dyn Fn(&str) -> Account,
     failed: std::cell::Cell<Option<anyhow::Error>>,
+}
+
+impl Fetching<'_> {
+    fn account(&self, id: &str) -> Account {
+        if let Some(&account) = self.accounts.borrow().get(id) { return account; }
+        let account = (self.account_of)(id);
+        self.accounts.borrow_mut().insert(id.to_string(), account);
+        account
+    }
 }
 
 impl osd::Files for Fetching<'_> {
     fn get(&self, id: &str) -> Option<String> {
         if let Some(held) = self.got.borrow().get(id) { return held.as_ref().map(|g| g.text.clone()); }
         if !is_driver_id(id) { return None; }
-        let fetched = self.online.fetch_text(&format!("/api/v1/devices/{id}.json"), &driver_path(self.cache, id));
+        let fetched = self.online.fetch_text(self.account(id), &format!("/api/v1/devices/{id}.json"), &driver_path(self.cache, id));
         let got = match fetched {
             Ok((200 | 304, got)) => got,
             Ok((404, _)) => None,
@@ -467,22 +515,32 @@ impl Online {
         bail!("{method} {path}: too many redirects")
     }
 
+    /// `send_as` under the machine's account.
+    fn send(&self, method: &str, path: &str, headers: &[(&str, &str)], body: Option<&[u8]>) -> Result<ureq::http::Response<ureq::Body>> {
+        self.send_as(Account::Presented, method, path, headers, body)
+    }
+
     /// Every request of the client goes through here: it presents the
     /// machine's account (obtained first when there is none), replays the
     /// request once with a new account when the service answers 401, and
     /// turns the service's 429 sentence into the error. Requests to
-    /// `/u/<id>/…` carry the account in their path instead.
-    fn send(&self, method: &str, path: &str, headers: &[(&str, &str)], body: Option<&[u8]>) -> Result<ureq::http::Response<ureq::Body>> {
-        let in_path = path.starts_with("/u/");
+    /// `/u/<id>/…` carry the account in their path instead. With the account
+    /// withheld, none is presented or delivered, and a 401 is the error.
+    fn send_as(&self, account: Account, method: &str, path: &str, headers: &[(&str, &str)], body: Option<&[u8]>)
+        -> Result<ureq::http::Response<ureq::Body>> {
+        let presents = account == Account::Presented && !path.starts_with("/u/");
         // An account delivered for this very request is not delivered again on a 401: the request is replayed with it.
-        let delivered_now = !in_path && self.kept_account().is_none();
-        let mut id = if in_path { None } else { Some(self.account(false)?) };
+        let delivered_now = presents && self.kept_account().is_none();
+        let mut id = if presents { Some(self.account(false)?) } else { None };
         let mut replayed = false;
         loop {
             let (mut resp, same) = self.exchange(method, path, id.as_deref(), headers, body)?;
             note_deprecation(resp.headers());
             let status = resp.status().as_u16();
-            if status == 401 && same && !in_path && !replayed {
+            if status == 401 && same && account == Account::Withheld {
+                return Err(RefusedWithoutAccount(format!("{method} {path}")).into());
+            }
+            if status == 401 && same && presents && !replayed {
                 replayed = true;
                 if !delivered_now { id = Some(self.renew(id.as_deref())?); }
                 continue;
@@ -506,8 +564,8 @@ impl Online {
     /// `304 Not Modified` leaves it as it is. On 200 the text, once `check`
     /// accepts it, replaces the kept file and its ETag. The status, and the
     /// file's text on 200 or 304.
-    fn fetch_kept(&self, path: &str, file: &Path, check: impl Fn(&str) -> Result<()>) -> Result<(u16, Option<String>)> {
-        let (status, got) = self.fetch_text(path, file)?;
+    fn fetch_kept(&self, account: Account, path: &str, file: &Path, check: impl Fn(&str) -> Result<()>) -> Result<(u16, Option<String>)> {
+        let (status, got) = self.fetch_text(account, path, file)?;
         match got {
             Some(got) if status == 200 => {
                 check(&got.text)?;
@@ -521,14 +579,14 @@ impl Online {
     /// `GET path` as `fetch_kept` asks for it, but nothing is written: the
     /// status, and the text on 200 (`fresh`, with the server's ETag) or on
     /// 304 (the kept file's).
-    fn fetch_text(&self, path: &str, file: &Path) -> Result<(u16, Option<Got>)> {
+    fn fetch_text(&self, account: Account, path: &str, file: &Path) -> Result<(u16, Option<Got>)> {
         let etag_file = etag_path(file);
         let kept = std::fs::read_to_string(&etag_file).ok().filter(|e| !e.trim().is_empty() && file.is_file());
         let mut headers = Vec::new();
         if let Some(etag) = &kept {
             headers.push(("If-None-Match", etag.trim()));
         }
-        let mut resp = self.send("GET", path, &headers, None)?;
+        let mut resp = self.send_as(account, "GET", path, &headers, None)?;
         match resp.status().as_u16() {
             304 if kept.is_some() => {
                 let text = std::fs::read_to_string(file).with_context(|| format!("read {}", file.display()))?;
@@ -684,8 +742,14 @@ impl Online {
     /// refuses, or the server no longer has, is an error, and the cache stays
     /// as it was.
     pub fn fetch_driver(&self, id: &str, cache: &Path) -> Result<PathBuf> {
+        self.fetch_driver_as(id, cache, &|_| Account::Presented)
+    }
+
+    /// `fetch_driver`, each file and its notes asked for under the account `account_of` gives it.
+    pub(crate) fn fetch_driver_as(&self, id: &str, cache: &Path, account_of: &dyn Fn(&str) -> Account) -> Result<PathBuf> {
         if !is_driver_id(id) { bail!("{id:?} is not a driver id (<maker>/<name>)"); }
-        let files = Fetching { online: self, cache, got: Default::default(), failed: Default::default() };
+        let files = Fetching { online: self, cache, got: Default::default(), accounts: Default::default(), account_of,
+            failed: Default::default() };
         let resolved = match crate::device::resolve(id, &files) {
             Ok(r) => r,
             Err(fault) => {
@@ -703,7 +767,7 @@ impl Online {
             }
             if !file.split_once('/').is_some_and(|(_, f)| f.starts_with("_profile")) {
                 let notes = path.with_extension("md");
-                match self.fetch_kept(&format!("/api/v1/devices/{file}.md"), &notes, |_| Ok(()))? {
+                match self.fetch_kept(files.account(file), &format!("/api/v1/devices/{file}.md"), &notes, |_| Ok(()))? {
                     (200 | 304, Some(_)) => {}
                     (404, _) => {
                         let _ = std::fs::remove_file(&notes);
@@ -719,10 +783,16 @@ impl Online {
     /// The variants of a device, by one of its ids or its slug, best first
     /// (`GET /v1/devices/<id or OSC prefix>`): `{ "best": id, "variants": [...] }`.
     pub fn variants(&self, id_or_slug: &str) -> Result<Value> {
-        let (status, v) = self.get(&format!("/v1/devices/{id_or_slug}"))?;
+        self.variants_as(Account::Presented, id_or_slug)
+    }
+
+    /// `variants`, under the account or without it.
+    pub(crate) fn variants_as(&self, account: Account, id_or_slug: &str) -> Result<Value> {
+        let resp = self.send_as(account, "GET", &format!("/v1/devices/{id_or_slug}"), &[], None)?;
+        let (status, v) = self.read(resp)?;
         match status {
             200 => Ok(v),
-            404 => bail!("the SyntHub catalogue has no device {id_or_slug:?} (see list_devices)"),
+            404 => Err(NoSuchDevice(id_or_slug.to_string()).into()),
             s => bail!("{}", v["error"].as_str().map(str::to_string).unwrap_or_else(|| format!("device {id_or_slug}: HTTP {s}"))),
         }
     }
