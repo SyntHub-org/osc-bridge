@@ -104,14 +104,24 @@ fn unit(port: &str) -> Unit {
            client_kind: osc_bridge::detect::ClientKind::Unknown }
 }
 
-fn learned(port: &str) -> Learned {
+/// What the learn mode learns of the device on `port`: it hears the identity reply `reply`, if
+/// any, and its fingerprint holds one control.
+fn learned_replying(port: &str, reply: Option<&str>) -> Learned {
     let words = osc_bridge::synthub::learn::port_words(port);
-    Learned {
-        fingerprint: json!({ "$schema": "https://w3id.org/osd/0.7/fingerprint.schema.json", "observed": "2026-11-21",
-            "via": "native", "ports": { "inputs": [words], "outputs": [words] },
-            "controls": [{ "type": "cc", "channel": 1, "number": 74 }] }),
-        measured: json!({}),
-    }
+    let received: Vec<(&str, Vec<u8>)> = reply.into_iter()
+        .map(|r| (port, r.split_whitespace().map(|b| u8::from_str_radix(b, 16).unwrap()).collect()))
+        .collect();
+    let mut learned = crate::common::learned_hearing(&unit(port), &received);
+    learned.fingerprint = json!({ "$schema": "https://w3id.org/osd/0.7/fingerprint.schema.json", "observed": "2026-11-21",
+        "via": "native", "ports": { "inputs": [words], "outputs": [words] },
+        "controls": [{ "type": "cc", "channel": 1, "number": 74 }] });
+    if let Some(r) = reply { learned.fingerprint["identity_reply"] = json!(r); }
+    learned.measured = json!({});
+    learned
+}
+
+fn learned(port: &str) -> Learned {
+    learned_replying(port, None)
 }
 
 fn report(ports: &[&str]) -> Value {
@@ -145,15 +155,8 @@ fn the_next_step_of_an_unknown_device_names_the_three_things_the_sharing_needs()
 
 const REPLY_WITH_VERSION: &str = "F0 7E 00 06 02 00 20 6B 04 00 02 00 01 00 02 03 F7";
 
-fn learned_with_reply(port: &str, reply: &str) -> Learned {
-    let mut l = learned(port);
-    l.fingerprint["identity_reply"] = json!(reply);
-    l
-}
-
 fn report_with_reply(port: &str, reply: Option<&str>) -> Value {
-    let mut l = learned(port);
-    if let Some(r) = reply { l.fingerprint["identity_reply"] = json!(r); }
+    let l = learned_replying(port, reply);
     osc_bridge::synthub::learn::learn_report(&[(unit(port), l)], &catalogue(), Duration::from_millis(5000),
         &osc_bridge::synthub::learn::ServiceMatches::NotLinked, osc_bridge::synthub::catalogue::tier_rank)
 }
@@ -294,7 +297,7 @@ fn a_device_whose_driver_matches_by_a_strong_proof_carries_no_next_step() {
 
 #[test]
 fn a_recognised_and_an_unrecognised_device_side_by_side_only_the_second_has_a_next_step() {
-    let known = learned_with_reply("Acme Box 1", ACME_BOX_REPLY);
+    let known = learned_replying("Acme Box 1", Some(ACME_BOX_REPLY));
     let other = learned("Zork Thing 1");
     let r = osc_bridge::synthub::learn::learn_report(&[(unit("Acme Box 1"), known), (unit("Zork Thing 1"), other)],
         &catalogue(), Duration::from_millis(5000), &osc_bridge::synthub::learn::ServiceMatches::NotLinked,

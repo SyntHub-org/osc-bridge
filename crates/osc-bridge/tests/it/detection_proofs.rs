@@ -3,7 +3,7 @@
 //! A proof is `{"nature": "strong" | "medium" | "weak", "kind": "identity reply" | "usb id" |
 //! "maker" | "name"}`; a candidate with no strong proof is `state_label: "possible, to confirm"`.
 
-use crate::common::{device05, files, temp};
+use crate::common::{device05, files, learned_hearing, temp};
 use osc_bridge::capture::Capture;
 use osc_bridge::synthub::learn::{learn_report, Learned, ServiceMatches, Unit};
 use osc_bridge::recognition::{Candidate, Identity};
@@ -252,12 +252,12 @@ fn unit(port: &str, usb: Option<(u16, u16)>) -> Unit {
 
 fn learned(port: &str) -> Learned {
     let words = osc_bridge::synthub::learn::port_words(port);
-    Learned {
-        fingerprint: json!({ "$schema": "https://w3id.org/osd/0.7/fingerprint.schema.json", "observed": "2026-11-21",
-            "via": "native", "ports": { "inputs": [words], "outputs": [words] },
-            "controls": [{ "type": "cc", "channel": 1, "number": 74 }] }),
-        measured: json!({}),
-    }
+    let mut learned = crate::common::learned_hearing(&unit(port, None), &[]);
+    learned.fingerprint = json!({ "$schema": "https://w3id.org/osd/0.7/fingerprint.schema.json", "observed": "2026-11-21",
+        "via": "native", "ports": { "inputs": [words], "outputs": [words] },
+        "controls": [{ "type": "cc", "channel": 1, "number": 74 }] });
+    learned.measured = json!({});
+    learned
 }
 
 fn learn(root: &Path, port: &str, usb: Option<(u16, u16)>) -> Value {
@@ -285,4 +285,216 @@ fn the_learn_mode_names_the_driver_of_a_strong_proof_with_its_proofs() {
     assert_eq!(d["driver"]["id"], "arturia/minilab3", "{r}");
     assert!(natures(&d["driver"]).contains(&"strong".to_string()), "{r}");
     assert!(d.get("next_step").is_none(), "{r}");
+}
+
+// ---- the learn mode names the card detect puts first ------------------------------
+
+const PORT_A: &str = "Box:Box A 20:0";
+const PORT_B: &str = "Box:Box B 20:1";
+const PORT_C: &str = "Box:Box C 20:2";
+
+/// The original device, and a firmware of it under the same OSC prefix.
+const DEVICE: &str = "elektron/machinedrum";
+const FIRMWARE: &str = "elektron/machinedrum.vendor.fw-mdx-x.14";
+
+/// The source tiers of the two cards: the firmware's card the better ranked, or the device's.
+const FIRMWARE_RANKS_BETTER: (&str, &str) = ("community-re", "vendor-doc");
+const DEVICE_RANKS_BETTER: (&str, &str) = ("vendor-doc", "community-re");
+
+/// The shared USB ids of the machine, and others.
+const USB: (u16, u16) = (4660, 1);
+const OTHER_USB: (u16, u16) = (4660, 2);
+
+/// A catalogue of the two cards, each `(name, identity block)`, under `/machinedrum`.
+fn machinedrum(tiers: (&str, &str), device: &Value, firmware: &Value) -> tempfile::TempDir {
+    let root = temp("proofs-learn-firmware");
+    for (id, tier, identity) in [(DEVICE, tiers.0, device), (FIRMWARE, tiers.1, firmware)] {
+        let text = device05("Machinedrum", "/machinedrum", &format!(
+            r#","identity":{identity},"_sources":[{{"type":"{tier}","url":"https://example.org/md","license":"CC0-1.0"}}]"#));
+        files(root.path(), &[(&format!("{id}.json"), &text)]);
+    }
+    root
+}
+
+/// A universal Identity Reply of an unregistered maker, its version `n`.
+fn version_reply(n: u8) -> Vec<u8> {
+    Identity { manufacturer: vec![0x7D], family: 1, model: 1, version: [n, 0, 0, 0] }.reply()
+}
+
+/// An identity block: the USB ids `usb`, the reply `version` and the port rules `ports`, each
+/// left out when not given.
+fn block(usb: Option<(u16, u16)>, version: Option<u8>, ports: &[&str]) -> Value {
+    let mut b = serde_json::Map::new();
+    if let Some((vendor_id, product_id)) = usb { b.insert("usb".into(), json!([{ "vendor_id": vendor_id, "product_id": product_id }])); }
+    if let Some(n) = version { b.insert("reply".into(), json!(version_reply(n))); }
+    if !ports.is_empty() { b.insert("ports".into(), json!(ports)); }
+    b.into()
+}
+
+/// The unit of the machine on `ports`, in this order.
+fn unit_of(ports: &[&str], usb: Option<(u16, u16)>) -> Unit {
+    let names: Vec<String> = ports.iter().map(|p| p.to_string()).collect();
+    let indexes: Vec<usize> = (0..ports.len()).collect();
+    Unit { inputs: names.clone(), outputs: names, in_indexes: indexes.clone(), out_indexes: indexes, usb,
+           client_kind: osc_bridge::detect::ClientKind::Unknown }
+}
+
+/// The learn report of the unit on `ports`, each `(port, reply)` of `received` heard.
+fn learn_on(root: &Path, ports: &[&str], usb: Option<(u16, u16)>, received: &[(&str, Vec<u8>)], service: &ServiceMatches) -> Value {
+    let unit = unit_of(ports, usb);
+    let learned = learned_hearing(&unit, received);
+    learn_report(&[(unit, learned)], &DeviceIndex::build(root, tier_rank), Duration::from_millis(5000), service, tier_rank)
+}
+
+/// The first candidate the detection gives for the same machine, ports and replies.
+fn detected_head(root: &Path, ports: &[&str], usb: Option<(u16, u16)>, received: &[(&str, Vec<u8>)]) -> Value {
+    let system_usb: serde_json::Map<String, Value> =
+        usb.iter().flat_map(|(v, p)| ports.iter().map(move |port| (port.to_string(), json!([v, p])))).collect();
+    let capture = Capture::parse(&json!({
+        "format_version": osc_bridge::capture::FORMAT_VERSION, "outputs": ports, "inputs": ports,
+        "cards": "", "usbids": [], "clients": "", "requests": [], "system_usb": system_usb,
+        "received": received.iter().map(|(p, b)| json!({ "port": p, "bytes": b, "ms": 5 })).collect::<Vec<_>>(),
+    }).to_string()).unwrap();
+    let devices = detect_capture(root, &capture).unwrap();
+    assert_eq!(devices.len(), 1, "{devices:#?}");
+    devices[0]["candidates"][0].clone()
+}
+
+/// Without a service, detect puts `expected` first and the learn mode names that same card.
+fn assert_both_name(root: &Path, ports: &[&str], usb: Option<(u16, u16)>, received: &[(&str, Vec<u8>)], expected: &str) {
+    let head = detected_head(root, ports, usb, received);
+    assert_eq!(head["id"], expected, "detect on {ports:?}: {head:#}");
+    let r = learn_on(root, ports, usb, received, &ServiceMatches::NotLinked);
+    let driver = &r["structuredContent"]["devices"][0]["driver"];
+    assert_eq!((&driver["id"], &driver["name"]), (&head["id"], &head["name"]), "{ports:?}: {r:#}");
+}
+
+#[test]
+fn the_learn_mode_names_the_device_its_proof_designates_over_a_better_ranked_firmware() {
+    let cases = [
+        ("the USB ids both declare", block(Some(USB), None, &[]), block(Some(USB), None, &[])),
+        ("the USB ids of the device alone", block(Some(USB), None, &[]), block(Some(OTHER_USB), None, &[])),
+        ("the USB ids, the firmware declaring nothing", block(Some(USB), None, &[]), block(None, None, &[])),
+    ];
+    for (case, device, firmware) in cases {
+        let cards = machinedrum(FIRMWARE_RANKS_BETTER, &device, &firmware);
+        let r = learn_on(cards.path(), &[PORT_A], Some(USB), &[], &ServiceMatches::NotLinked);
+        assert_eq!(r["structuredContent"]["devices"][0]["driver"]["id"], DEVICE, "{case}: {r:#}");
+    }
+}
+
+#[test]
+fn the_learn_mode_names_the_device_the_identity_reply_designates_over_a_better_ranked_firmware() {
+    let cards = machinedrum(FIRMWARE_RANKS_BETTER, &block(None, Some(1), &[]), &block(None, Some(2), &[]));
+    let r = learn_on(cards.path(), &[PORT_A], None, &[(PORT_A, version_reply(1))], &ServiceMatches::NotLinked);
+    assert_eq!(r["structuredContent"]["devices"][0]["driver"]["id"], DEVICE, "{r:#}");
+}
+
+#[test]
+fn the_learn_mode_names_the_firmware_its_proof_designates_whatever_the_ranks() {
+    for tiers in [FIRMWARE_RANKS_BETTER, DEVICE_RANKS_BETTER] {
+        let cards = machinedrum(tiers, &block(None, Some(1), &[]), &block(None, Some(2), &[]));
+        let r = learn_on(cards.path(), &[PORT_A], None, &[(PORT_A, version_reply(2))], &ServiceMatches::NotLinked);
+        assert_eq!(r["structuredContent"]["devices"][0]["driver"]["id"], FIRMWARE, "{tiers:?}: {r:#}");
+        let cards = machinedrum(tiers, &block(Some(OTHER_USB), None, &[]), &block(Some(USB), None, &[]));
+        let r = learn_on(cards.path(), &[PORT_A], Some(USB), &[], &ServiceMatches::NotLinked);
+        assert_eq!(r["structuredContent"]["devices"][0]["driver"]["id"], FIRMWARE, "{tiers:?}: {r:#}");
+    }
+}
+
+#[test]
+fn the_learn_mode_and_detect_put_the_same_card_first_for_one_device_and_catalogue() {
+    let cards = machinedrum(FIRMWARE_RANKS_BETTER, &block(Some(USB), None, &[]), &block(Some(USB), None, &[]));
+    assert_both_name(cards.path(), &[PORT_A], Some(USB), &[], DEVICE);
+    let cards = machinedrum(FIRMWARE_RANKS_BETTER, &block(None, Some(1), &[]), &block(None, Some(2), &[]));
+    assert_both_name(cards.path(), &[PORT_A], None, &[(PORT_A, version_reply(1))], DEVICE);
+    let cards = machinedrum(DEVICE_RANKS_BETTER, &block(None, Some(1), &[]), &block(None, Some(2), &[]));
+    assert_both_name(cards.path(), &[PORT_A], None, &[(PORT_A, version_reply(2))], FIRMWARE);
+}
+
+#[test]
+fn port_rules_naming_different_cards_at_equal_score_give_the_learn_mode_the_card_of_detect() {
+    let device = block(Some(USB), None, &["Box A"]);
+    let firmware = block(Some(USB), None, &["Box B"]);
+    for tiers in [FIRMWARE_RANKS_BETTER, DEVICE_RANKS_BETTER] {
+        let cards = machinedrum(tiers, &device, &firmware);
+        assert_both_name(cards.path(), &[PORT_A, PORT_B], Some(USB), &[], DEVICE);
+        assert_both_name(cards.path(), &[PORT_B, PORT_A], Some(USB), &[], FIRMWARE);
+    }
+}
+
+#[test]
+fn the_learn_mode_judges_a_device_on_all_its_ports_together_as_detect_does() {
+    // The second port bears the name of the device and meets its rule: it scores above the first.
+    const NAMED: &str = "Box:Machinedrum B 20:1";
+    let cards = machinedrum(FIRMWARE_RANKS_BETTER,
+        &block(Some(USB), None, &["Machinedrum B"]), &block(Some(USB), None, &["Box A"]));
+    assert_both_name(cards.path(), &[PORT_A, NAMED], Some(USB), &[], DEVICE);
+    let cards = machinedrum(DEVICE_RANKS_BETTER,
+        &block(Some(USB), None, &["Box A"]), &block(Some(USB), None, &["Machinedrum B"]));
+    assert_both_name(cards.path(), &[PORT_A, NAMED], Some(USB), &[], FIRMWARE);
+}
+
+#[test]
+fn a_port_that_stayed_silent_gives_its_card_no_identity_reply_heard_on_another() {
+    // Both cards recognise the reply; the device's rule names port A, the firmware's port B.
+    let cards = machinedrum(FIRMWARE_RANKS_BETTER, &block(None, Some(1), &["Box A"]), &block(None, Some(1), &["Box B"]));
+    let heard_a = [(PORT_A, version_reply(1))];
+    for ports in [&[PORT_A, PORT_B][..], &[PORT_B, PORT_A]] {
+        assert_both_name(cards.path(), ports, None, &heard_a, DEVICE);
+    }
+    let heard_a_and_c = [(PORT_A, version_reply(1)), (PORT_C, version_reply(1))];
+    assert_both_name(cards.path(), &[PORT_B, PORT_A, PORT_C], None, &heard_a_and_c, DEVICE);
+}
+
+#[test]
+fn each_identity_reply_counts_for_the_port_that_heard_it_when_several_answer() {
+    // Port A answers the firmware's version, port B the device's, whose rule names port B.
+    let cards = machinedrum(FIRMWARE_RANKS_BETTER, &block(None, Some(1), &["Box B"]), &block(None, Some(2), &[]));
+    let received = [(PORT_A, version_reply(2)), (PORT_B, version_reply(1))];
+    assert_both_name(cards.path(), &[PORT_A, PORT_B], None, &received, DEVICE);
+}
+
+#[test]
+fn the_published_output_of_the_learn_mode_has_no_field_for_the_replies_of_each_port() {
+    let cards = machinedrum(FIRMWARE_RANKS_BETTER, &block(None, Some(1), &[]), &block(None, Some(2), &[]));
+    let received = [(PORT_A, version_reply(1)), (PORT_B, version_reply(2))];
+    let r = learn_on(cards.path(), &[PORT_A, PORT_B], None, &received, &ServiceMatches::NotLinked);
+    let keys = |v: &Value| v.as_object().unwrap_or_else(|| panic!("{r:#}")).keys().cloned().collect::<Vec<_>>();
+    let within = |v: &Value, allowed: &[&str]| for k in keys(v) {
+        assert!(allowed.contains(&k.as_str()), "a new field {k}: {r:#}");
+    };
+    let s = &r["structuredContent"];
+    within(s, &["probed", "learn", "listen_ms", "notice", "devices"]);
+    let d = &s["devices"][0];
+    within(d, &["port", "inputs", "outputs", "fingerprint", "measured", "driver"]);
+    within(&d["fingerprint"], &["$schema", "observed", "via", "ports", "identity_reply"]);
+    within(&d["measured"], &["identity_reply_ms", "identity_reply_port"]);
+    within(&d["driver"], &["id", "name", "proofs", "state_label", "equally_matching"]);
+    let proofs = d["driver"]["proofs"].as_array().unwrap_or_else(|| panic!("{r:#}"));
+    assert!(!proofs.is_empty(), "{r:#}");
+    for p in proofs {
+        within(p, &["nature", "kind"]);
+    }
+}
+
+#[test]
+fn a_service_naming_nothing_above_possible_leaves_the_learn_mode_the_local_card_of_the_proof() {
+    let answers = [
+        ("nothing", vec![]),
+        ("possible only", vec![json!({ "id": "a/guess", "name": "Guess", "kind": "candidate",
+            "proofs": [{ "nature": "weak", "kind": "name", "port": PORT_A }] })]),
+        ("unlisted", vec![json!({ "kind": "unlisted", "vendor": "Elektron", "model": "Machinedrum", "confirmations": 1 })]),
+    ];
+    for (case, named) in answers {
+        let service = ServiceMatches::Answered(vec![named]);
+        for (version, expected) in [(1, DEVICE), (2, FIRMWARE)] {
+            let tiers = if expected == DEVICE { FIRMWARE_RANKS_BETTER } else { DEVICE_RANKS_BETTER };
+            let cards = machinedrum(tiers, &block(None, Some(1), &[]), &block(None, Some(2), &[]));
+            let r = learn_on(cards.path(), &[PORT_A], None, &[(PORT_A, version_reply(version))], &service);
+            let d = &r["structuredContent"]["devices"][0];
+            assert_eq!(d["driver"]["id"], expected, "{case}: {r:#}");
+            assert!(d.get("next_step").is_none() && d.get("unlisted").is_none(), "{case}: {r:#}");
+        }
+    }
 }

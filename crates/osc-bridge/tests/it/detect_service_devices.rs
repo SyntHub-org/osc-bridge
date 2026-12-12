@@ -2,7 +2,7 @@
 //! of each port): one answer per device with its state, proofs and card, the run command, and the
 //! entries asked again alone when the service groups ports that the report keeps apart.
 
-use crate::common::{temp, FakeHardware};
+use crate::common::{learned_hearing, temp, FakeHardware};
 use osc_bridge::capture::{Capture, FORMAT_VERSION};
 use osc_bridge::detect::Probed;
 use osc_bridge::mcp::{detect_tool, format_detection, DeviceIndex, McpOptions};
@@ -487,9 +487,12 @@ fn devices_the_service_groups_with_no_other_entry_are_asked_in_one_request() {
 
 fn unit(port: &str) -> (Unit, Learned) {
     let words = osc_bridge::synthub::learn::port_words(port);
-    (Unit { inputs: vec![port.into()], outputs: vec![port.into()], in_indexes: vec![0], out_indexes: vec![0], usb: None,
-            client_kind: osc_bridge::detect::ClientKind::Unknown },
-     Learned { fingerprint: json!({ "ports": { "inputs": [words], "outputs": [words] } }), measured: json!({}) })
+    let unit = Unit { inputs: vec![port.into()], outputs: vec![port.into()], in_indexes: vec![0], out_indexes: vec![0],
+        usb: None, client_kind: osc_bridge::detect::ClientKind::Unknown };
+    let mut learned = learned_hearing(&unit, &[]);
+    learned.fingerprint = json!({ "ports": { "inputs": [words], "outputs": [words] } });
+    learned.measured = json!({});
+    (unit, learned)
 }
 
 #[test]

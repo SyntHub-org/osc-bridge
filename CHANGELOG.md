@@ -11,6 +11,11 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+### Fixed — the learn mode names the recognised card
+
+- The learn mode names the card it recognised, the one `detect` puts first, and not the better ranked firmware that
+  shares its OSC prefix. It judges a device on all its ports together, each on the identity reply it heard itself.
+
 ### Changed — the npm package is published from GitLab
 
 - The package is published by the GitLab flow `.gitlab-ci.yml`, as npm's trusted publisher: with provenance, without

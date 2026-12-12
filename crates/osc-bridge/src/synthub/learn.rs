@@ -9,8 +9,8 @@ use std::time::Duration;
 use super::online::{Online, Settings};
 use crate::capture::Capture;
 use crate::detect::{client_key, client_kind, observe as observe_system, usb_cards, usb_of_port, ClientKey, ClientKind};
-use crate::mcp::{content_structured, hardware_candidates, is_possible, proofs_json, slugify, software_cards_only,
-                 say_tied, state_label, tied_cards, unlisted_text, DeviceIndex, McpOptions};
+use crate::mcp::{content_structured, hardware_candidates, has_strong, is_possible, local_candidates, slugify, software_cards_only,
+                 say_tied, state_label, unlisted_text, DeviceIndex, McpOptions, TIED_STATE};
 pub use crate::midi_port::{Heard, Unit, Wire};
 use crate::midi_port::{PortId, PortState};
 use crate::recognition::{parse_identity_reply, IDENTITY_REQUEST};
@@ -93,6 +93,9 @@ pub struct Learned {
     /// `identity_reply_ms` with `identity_reply_port`, and `periods_ms` (`clock`, `active_sensing`)
     /// with `periods_port`: local measures, absent when not observed.
     pub measured: serde_json::Value,
+    /// Every SysEx message heard, with the input that heard it, in arrival order: what each port
+    /// of the device is judged on. Never published.
+    sysex: Vec<(String, Vec<u8>)>,
 }
 
 /// The listening time asked (ms), or the default; refused outside 1000-30000 ms.
@@ -189,7 +192,8 @@ pub fn learn(device: &Unit, wire: &mut dyn Wire, listen: Duration, observed: &st
         measured.insert("periods_port".into(), periods_port.into());
     }
 
-    Learned { fingerprint: fp.into(), measured: measured.into() }
+    let sysex = heard.into_iter().filter(|h| h.msg.first() == Some(&0xF0)).map(|h| (h.port, h.msg)).collect();
+    Learned { fingerprint: fp.into(), measured: measured.into(), sysex }
 }
 
 /// The controls moved, by type, channel and number (no value), each once, the first 32 in
@@ -504,16 +508,17 @@ pub fn learn_report(learned: &[(Unit, Learned)], catalogue: &DeviceIndex, listen
                     service: &ServiceMatches, order: crate::recognition::TierOrder) -> Value {
     let candidates = hardware_candidates(catalogue);
     let devices: Vec<Value> = learn_devices(learned).into_iter().enumerate().map(|(at, (d, l))| {
-        let replies: Vec<Vec<u8>> = l.fingerprint["identity_reply"].as_str().map(|h| {
-            h.split_whitespace().filter_map(|b| u8::from_str_radix(b, 16).ok()).collect()
-        }).into_iter().collect();
-        // Only a strong proof names a driver; a name alone leaves the device unknown.
+        // The local catalogue judges the device as the detection does: all its ports together,
+        // each on what it heard itself. Only a strong proof names a driver.
         let program = d.client_kind == ClientKind::User;
-        let local = d.inputs.iter().chain(&d.outputs).filter(|_| !program)
-            .find_map(|p| crate::recognition::rank(p, d.usb, &replies, &candidates, 1, order).into_iter().find(|r| r.is_strong()))
-            .map(|r| (&candidates[r.index], proofs_json(&r.proofs)));
-        let equality = if program { Vec::new() } else {
-            tied_cards(&candidates, d.inputs.iter().chain(&d.outputs), d.usb, &replies, order)
+        let local = if program { Vec::new() } else {
+            let ports: Vec<(&str, Vec<Vec<u8>>)> = crate::detect::pair_ports(&d.outputs, &d.inputs).into_iter().filter_map(|(out, input)| {
+                let input = input.map(|i| &d.inputs[i]);
+                let label = out.map(|o| &d.outputs[o]).or(input)?;
+                let heard = l.sysex.iter().filter(|(p, _)| Some(p) == input).map(|(_, m)| m.clone()).collect();
+                Some((label.as_str(), heard))
+            }).collect();
+            local_candidates(&candidates, ports.iter().map(|(port, heard)| (*port, heard.as_slice())), d.usb, order)
         };
         let named: Vec<Value> = match service {
             ServiceMatches::Answered(all) => all.get(at).cloned().unwrap_or_default(),
@@ -531,14 +536,17 @@ pub fn learn_report(learned: &[(Unit, Learned)], catalogue: &DeviceIndex, listen
             driver
         });
         let unlisted: Vec<Value> = if remote.is_none() { named.iter().filter(|u| u["kind"] == "unlisted").cloned().collect() } else { Vec::new() };
-        // The local driver is the one its slug resolves to (the most trustworthy file of the
-        // device), not a firmware variant that only ranked higher by recognising the port.
-        let local = local.map(|(c, proofs)| {
-            let mut driver = catalogue.find(&c.slug).map(|e| json!({ "id": e.id, "name": e.name }))
-                .unwrap_or_else(|| json!({ "id": c.id, "name": c.name }));
-            driver["proofs"] = proofs;
+        let local = local.first().filter(|first| has_strong(first)).map(|first| {
+            let mut proofs = first["proofs"].clone();
+            // The learn mode publishes no port of a proof.
+            for p in proofs.as_array_mut().into_iter().flatten() {
+                if let Some(o) = p.as_object_mut() { o.remove("port"); }
+            }
+            let mut driver = json!({ "id": first["id"], "name": first["name"], "proofs": proofs });
             driver["state_label"] = json!(state_label(&driver));
-            if equality.contains(&c.id) {
+            if first["state"] == TIED_STATE {
+                let equality: Vec<String> = local.iter().filter(|c| c["state"] == TIED_STATE)
+                    .filter_map(|c| c["id"].as_str().map(str::to_string)).collect();
                 say_tied(&mut driver, &equality);
             }
             driver

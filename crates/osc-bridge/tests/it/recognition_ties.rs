@@ -3,12 +3,12 @@
 //! confirm the firmware, and `equally_matching`, the ids of all the others of the equality, which
 //! is the one of the first card of the ranking.
 
-use crate::common::{device05, files, read_device, temp, to07, FakeHardware, D05};
+use crate::common::{device05, files, learned_hearing, read_device, temp, to07, FakeHardware, D05};
 use osc_bridge::capture::{Capture, FORMAT_VERSION};
 use osc_bridge::mcp::{format_detection, DeviceIndex};
 use osc_bridge::recognition::{Candidate, Identity};
 use osc_bridge::synthub::catalogue::tier_rank;
-use osc_bridge::synthub::learn::{learn_report, Learned, ServiceMatches, Unit};
+use osc_bridge::synthub::learn::{learn_report, ServiceMatches, Unit};
 use serde_json::{json, Value};
 use std::time::Duration;
 
@@ -477,11 +477,10 @@ fn learned(cards: &tempfile::TempDir, port: &str) -> Value {
         usb: None, client_kind: osc_bridge::detect::ClientKind::Unknown };
     let words = osc_bridge::synthub::learn::port_words(port);
     let hex = reply("FM-1_900").iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ");
-    let learned = Learned {
-        fingerprint: json!({ "$schema": "https://w3id.org/osd/0.7/fingerprint.schema.json", "observed": "2026-12-01",
-            "via": "native", "ports": { "inputs": [words], "outputs": [words] }, "identity_reply": hex }),
-        measured: json!({}),
-    };
+    let mut learned = learned_hearing(&unit, &[(port, reply("FM-1_900"))]);
+    learned.fingerprint = json!({ "$schema": "https://w3id.org/osd/0.7/fingerprint.schema.json", "observed": "2026-12-01",
+        "via": "native", "ports": { "inputs": [words], "outputs": [words] }, "identity_reply": hex });
+    learned.measured = json!({});
     let index = DeviceIndex::build(cards.path(), tier_rank);
     learn_report(&[(unit, learned)], &index, Duration::from_millis(5000), &ServiceMatches::NotLinked, tier_rank)
 }

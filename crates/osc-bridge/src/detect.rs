@@ -312,14 +312,12 @@ pub fn replay(capture: &Capture) -> Vec<Probed> {
     derive(capture)
 }
 
-/// The derivation, pure: pair each output with the input of the same (or most similar) name,
-/// read the USB ids of the cards, and give each port the SysEx it received, with the identity
-/// it carries.
-fn derive(capture: &Capture) -> Vec<Probed> {
-    let (out_names, in_names) = (&capture.outputs, &capture.inputs);
-    let mut devices: Vec<Probed> = Vec::new();
+/// The ports of a device as they are judged, each an output with the input it answers on, as
+/// indexes: every output takes the unused input of its full name (lowest index first), else the
+/// nearest name (ties go to the lowest input); the inputs left follow, alone.
+pub(crate) fn pair_ports(out_names: &[String], in_names: &[String]) -> Vec<(Option<usize>, Option<usize>)> {
     let mut used_in: HashSet<usize> = HashSet::new();
-    // First pass: every output takes the unused input of its full name (lowest index first).
+    // First pass: the inputs of the full names.
     let mut paired: Vec<Option<usize>> = out_names.iter().map(|oname| {
         let ii = in_names.iter().enumerate()
             .find(|(ii, iname)| *iname == oname && !used_in.contains(ii)).map(|(ii, _)| ii)?;
@@ -340,26 +338,21 @@ fn derive(capture: &Capture) -> Vec<Probed> {
             paired[oi] = Some(ii);
         }
     }
-    for (oi, oname) in out_names.iter().enumerate() {
-        let in_index = paired[oi];
-        devices.push(Probed {
-            out_index: Some(oi),
-            out_name: Some(oname.clone()),
-            in_index,
-            in_name: in_index.map(|ii| in_names[ii].clone()),
-            identity: None,
-            usb: None,
-            replies: Vec::new(),
-            client_kind: client_kind(&capture.clients, oname),
-        });
-    }
-    for (ii, iname) in in_names.iter().enumerate() {
-        if !used_in.contains(&ii) {
-            devices.push(Probed { out_index: None, out_name: None, in_index: Some(ii),
-                                  in_name: Some(iname.clone()), identity: None, usb: None, replies: Vec::new(),
-                                  client_kind: client_kind(&capture.clients, iname) });
-        }
-    }
+    let alone: Vec<_> = (0..in_names.len()).filter(|ii| !used_in.contains(ii)).map(|ii| (None, Some(ii))).collect();
+    paired.into_iter().enumerate().map(|(oi, ii)| (Some(oi), ii)).chain(alone).collect()
+}
+
+/// The derivation, pure: pair each output with the input of the same (or most similar) name,
+/// read the USB ids of the cards, and give each port the SysEx it received, with the identity
+/// it carries.
+fn derive(capture: &Capture) -> Vec<Probed> {
+    let (out_names, in_names) = (&capture.outputs, &capture.inputs);
+    let mut devices: Vec<Probed> = pair_ports(out_names, in_names).into_iter().map(|(out_index, in_index)| {
+        let out_name = out_index.map(|oi| out_names[oi].clone());
+        let in_name = in_index.map(|ii| in_names[ii].clone());
+        let client_kind = client_kind(&capture.clients, out_name.as_deref().or(in_name.as_deref()).unwrap_or_default());
+        Probed { out_index, out_name, in_index, in_name, identity: None, usb: None, replies: Vec::new(), client_kind }
+    }).collect();
     let cards = capture_cards(capture);
     for d in devices.iter_mut() {
         d.usb = d.out_name.as_deref().and_then(|n| usb_of_capture(capture, &cards, n))

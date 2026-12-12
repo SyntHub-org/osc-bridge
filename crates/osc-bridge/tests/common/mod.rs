@@ -583,6 +583,25 @@ impl osc_bridge::synthub::learn::Wire for FakeWire {
     }
 }
 
+/// The wire of a device that sends what it is given, whatever it is asked.
+struct Sends(Vec<(String, Vec<u8>)>);
+
+impl osc_bridge::synthub::learn::Wire for Sends {
+    fn send(&mut self, _port: &str, _msg: &[u8]) {}
+    fn heard(&mut self, _listen: std::time::Duration) -> Vec<osc_bridge::synthub::learn::Heard> {
+        std::mem::take(&mut self.0).into_iter().enumerate().map(|(n, (port, msg))| osc_bridge::synthub::learn::Heard {
+            port, at: std::time::Duration::from_millis(5 * (n as u64 + 1)), msg,
+        }).collect()
+    }
+}
+
+/// What the learn mode learns of `unit` when each `(input port, message)` of `received` comes in,
+/// in this order, and nothing else does.
+pub fn learned_hearing(unit: &osc_bridge::synthub::learn::Unit, received: &[(&str, Vec<u8>)]) -> osc_bridge::synthub::learn::Learned {
+    let mut wire = Sends(received.iter().map(|(port, msg)| (port.to_string(), msg.clone())).collect());
+    osc_bridge::synthub::learn::learn(unit, &mut wire, std::time::Duration::from_millis(100), "2026-11-21")
+}
+
 /// An opener whose MIDI system cannot be opened, for the cause `why`.
 pub fn failing_opener(why: &'static str) -> impl Fn() -> anyhow::Result<Box<dyn osc_bridge::midi_port::Midi>> {
     move || Err(anyhow::anyhow!(why))

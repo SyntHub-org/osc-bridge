@@ -1119,7 +1119,7 @@ const POSSIBLE_LABEL: &str = "possible, to confirm";
 
 /// The state, and its label, of the cards a device answers alike for: none is recognised until
 /// the person confirms the firmware.
-const TIED_STATE: &str = "tied";
+pub(crate) const TIED_STATE: &str = "tied";
 const TIED_LABEL: &str = "several firmwares answer alike, confirm yours";
 
 /// The candidates a port or a device shows when no equality asks for more.
@@ -1131,7 +1131,7 @@ pub fn proofs_json(proofs: &[crate::recognition::Proof]) -> Value {
 }
 
 /// Whether a published candidate holds a strong proof.
-fn has_strong(c: &Value) -> bool {
+pub(crate) fn has_strong(c: &Value) -> bool {
     c["proofs"].as_array().is_some_and(|ps| ps.iter().any(|p| p["nature"] == "strong"))
 }
 
@@ -1243,13 +1243,13 @@ impl LocalRanking {
     }
 }
 
-/// The equality of the cards of `catalogue` for one device seen on `ports`, when there is one:
-/// the ids of its cards.
-pub(crate) fn tied_cards<'a>(catalogue: &[crate::recognition::Candidate], ports: impl Iterator<Item = &'a String>,
-                             usb: Option<(u16, u16)>, replies: &[Vec<u8>], order: crate::recognition::TierOrder) -> Vec<String> {
+/// The candidates of `catalogue` for one device seen on `ports`, each a label and what it
+/// heard, best first: the list the detection of a device gives with no service.
+pub(crate) fn local_candidates<'a>(catalogue: &[crate::recognition::Candidate], ports: impl Iterator<Item = (&'a str, &'a [Vec<u8>])>,
+                                   usb: Option<(u16, u16)>, order: crate::recognition::TierOrder) -> Vec<Value> {
     let mut ranking = LocalRanking::default();
-    let per_port = ports.map(|p| (p.as_str(), ranking.port(catalogue, p, usb, replies, order))).collect();
-    merge_candidates(per_port, Some(&ranking)).iter().filter(|c| c["state"] == TIED_STATE).filter_map(|c| c["id"].as_str().map(str::to_string)).collect()
+    let per_port = ports.map(|(port, replies)| (port, ranking.port(catalogue, port, usb, replies, order))).collect();
+    merge_candidates(per_port, Some(&ranking))
 }
 
 /// The driver of the learn mode said tied: the label of the equality and its other cards.
