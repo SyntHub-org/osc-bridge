@@ -1,4 +1,86 @@
 {
+  "clippy": {
+    "crates/osc-bridge/tests/it/checksum_lenient.rs": {
+      "clippy::disallowed_methods": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/cli_help_names_device.rs": {
+      "clippy::disallowed_methods": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/descriptor_versions.rs": {
+      "clippy::disallowed_methods": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/detect_consent.rs": {
+      "clippy::disallowed_methods": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/detection_capture.rs": {
+      "clippy::disallowed_methods": {
+        "count": 2
+      }
+    },
+    "crates/osc-bridge/tests/it/export_command.rs": {
+      "clippy::disallowed_methods": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/fingerprint_sharing.rs": {
+      "clippy::disallowed_methods": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/install_export.rs": {
+      "clippy::disallowed_methods": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/linked_tool_definitions.rs": {
+      "clippy::disallowed_methods": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/live_links.rs": {
+      "clippy::disallowed_methods": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/midi_through_opener.rs": {
+      "clippy::disallowed_methods": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/newer_version_notice.rs": {
+      "clippy::disallowed_methods": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/presets_with_device.rs": {
+      "clippy::disallowed_methods": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/script_log_and_checksum.rs": {
+      "clippy::disallowed_methods": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/service_tools_comparison.rs": {
+      "clippy::disallowed_methods": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/ws_transport.rs": {
+      "clippy::disallowed_methods": {
+        "count": 1
+      }
+    }
+  },
   "lectures-des-tests-cargo": {
     "crates/osc-bridge/tests/it/single_executable.rs": {
       "lecture-de-document-ou-de-code": {
