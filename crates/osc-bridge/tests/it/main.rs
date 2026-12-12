@@ -62,6 +62,7 @@ mod midi_in_templates;
 mod midi_out;
 mod newer_version_notice;
 mod npm_release_links;
+mod npm_publication;
 mod online_account;
 mod orchestrator_card_place;
 mod orchestrator_config;

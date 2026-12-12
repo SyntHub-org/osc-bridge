@@ -11,6 +11,15 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+### Changed — the npm package is published from GitLab
+
+- The package is published by the GitLab flow `.gitlab-ci.yml`, as npm's trusted publisher: with provenance, without
+  a stored npm token, on the version tag, once both programs are deposited on synthub.org. Its declared repository is
+  `gitlab.com/Roomi-Fields/osc-bridge`.
+- `scripts/release.sh <version>` refuses a version that is not that of `npm/package.json`, version mirrors that differ
+  and a tree that is not clean; after the deposit it pushes the tag `v<version>` to `OSC_BRIDGE_RELEASE_REMOTE`.
+- No step of a release publishes to the MCP registry.
+
 ### Changed — the published texts say what the program does
 
 - Two programs are published per version, for Linux x86-64 and Windows x86-64, deposited on synthub.org with their

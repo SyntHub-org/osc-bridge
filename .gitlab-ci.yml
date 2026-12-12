@@ -1,0 +1,16 @@
+# Publishes the npm package of a deposited release, as npm's trusted publisher: GitLab.com's hosted
+# runners, identity tokens, no stored npm token. scripts/release.sh pushes the version tag after the
+# deposit; running the job or a pipeline of that tag again replays the publication.
+publish-npm:
+  image: node:24
+  tags:
+    - saas-linux-small-amd64
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+$/
+  id_tokens:
+    NPM_ID_TOKEN:
+      aud: npm:registry.npmjs.org
+    SIGSTORE_ID_TOKEN:
+      aud: sigstore
+  script:
+    - bash scripts/publish-npm.sh "$CI_COMMIT_TAG"

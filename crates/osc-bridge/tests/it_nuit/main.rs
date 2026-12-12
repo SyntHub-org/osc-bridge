@@ -6,5 +6,6 @@ mod release_deposit;
 mod release_script;
 mod npm_installer_install;
 mod npm_installer;
+mod npm_publication;
 mod service_tools_command;
 mod service_tools_drift;

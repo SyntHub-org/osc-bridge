@@ -34,7 +34,7 @@
   "homepage": "https://synthub.org/",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/roomi-fields/osc-bridge.git"
+    "url": "git+https://gitlab.com/Roomi-Fields/osc-bridge.git"
   },
   "bugs": {
     "url": "https://github.com/roomi-fields/osc-bridge/issues"

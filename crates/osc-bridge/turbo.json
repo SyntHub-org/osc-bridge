@@ -21,6 +21,7 @@
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/.claude-plugin/plugin.json",
         "$TURBO_ROOT$/.github/**",
+        "$TURBO_ROOT$/.gitlab-ci.yml",
         "$TURBO_ROOT$/CONTRIBUTING.md",
         "$TURBO_ROOT$/Cargo.lock",
         "$TURBO_ROOT$/PRIVACY.md",

@@ -20,9 +20,27 @@ The version is written once, in `[workspace.package]` of the root `Cargo.toml`; 
 |---|---|---|
 | the owner asks for a version | the owner | the version and its changelog entry on main |
 | build and deposit | `scripts/release.sh`, on the owner's machines | the two programs and their `SHA256SUMS` on synthub.org |
-| publish | the CI (`npm-publish`), after every build | the npm package, then the registry entry |
+| tag | `scripts/release.sh`, after the deposit | the tag `v<version>` on the built commit, in the repository `OSC_BRIDGE_RELEASE_REMOTE` names |
+| publish | the GitLab flow `.gitlab-ci.yml`, on that tag | the npm package of the same version, with provenance |
 
-A run started by hand republishes the npm package of an existing release, and does nothing when that version is already on npm.
+`scripts/release.sh <version>` stops before any build when `<version>` is not that of `npm/package.json`, when a version mirror differs, or when the tree has uncommitted or untracked files. Without `OSC_BRIDGE_RELEASE_REMOTE`, it pushes nothing and prints the command that pushes the tag.
+
+The repository is hosted on GitLab.com (`Roomi-Fields/osc-bridge`), which npm trusts as the package's publisher: the job proves its identity with a short-lived token, and no npm token is stored. The job runs `scripts/publish-npm.sh v<version>`, which publishes `npm/` once the `SHA256SUMS` of that version lists both programs, waiting a bounded time for a deposit not visible yet. It does nothing when npm already holds the version.
+
+No step of a release publishes to the MCP registry.
+
+### Replaying a failed publication
+
+A failed publication is replayed without depositing again: run the job or a pipeline of the tag again on GitLab. When the push of the tag failed, push it by hand with the command `scripts/release.sh` printed.
+
+### Settings outside the repository
+
+The owner makes them:
+
+1. On npmjs.com, package `@roomi-fields/osc-bridge`: add the trusted publisher GitLab CI/CD with Namespace `Roomi-Fields`, Project `osc-bridge`, file `.gitlab-ci.yml`, no environment, and tick the action `npm publish`. The first publication must succeed within 2 days or the configuration expires, so create it just before the release.
+2. On GitLab.com, existing project: check that the shared runners are enabled, and protect the tags `v*`.
+3. On the release machine: set `OSC_BRIDGE_RELEASE_REMOTE` to this project, with write access.
+4. After the first publication, on npmjs.com: disallow publishing with a token.
 
 ## The faults
 
@@ -34,6 +52,7 @@ A run started by hand republishes the npm package of an existing release, and do
 
 - The CI of each branch builds the program and runs the tests of every crate before main moves.
 - `sync_version.py --check` holds the mirrors equal.
+- `scripts/publish-npm.sh` publishes nothing when the tag is not the version of `npm/package.json`, or when the deposit is missing a program.
 - `cargo-deny` holds the dependencies' licences and advisories (`deny.toml`).
 - The snapshot of the MCP tools list (application interface) shows any change of a published surface before a release.
 

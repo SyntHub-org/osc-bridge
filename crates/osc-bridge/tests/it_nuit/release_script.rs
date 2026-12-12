@@ -4,6 +4,11 @@
 //! build or a send fails, and a remote send checks the server's host key. The real cargo and rsync
 //! are replaced by fakes at the head of the PATH (the release script calls cargo only).
 //!
+//! The release script runs from a copy inside a throwaway git repository, so its version and tree
+//! checks read a tree this test controls. After a deposit it pushes the tag `v<version>` to the
+//! repository `OSC_BRIDGE_RELEASE_REMOTE` names. The fake git logs each call, fails a push on
+//! demand, and hands everything else to the real git, against local bare repositories only.
+//!
 //! Environment: OSC_BRIDGE_DEPOSIT_TARGET (local folder or user@host:path), OSC_BRIDGE_DEPOSIT_KEY,
 //! OSC_BRIDGE_DEPOSIT_KNOWN_HOSTS (the file of the server's known host keys; a remote deposit
 //! without it sends nothing).
@@ -23,8 +28,28 @@ fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-fn release_script() -> PathBuf {
-    repo().join("scripts/release.sh")
+const VERSION: &str = "1.2.3";
+
+/// The files of the repository the release script reads or runs, copied into the throwaway one.
+const COPIED: [&str; 3] = ["scripts/release.sh", "scripts/sync_version.py", ".github/workflows/deposit-release.sh"];
+
+/// A command that never reads the machine's git configuration nor an inherited repository.
+fn isolated(mut c: Command) -> Command {
+    for v in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "OSC_BRIDGE_RELEASE_REMOTE"] {
+        c.env_remove(v);
+    }
+    c.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1");
+    for who in ["AUTHOR", "COMMITTER"] {
+        c.env(format!("GIT_{who}_NAME"), "release test").env(format!("GIT_{who}_EMAIL"), "release@test.invalid");
+    }
+    c
+}
+
+fn real_git() -> PathBuf {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|d| d.join("git"))
+        .find(|p| p.is_file())
+        .expect("git is installed")
 }
 
 fn deposit_script() -> PathBuf {
@@ -45,6 +70,22 @@ impl Rig {
     fn new() -> Self {
         let work = common::temp("release-script");
         let p = work.path();
+        std::fs::create_dir_all(p.join("fakebin")).unwrap();
+        // A stand-in for git in front of the real one: it logs each call, notes what the deposit
+        // target held when a push ran, and fails the push when FAKE_GIT_PUSH_FAIL is set.
+        executable(
+            &p.join("fakebin/git"),
+            r#"#!/usr/bin/env bash
+echo "$*" >> "$FAKE_LOG/git"
+for a in "$@"; do
+  if [ "$a" = "push" ]; then
+    echo "target: $(ls "$OSC_BRIDGE_DEPOSIT_TARGET" 2>/dev/null | tr '\n' ' ')" >> "$FAKE_LOG/push"
+    [ -n "$FAKE_GIT_PUSH_FAIL" ] && { echo "fatal: fake push failed" >&2; exit 128; }
+  fi
+done
+exec "$REAL_GIT" "$@"
+"#,
+        );
         for d in ["fakebin", "log", "cargo-target", "target", "bins", "elsewhere"] {
             std::fs::create_dir_all(p.join(d)).unwrap();
         }
@@ -52,6 +93,7 @@ impl Rig {
             &p.join("fakebin/cargo"),
             r#"#!/usr/bin/env bash
 echo "$*" >> "$FAKE_LOG/cargo"
+[ -n "$FAKE_CARGO_COMMITS" ] && "$REAL_GIT" -C "$FAKE_REPO" commit -q --allow-empty -m "committed during the build"
 target=""; prev=""
 for a in "$@"; do [ "$prev" = "--target" ] && target=$a; prev=$a; done
 [ -n "$target" ] && [ "$target" = "$FAKE_CARGO_FAIL" ] && { echo "fake cargo: build failed" >&2; exit 101; }
@@ -104,7 +146,88 @@ esac
 exit 0
 "#,
         );
-        Rig { work }
+        let rig = Rig { work };
+        rig.init_repositories();
+        rig
+    }
+
+    /// The throwaway repository, clean, every version mirror at VERSION, and two bare ones:
+    /// `origin` (its remote) and `release.git` (the one a release pushes its tag to).
+    fn init_repositories(&self) {
+        let root = self.path("repo");
+        for f in COPIED {
+            std::fs::create_dir_all(root.join(f).parent().unwrap()).unwrap();
+            std::fs::copy(repo().join(f), root.join(f)).unwrap();
+        }
+        let write = |rel: &str, text: String| {
+            std::fs::create_dir_all(root.join(rel).parent().unwrap()).unwrap();
+            std::fs::write(root.join(rel), text).unwrap();
+        };
+        write("Cargo.toml", format!("[workspace.package]\nversion = \"{VERSION}\"\n"));
+        write("npm/package.json", format!("{{\n  \"name\": \"@roomi-fields/osc-bridge\",\n  \"version\": \"{VERSION}\"\n}}\n"));
+        write(
+            ".claude-plugin/plugin.json",
+            format!("{{\n  \"version\": \"{VERSION}\",\n  \"args\": [\"@roomi-fields/osc-bridge@{VERSION}\"]\n}}\n"),
+        );
+        for rel in ["server.json", "mcpb/manifest.json"] {
+            write(rel, format!("{{\n  \"version\": \"{VERSION}\"\n}}\n"));
+        }
+        write(".gitignore", "target/\n__pycache__/\n*.ignored\n".to_string());
+        self.git(&["init", "-q", "-b", "main"]);
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-q", "-m", "release"]);
+        for bare in ["origin.git", "release.git"] {
+            self.git(&["init", "-q", "--bare", self.path(bare).to_str().unwrap()]);
+        }
+        self.git(&["remote", "add", "origin", self.path("origin.git").to_str().unwrap()]);
+    }
+
+    /// Runs the real git in the throwaway repository and gives its output.
+    fn git(&self, args: &[&str]) -> String {
+        let mut c = isolated(Command::new(real_git()));
+        let out = c.arg("-C").arg(self.path("repo")).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", stderr(&out));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// The tags of one of the bare repositories, each with the commit it stands on.
+    fn tags(&self, bare: &str) -> Vec<(String, String)> {
+        let dir = self.path(bare);
+        let names = self.git(&["--git-dir", dir.to_str().unwrap(), "tag", "--list"]);
+        names
+            .lines()
+            .map(|n| {
+                let commit = self.git(&["--git-dir", dir.to_str().unwrap(), "rev-parse", &format!("{n}^{{commit}}")]);
+                (n.to_string(), commit)
+            })
+            .collect()
+    }
+
+    fn push_log(&self) -> Vec<String> {
+        std::fs::read_to_string(self.path("log/push"))
+            .map(|t| t.lines().map(str::to_string).collect())
+            .unwrap_or_default()
+    }
+
+    fn release_script(&self) -> PathBuf {
+        self.path("repo/scripts/release.sh")
+    }
+
+    /// The release command of `version` to the local target, ready to be given more environment.
+    fn release(&self, version: &str) -> Command {
+        let mut c = self.command(&self.release_script());
+        c.arg(version).env("OSC_BRIDGE_DEPOSIT_TARGET", self.path("target"));
+        c
+    }
+
+    /// Nothing was built, deposited, sent or pushed.
+    fn assert_nothing_happened(&self, out: &Output, case: &str) {
+        assert!(!out.status.success(), "{case}: the release went through");
+        assert!(self.cargo_calls().is_empty(), "{case}: {:?}", self.cargo_calls());
+        assert!(listing(&self.path("target")).is_empty(), "{case}: {:?}", listing(&self.path("target")));
+        assert!(self.rsync_calls().is_empty(), "{case}");
+        assert!(self.push_log().is_empty(), "{case}: {:?}", self.push_log());
+        assert!(self.tags("release.git").is_empty(), "{case}");
     }
 
     fn path(&self, rel: &str) -> PathBuf {
@@ -112,12 +235,16 @@ exit 0
     }
 
     fn command(&self, script: &Path) -> Command {
-        let mut c = Command::new("bash");
+        let mut c = isolated(Command::new("bash"));
         let path = format!("{}:{}", self.path("fakebin").display(), std::env::var("PATH").unwrap());
         c.arg(script)
             .current_dir(self.path("elsewhere"))
             .env("PATH", path)
             .env("FAKE_LOG", self.path("log"))
+            .env("FAKE_REPO", self.path("repo"))
+            .env("REAL_GIT", real_git())
+            .env_remove("FAKE_CARGO_COMMITS")
+            .env_remove("FAKE_GIT_PUSH_FAIL")
             .env("CARGO_TARGET_DIR", self.path("cargo-target"))
             .env_remove("OSC_BRIDGE_DEPOSIT_TARGET")
             .env_remove("OSC_BRIDGE_DEPOSIT_KEY")
@@ -130,7 +257,7 @@ exit 0
 
     /// Runs the release script against the local target folder.
     fn release_local(&self, version: &str, fail_build: Option<&str>) -> Output {
-        let mut c = self.command(&release_script());
+        let mut c = self.command(&self.release_script());
         c.arg(version).env("OSC_BRIDGE_DEPOSIT_TARGET", self.path("target"));
         if let Some(t) = fail_build {
             c.env("FAKE_CARGO_FAIL", t);
@@ -140,7 +267,7 @@ exit 0
 
     /// Runs the release script against a remote target.
     fn release_remote(&self, known_hosts: bool, fail_build: Option<&str>, fail_send: bool) -> Output {
-        let mut c = self.command(&release_script());
+        let mut c = self.command(&self.release_script());
         c.arg("1.2.3").env("OSC_BRIDGE_DEPOSIT_TARGET", "deposit@home.example:/downloads");
         self.remote_env(&mut c, known_hosts, fail_send);
         if let Some(t) = fail_build {
@@ -202,7 +329,7 @@ exit 0
 
     /// Runs the release script with a Wine call that fails as `how` says.
     fn release_with_wine_failing(&self, how: &str, remote: bool) -> Output {
-        let mut c = self.command(&release_script());
+        let mut c = self.command(&self.release_script());
         c.arg("1.2.3").env("FAKE_WINE_FAIL", how);
         if remote {
             c.env("OSC_BRIDGE_DEPOSIT_TARGET", "deposit@home.example:/downloads");
@@ -276,8 +403,8 @@ fn release_builds_the_linux_and_windows_gnu_binaries_and_deposits_exactly_those_
 #[test]
 fn deposited_sums_file_lists_exactly_the_two_binaries() {
     let rig = Rig::new();
-    assert!(rig.release_local("0.9.1", None).status.success());
-    let text = std::fs::read_to_string(rig.path("target/v0.9.1/SHA256SUMS")).unwrap();
+    assert!(rig.release_local(VERSION, None).status.success());
+    let text = std::fs::read_to_string(rig.path("target/v1.2.3/SHA256SUMS")).unwrap();
     let mut names: Vec<String> = text
         .lines()
         .filter(|l| !l.is_empty())
@@ -447,5 +574,177 @@ fn a_windows_binary_that_does_not_start_sends_nothing_to_a_remote_target() {
         let out = rig.release_with_wine_failing(how, true);
         assert!(!out.status.success(), "{how}");
         assert!(rig.rsync_calls().is_empty(), "{how}: {:?}", rig.rsync_calls());
+    }
+}
+
+#[test]
+fn a_release_of_another_version_than_the_npm_package_stops_before_any_build_or_deposit() {
+    for version in ["1.2.4", "1.2", "v1.2.3"] {
+        let rig = Rig::new();
+        let out = rig.release(version).env("OSC_BRIDGE_RELEASE_REMOTE", rig.path("release.git")).output().unwrap();
+        rig.assert_nothing_happened(&out, version);
+    }
+}
+
+#[test]
+fn a_release_whose_version_mirrors_differ_stops_before_any_build_or_deposit() {
+    for mirror in ["Cargo.toml", ".claude-plugin/plugin.json", "server.json", "mcpb/manifest.json"] {
+        let rig = Rig::new();
+        let file = rig.path("repo").join(mirror);
+        let text = std::fs::read_to_string(&file).unwrap().replace(VERSION, "1.2.2");
+        std::fs::write(&file, text).unwrap();
+        rig.git(&["commit", "-q", "-am", "a mirror drifts"]);
+        let out = rig.release(VERSION).env("OSC_BRIDGE_RELEASE_REMOTE", rig.path("release.git")).output().unwrap();
+        rig.assert_nothing_happened(&out, mirror);
+    }
+}
+
+#[test]
+fn a_release_from_a_tree_with_uncommitted_or_untracked_files_stops_before_any_build_or_deposit() {
+    for case in ["modified", "staged", "deleted", "untracked", "untracked in a folder"] {
+        let rig = Rig::new();
+        let root = rig.path("repo");
+        match case {
+            "modified" | "staged" => {
+                let file = root.join("scripts/sync_version.py");
+                let text = std::fs::read_to_string(&file).unwrap();
+                std::fs::write(&file, format!("{text}# edited\n")).unwrap();
+                if case == "staged" {
+                    rig.git(&["add", "-A"]);
+                }
+            }
+            "deleted" => std::fs::remove_file(root.join("server.json")).unwrap(),
+            "untracked" => std::fs::write(root.join("notes.txt"), "draft\n").unwrap(),
+            _ => {
+                std::fs::create_dir_all(root.join("crates/new")).unwrap();
+                std::fs::write(root.join("crates/new/lib.rs"), "\n").unwrap();
+            }
+        }
+        let out = rig.release(VERSION).env("OSC_BRIDGE_RELEASE_REMOTE", rig.path("release.git")).output().unwrap();
+        rig.assert_nothing_happened(&out, case);
+    }
+}
+
+#[test]
+fn an_ignored_file_does_not_stop_the_release() {
+    let rig = Rig::new();
+    std::fs::write(rig.path("repo/local.ignored"), "kept on this machine\n").unwrap();
+    let out = rig.release(VERSION).output().unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(!listing(&rig.path("target/v1.2.3")).is_empty());
+}
+
+#[test]
+fn a_deposited_release_pushes_its_version_tag_to_the_named_repository_after_the_deposit() {
+    let rig = Rig::new();
+    let built = rig.git(&["rev-parse", "HEAD"]);
+    let out = rig.release(VERSION).env("OSC_BRIDGE_RELEASE_REMOTE", rig.path("release.git")).output().unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(rig.tags("release.git"), [("v1.2.3".to_string(), built)]);
+    assert!(rig.tags("origin.git").is_empty(), "only the named repository receives the tag");
+    let pushes = rig.push_log();
+    assert!(!pushes.is_empty() && pushes.iter().all(|l| l.contains("v1.2.3")), "pushed before the deposit: {pushes:?}");
+}
+
+#[test]
+fn the_pushed_tag_stands_on_the_commit_that_was_built() {
+    let rig = Rig::new();
+    let built = rig.git(&["rev-parse", "HEAD"]);
+    let out = rig
+        .release(VERSION)
+        .env("OSC_BRIDGE_RELEASE_REMOTE", rig.path("release.git"))
+        .env("FAKE_CARGO_COMMITS", "1")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_ne!(rig.git(&["rev-parse", "HEAD"]), built, "the branch moved during the build");
+    assert_eq!(rig.tags("release.git"), [("v1.2.3".to_string(), built)]);
+}
+
+/// The command a message gives to push the tag: from `git` to the end of the line naming the push.
+fn push_command(out: &Output) -> String {
+    let said = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    said.lines()
+        .filter(|l| !l.starts_with("fatal:"))
+        .find_map(|l| {
+            let start = l.find("git ")?;
+            let command = l[start..].trim_end_matches(['.', '`', '"', '\'', ' ']);
+            (command.contains("push") && command.contains("v1.2.3")).then(|| command.to_string())
+        })
+        .unwrap_or_else(|| panic!("no git push command for v1.2.3 in: {said}"))
+}
+
+#[test]
+fn a_release_without_a_named_repository_pushes_nothing_and_says_the_command_to_run() {
+    for unset in [true, false] {
+        let rig = Rig::new();
+        let mut c = rig.release(VERSION);
+        if !unset {
+            c.env("OSC_BRIDGE_RELEASE_REMOTE", "");
+        }
+        let out = c.output().unwrap();
+        assert!(out.status.success(), "{}", stderr(&out));
+        assert!(!listing(&rig.path("target/v1.2.3")).is_empty());
+        assert!(rig.push_log().is_empty(), "{:?}", rig.push_log());
+        assert!(rig.tags("origin.git").is_empty() && rig.tags("release.git").is_empty());
+        let command = push_command(&out);
+        assert!(command.contains("push"), "{command}");
+    }
+}
+
+#[test]
+fn a_failed_tag_push_exits_in_error_and_says_the_command_that_replays_it_without_depositing_again() {
+    let rig = Rig::new();
+    let built = rig.git(&["rev-parse", "HEAD"]);
+    let remote = rig.path("release.git");
+    let out = rig
+        .release(VERSION)
+        .env("OSC_BRIDGE_RELEASE_REMOTE", &remote)
+        .env("FAKE_GIT_PUSH_FAIL", "1")
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "a failed push is an error");
+    assert!(!listing(&rig.path("target/v1.2.3")).is_empty(), "the deposit stays");
+    assert!(rig.tags("release.git").is_empty());
+    let command = push_command(&out);
+    assert!(command.contains(remote.to_str().unwrap()), "{command}");
+    assert!(!command.contains("release.sh"), "{command}");
+    let mut replay = isolated(Command::new("bash"));
+    let replayed = replay.arg("-c").arg(&command).current_dir(rig.path("repo")).output().unwrap();
+    assert!(replayed.status.success(), "{command}: {}", stderr(&replayed));
+    assert_eq!(rig.tags("release.git"), [("v1.2.3".to_string(), built)]);
+}
+
+#[test]
+fn a_failed_build_pushes_no_tag() {
+    for failing in [LINUX, WINDOWS] {
+        let rig = Rig::new();
+        let out = rig
+            .release(VERSION)
+            .env("OSC_BRIDGE_RELEASE_REMOTE", rig.path("release.git"))
+            .env("FAKE_CARGO_FAIL", failing)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{failing}");
+        assert!(rig.push_log().is_empty(), "{failing}: {:?}", rig.push_log());
+        assert!(rig.tags("release.git").is_empty(), "{failing}");
+    }
+}
+
+#[test]
+fn a_failed_deposit_pushes_no_tag() {
+    for how in ["send", "already deposited"] {
+        let rig = Rig::new();
+        let mut c = rig.release(VERSION);
+        if how == "send" {
+            c.env("OSC_BRIDGE_DEPOSIT_TARGET", "deposit@home.example:/downloads");
+            rig.remote_env(&mut c, true, true);
+        } else {
+            std::fs::create_dir_all(rig.path("target/v1.2.3")).unwrap();
+        }
+        let out = c.env("OSC_BRIDGE_RELEASE_REMOTE", rig.path("release.git")).output().unwrap();
+        assert!(!out.status.success(), "{how}");
+        assert!(rig.push_log().is_empty(), "{how}: {:?}", rig.push_log());
+        assert!(rig.tags("release.git").is_empty(), "{how}");
     }
 }

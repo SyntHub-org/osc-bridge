@@ -55,3 +55,6 @@ tiny_http.workspace = true
 pretty_assertions.workspace = true
 roxmltree.workspace = true
 sha2 = "0.10"
+# The GitLab flow is read as the YAML it is, and its tag rule tried on tag names.
+yaml-rust2 = "0.10"
+regex = "1"
