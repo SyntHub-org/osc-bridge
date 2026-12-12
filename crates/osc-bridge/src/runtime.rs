@@ -9,7 +9,8 @@ use std::net::{SocketAddr, UdpSocket};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use crate::device::{address_text, attached_docs, full_osc_path, sendable_way};
+use crate::args;
+use crate::device::{address_text, attached_docs, full_osc_path, prefixed, sendable_way, under_prefix};
 use crate::frame::{self, Bindings, Value};
 use osd::{Address, CcEntry, Command, CustomCommand, Device, ParamEntry, Scalar, Way};
 use crate::midi_codec;
@@ -301,7 +302,7 @@ pub fn answer_query(sock: &UdpSocket, pkt: &OscPacket, from: SocketAddr, devices
 /// or the path isn't a performance route). Used by `tests/midi_out.rs`.
 pub fn midi_out_for_msg(dev: &Device, msg: &OscMessage) -> Option<Vec<u8>> {
     let mo = dev.midi_out.as_ref()?;
-    try_midi_out(msg, mo, &dev.device.osc_prefix)
+    try_midi_out(msg, mo, &dev.device.osc_prefix)?.ok()
 }
 
 /// Named note trigger: `/<prefix><trigger.osc> [velocity] [note] [channel]`
@@ -312,25 +313,27 @@ pub fn midi_out_for_msg(dev: &Device, msg: &OscMessage) -> Option<Vec<u8>> {
 pub fn trigger_note_on(dev: &Device, msg: &OscMessage) -> Option<Result<Vec<u8>, String>> {
     let table = dev.triggers.as_ref()?;
     let t = table.entries.iter().find(|t| full_osc_path(dev, &t.osc) == msg.addr)?;
-    let int_at = |i: usize| -> Option<i64> {
-        match msg.args.get(i)? {
-            OscType::Int(v) => Some(*v as i64),
-            OscType::Long(v) => Some(*v),
-            OscType::Float(v) => Some(*v as i64),
-            OscType::Double(v) => Some(*v as i64),
-            _ => None,
-        }
+    let note_on = || -> Result<Vec<u8>, String> {
+        let velocity = match msg.args.first() {
+            // A boolean is no velocity: only a number is read here.
+            Some(a) => args::number(a, [1, 127], "velocity")?,
+            None => 100,
+        };
+        let [lo, hi] = t.note_range;
+        let note = match msg.args.get(1) {
+            Some(a) => args::index(a, [lo, hi], &format!("note of {}", t.sound))?,
+            None => match t.note {
+                Some(n) => args::within(n.into(), [lo, hi], &format!("note of {}", t.sound))?,
+                None => return Err(format!("{} plays notes {lo}..={hi}: pass the note as 2nd arg", t.sound)),
+            },
+        };
+        let channel = match msg.args.get(2) {
+            Some(a) => args::index(a, [0, 15], "channel")? as u8,
+            None => t.channel.unwrap_or_else(|| dev.midi_out.as_ref().and_then(|m| m.default_channel).unwrap_or(0)),
+        };
+        Ok(vec![0x90 | (channel & 0x0F), note as u8, velocity as u8])
     };
-    let velocity = int_at(0).unwrap_or(100).clamp(1, 127) as u8;
-    let [lo, hi] = t.note_range;
-    let note = match int_at(1).or(t.note.map(i64::from)) {
-        Some(n) if (lo..=hi).contains(&n) => n as u8,
-        Some(n) => return Some(Err(format!("note {n} outside {lo}..={hi} for {}", t.sound))),
-        None => return Some(Err(format!("{} plays notes {lo}..={hi}: pass the note as 2nd arg", t.sound))),
-    };
-    let default_ch = dev.midi_out.as_ref().and_then(|m| m.default_channel).unwrap_or(0);
-    let channel = int_at(2).map(|c| c as u8).or(t.channel).unwrap_or(default_ch) & 0x0F;
-    Some(Ok(vec![0x90 | channel, note & 0x7F, velocity]))
+    Some(note_on())
 }
 
 /// Dynamic-route CC in: given raw MIDI bytes, return the semantic OSC message
@@ -353,90 +356,95 @@ pub fn try_dynamic_cc_in(routes: &Arc<Mutex<DynamicRoutes>>, msg: &[u8]) -> Opti
 
 /// Dynamic-route OSC in: given an OSC message on a semantic addr, assemble
 /// the corresponding MIDI CC bytes. None means "no dynamic route for this
-/// addr — fall through to declarative command/param matching".
+/// addr — fall through to declarative command/param matching", or a value the
+/// route refuses.
 pub fn try_dynamic_osc_out(routes: &Arc<Mutex<DynamicRoutes>>, msg: &OscMessage) -> Option<Vec<u8>> {
+    dynamic_out(routes, msg)?.ok()
+}
+
+/// The CC of the route at `msg.addr`: a float from 0 to 1, or an int from 0 to 127.
+fn dynamic_out(routes: &Arc<Mutex<DynamicRoutes>>, msg: &OscMessage) -> Option<Result<Vec<u8>, String>> {
     let g = routes.lock().ok()?;
     let route = g.lookup_osc(&msg.addr)?;
-    let arg = msg.args.first()?;
-    let norm = match arg {
-        OscType::Float(f) => *f,
-        OscType::Double(f) => *f as f32,
-        OscType::Int(i) => (*i as f32) / 127.0,
-        OscType::Long(i) => (*i as f32) / 127.0,
-        _ => return None,
+    let normal = |f: f64, received: &dyn std::fmt::Display| {
+        if (0.0..=1.0).contains(&f) { Ok(routing::norm_to_u7(f as f32)) } else { Err(format!("value: {received} is outside 0 to 1")) }
     };
-    let u7 = routing::norm_to_u7(norm);
-    let status = 0xB0 | (route.channel & 0x0F);
-    Some(vec![status, route.cc & 0x7F, u7])
+    let u7 = match msg.args.first() {
+        None => Err("this address needs a value".to_string()),
+        Some(OscType::Float(f)) => normal(f64::from(*f), f),
+        Some(OscType::Double(f)) => normal(*f, f),
+        Some(a) => args::number(a, [0, 127], "value").map(|v| v as u8),
+    };
+    Some(u7.map(|u7| vec![0xB0 | (route.channel & 0x0F), route.cc & 0x7F, u7]))
 }
 
 /// Handle the standard performance-MIDI OSC routes enabled by `midi_out`.
-/// Returns the assembled MIDI bytes, or None if `msg.addr` is not a
-/// performance route for this device.
-fn try_midi_out(msg: &OscMessage, mo: &osd::MidiOut, prefix: &str) -> Option<Vec<u8>> {
-    let rel = msg.addr.strip_prefix(prefix)?;
-    let args = &msg.args;
-
-    // Fetch integer arg at index i (various numeric OscType coercions).
-    let int_at = |i: usize| -> Option<i64> {
-        match args.get(i)? {
-            OscType::Int(v)    => Some(*v as i64),
-            OscType::Long(v)   => Some(*v),
-            OscType::Float(v)  => Some(*v as i64),
-            OscType::Double(v) => Some(*v as i64),
-            OscType::Bool(v)   => Some(if *v { 1 } else { 0 }),
-            _ => None,
+/// Returns the assembled MIDI bytes or the reason an argument is refused, or
+/// None if `msg.addr` is not a performance route for this device or lacks an
+/// argument it needs.
+fn try_midi_out(msg: &OscMessage, mo: &osd::MidiOut, prefix: &str) -> Option<Result<Vec<u8>, String>> {
+    /// The 7 bits of a value, a note or a number.
+    const U7: [i64; 2] = [0, 127];
+    /// The read argument, or the refusal that ends the route.
+    macro_rules! read {
+        ($e:expr) => {
+            match $e {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e)),
+            }
+        };
+    }
+    let rel = under_prefix(&msg.addr, prefix)?;
+    let a = &msg.args;
+    let channel = |i: usize| -> Result<u8, String> {
+        match a.get(i) {
+            Some(c) => args::index(c, [0, 15], "channel").map(|c| c as u8),
+            None => Ok(mo.default_channel.unwrap_or(0) & 0x0F),
         }
     };
-    let default_channel = mo.default_channel.unwrap_or(0);
-    let channel = |idx: usize| -> u8 {
-        int_at(idx).map(|v| (v & 0x0F) as u8).unwrap_or(default_channel & 0x0F)
-    };
-    let u7 = |v: i64| -> u8 { v.clamp(0, 127) as u8 };
+    let value = |v: &OscType, what: &str| args::value(v, U7, what).map(|v| v as u8);
+    let index = |v: &OscType, what: &str| args::index(v, U7, what).map(|v| v as u8);
 
-    match rel {
+    let bytes = match rel {
         "/note/on" => {
-            let note = int_at(0)?;
-            let vel  = int_at(1)?;
-            let ch   = channel(2);
-            Some(vec![0x90 | ch, u7(note), u7(vel)])
+            let (note, vel) = (a.first()?, a.get(1)?);
+            let (note, vel) = (read!(index(note, "note")), read!(value(vel, "velocity")));
+            vec![0x90 | read!(channel(2)), note, vel]
         }
         "/note/off" => {
-            let note = int_at(0)?;
-            let vel  = int_at(1).unwrap_or(0);
-            let ch   = channel(2);
-            Some(vec![0x80 | ch, u7(note), u7(vel)])
+            let note = read!(index(a.first()?, "note"));
+            let vel = match a.get(1) {
+                Some(v) => read!(value(v, "velocity")),
+                None => 0,
+            };
+            vec![0x80 | read!(channel(2)), note, vel]
         }
         "/pitchbend" => {
             // value_u14: 0..16383, centre 8192
-            let v = int_at(0)?.clamp(0, 16383) as u16;
-            let ch = channel(1);
-            Some(vec![0xE0 | ch, (v & 0x7F) as u8, ((v >> 7) & 0x7F) as u8])
+            let v = read!(args::value(a.first()?, [0, 16383], "pitchbend")) as u16;
+            vec![0xE0 | read!(channel(1)), (v & 0x7F) as u8, (v >> 7) as u8]
         }
         "/aftertouch" => {
-            let v  = int_at(0)?;
-            let ch = channel(1);
-            Some(vec![0xD0 | ch, u7(v)])
+            let v = read!(value(a.first()?, "pressure"));
+            vec![0xD0 | read!(channel(1)), v]
         }
         "/poly_aftertouch" => {
-            let note = int_at(0)?;
-            let v    = int_at(1)?;
-            let ch   = channel(2);
-            Some(vec![0xA0 | ch, u7(note), u7(v)])
+            let (note, v) = (a.first()?, a.get(1)?);
+            let (note, v) = (read!(index(note, "note")), read!(value(v, "pressure")));
+            vec![0xA0 | read!(channel(2)), note, v]
         }
         "/program_change" => {
-            let p  = int_at(0)?;
-            let ch = channel(1);
-            Some(vec![0xC0 | ch, u7(p)])
+            let p = read!(index(a.first()?, "program"));
+            vec![0xC0 | read!(channel(1)), p]
         }
-        path if path.starts_with("/cc/") => {
-            let cc_num = path[4..].parse::<u8>().ok()?;
-            let v  = int_at(0)?;
-            let ch = channel(1);
-            Some(vec![0xB0 | ch, cc_num & 0x7F, u7(v)])
+        path => {
+            let cc = path.strip_prefix("/cc/")?.parse::<i64>().ok()?;
+            let cc = read!(args::within(cc, U7, "controller")) as u8;
+            let v = read!(value(a.first()?, "value"));
+            vec![0xB0 | read!(channel(1)), cc, v]
         }
-        _ => None,
-    }
+    };
+    Some(Ok(bytes))
 }
 
 
@@ -464,7 +472,7 @@ fn record_sent_value(cell: &ScriptCell, cmd: &Command, args: &[OscType]) {
 /// argument) when the reply's address is that of a command Electra One numbers,
 /// for `parameterMap.get`.
 fn record_received_value(cell: &ScriptCell, dev: &Device, m: &OscMessage) {
-    let Some(rel) = m.addr.strip_prefix(&dev.device.osc_prefix) else { return };
+    let Some(rel) = under_prefix(&m.addr, &dev.device.osc_prefix) else { return };
     let Some(cmd) = dev.commands.iter().flatten().find(|c| crate::scripting::is_electra_parameter(c) && address_text(&c.osc) == rel) else { return };
     record_sent_value(cell, cmd, &m.args);
 }
@@ -532,13 +540,12 @@ fn run_custom_command(
     let mut args_s: Vec<String> = Vec::new();
     for a in &msg.args {
         match a {
-            OscType::Int(i) => args_i.push(*i as i64),
-            OscType::Long(i) => args_i.push(*i),
-            OscType::Float(f) => args_i.push(*f as i64),
-            OscType::Double(f) => args_i.push(*f as i64),
-            OscType::Bool(b) => args_i.push(if *b { 1 } else { 0 }),
             OscType::String(s) => args_s.push(s.clone()),
-            _ => {}
+            // No range is declared: any finite number, or a boolean.
+            a => match args::value(a, [i64::MIN, i64::MAX], "argument") {
+                Ok(v) => args_i.push(v),
+                Err(e) => return ans.fault(&msg.addr, e),
+            },
         }
     }
 
@@ -896,13 +903,7 @@ fn match_reply(msg: &[u8], dev: &Device, pattern: &[osd::FrameToken]) -> Option<
 
 fn emit_reply_osc(tpl: &Address, emit_args: Option<&[Scalar]>, prefix: &str, bindings: &Bindings) -> OscMessage {
     let (tpl, emit_args) = reply_parts(tpl, emit_args);
-    let addr_tpl = address_text(&tpl);
-    let addr = if addr_tpl.starts_with(prefix) || addr_tpl.starts_with('/') {
-        addr_tpl
-    } else {
-        format!("{prefix}/{addr_tpl}")
-    };
-    let addr = if addr.starts_with(prefix) { addr } else { format!("{prefix}{addr}") };
+    let addr = prefixed(prefix, &address_text(&tpl));
     let mut args = Vec::new();
     for a in &emit_args {
         let (Scalar::Capture(key) | Scalar::Arg(key)) = a else { continue };
@@ -1234,9 +1235,10 @@ fn handle_message(msg: OscMessage, state: &DeviceDispatch, send_osc: &SendOsc, r
     }
 
     // Dynamic routes (reconfigurable controllers): semantic OSC addr → CC.
-    if let Some(bytes) = try_dynamic_osc_out(routes, &msg) {
-        enqueue(tx, bytes, &msg.addr, ans);
-        return;
+    match dynamic_out(routes, &msg) {
+        Some(Ok(bytes)) => return enqueue(tx, bytes, &msg.addr, ans),
+        Some(Err(e)) => return ans.fault(&msg.addr, e),
+        None => {}
     }
 
     // The same addresses on every device: identity, program recall and dump.
@@ -1248,9 +1250,10 @@ fn handle_message(msg: OscMessage, state: &DeviceDispatch, send_osc: &SendOsc, r
 
     // Performance MIDI out (midi_out section enables these routes).
     if let Some(mo) = &dev.midi_out {
-        if let Some(bytes) = try_midi_out(&msg, mo, &dev.device.osc_prefix) {
-            enqueue(tx, bytes, &msg.addr, ans);
-            return;
+        match try_midi_out(&msg, mo, &dev.device.osc_prefix) {
+            Some(Ok(bytes)) => return enqueue(tx, bytes, &msg.addr, ans),
+            Some(Err(e)) => return ans.fault(&msg.addr, e),
+            None => {}
         }
     }
 
@@ -1263,63 +1266,41 @@ fn handle_message(msg: OscMessage, state: &DeviceDispatch, send_osc: &SendOsc, r
 
     // Try CC-param match (pure MIDI, no SysEx)
     if let Some((entry, default_ch)) = cc_params.get(&msg.addr) {
-        if let Some(v) = msg.args.first() {
-            let val_i = match v {
-                OscType::Int(i) => *i as i64,
-                OscType::Long(i) => *i,
-                OscType::Float(f) => *f as i64,
-                OscType::Double(f) => *f as i64,
-                OscType::Bool(x) => if *x { 1 } else { 0 },
-                _ => { ans.fault(&msg.addr, "cc argument is not numeric"); return; }
-            };
-            let way = match sendable_way(&entry.ways, &CONTROL_KINDS) {
-                Ok(way) => way,
-                Err(e) => { ans.fault(&msg.addr, e); return; }
-            };
-            let val_i = apply_transform(scripts, entry.transform.as_ref(), val_i, &msg.addr, ans);
-            let [lo, hi] = entry.reference_scale();
-            let sent = entry.in_way(val_i.clamp(lo, hi), way);
-            match cc_messages(way, *default_ch, sent, &msg.args) {
-                Ok(frames) => for f in frames { enqueue(tx, f, &msg.addr, ans); },
-                Err(e) => ans.fault(&msg.addr, e),
-            }
-            return;
+        let sent = || -> Result<Vec<Vec<u8>>, String> {
+            let v = msg.args.first().ok_or("this address needs a value")?;
+            let way = sendable_way(&entry.ways, &CONTROL_KINDS).map_err(|e| e.to_string())?;
+            let val = entry_value(scripts, entry.transform.as_ref(), v, entry.reference_scale(), &msg.addr, ans)?;
+            cc_messages(way, *default_ch, entry.in_way(val, way), &msg.args)
+        };
+        match sent() {
+            Ok(frames) => for f in frames { enqueue(tx, f, &msg.addr, ans); },
+            Err(e) => ans.fault(&msg.addr, e),
         }
+        return;
     }
 
     // Try direct param match
     if let Some(entry) = params.get(&msg.addr) {
-        if let Some(v) = msg.args.first() {
-            if let Some(pt) = &dev.params {
-                let way = match sendable_way(&entry.ways, &["sysex"]) {
-                    Ok(way) => way,
-                    Err(e) => { ans.fault(&msg.addr, e); return; }
-                };
-                // Apply transform (if any) by extracting numeric → transform → re-wrap.
-                let v_transformed = if entry.transform.is_some() {
-                    let as_i = match v {
-                        OscType::Int(i) => *i as i64,
-                        OscType::Long(i) => *i,
-                        OscType::Float(f) => *f as i64,
-                        OscType::Double(f) => *f as i64,
-                        OscType::Bool(x) => if *x { 1 } else { 0 },
-                        _ => { ans.fault(&msg.addr, "param argument is not numeric"); return; }
-                    };
-                    let t = apply_transform(scripts, entry.transform.as_ref(), as_i, &msg.addr, ans);
-                    OscType::Long(t)
-                } else {
-                    v.clone()
-                };
-                match frame::bindings_for_param_set(pt, entry, way, &v_transformed) {
-                    Ok(b) => {
-                        match frame::build_frame(dev, pt.set_frame.as_deref().unwrap_or_default(), &b) {
-                            Ok(frm) => { enqueue(tx, frm, &msg.addr, ans); return; }
-                            Err(e) => ans.fault(&msg.addr, format!("build_frame: {}: {e}", dev.device.name)),
-                        }
-                    }
-                    Err(e) => ans.fault(&msg.addr, format!("coerce: {e}")),
-                }
-            }
+        let Some(v) = msg.args.first() else { return ans.fault(&msg.addr, "this address needs a value") };
+        let Some(pt) = &dev.params else { return };
+        let way = match sendable_way(&entry.ways, &["sysex"]) {
+            Ok(way) => way,
+            Err(e) => return ans.fault(&msg.addr, e),
+        };
+        // A transform takes the number received; the scale judges what it gives.
+        let v = match &entry.transform {
+            Some(_) => match entry_value(scripts, entry.transform.as_ref(), v, entry.reference_scale(), &msg.addr, ans) {
+                Ok(t) => OscType::Long(t),
+                Err(e) => return ans.fault(&msg.addr, e),
+            },
+            None => v.clone(),
+        };
+        match frame::bindings_for_param_set(pt, entry, way, &v) {
+            Ok(b) => match frame::build_frame(dev, pt.set_frame.as_deref().unwrap_or_default(), &b) {
+                Ok(frm) => enqueue(tx, frm, &msg.addr, ans),
+                Err(e) => ans.fault(&msg.addr, format!("build_frame: {}: {e}", dev.device.name)),
+            },
+            Err(e) => ans.fault(&msg.addr, format!("coerce: {e}")),
         }
         return;
     }
@@ -1360,20 +1341,18 @@ fn handle_message(msg: OscMessage, state: &DeviceDispatch, send_osc: &SendOsc, r
     let get_addr = full_osc_path(dev, "/param/get");
     if msg.addr == get_addr && msg.args.len() >= 4 {
         if let Some(pt) = &dev.params {
-            let as_u7 = |t: &OscType| match t {
-                OscType::Int(i) => Some((*i as i64).clamp(0, 127) as u8),
-                _ => None,
-            };
-            if let (Some(pr), Some(p), Some(c), Some(r)) =
-                (as_u7(&msg.args[0]), as_u7(&msg.args[1]), as_u7(&msg.args[2]), as_u7(&msg.args[3])) {
-                let mut b = Bindings::new();
-                b.set_u7("pr", pr); b.set_u7("p", p); b.set_u7("c", c); b.set_u7("r", r);
-                match frame::build_frame(dev, pt.get_frame.as_deref().unwrap_or_default(), &b) {
-                    Ok(frm) => { note_read(send_osc, reply_to, from); enqueue(tx, frm, &msg.addr, ans); return; }
-                    Err(e) => {
-                        ans.fault(&msg.addr, format!("build_frame: {}: {e}", dev.device.name));
-                        return;
-                    }
+            let mut b = Bindings::new();
+            for (name, a) in ["pr", "p", "c", "r"].into_iter().zip(&msg.args) {
+                match args::index(a, [0, 127], name) {
+                    Ok(n) => b.set_u7(name, n as u8),
+                    Err(e) => return ans.fault(&msg.addr, e),
+                }
+            }
+            match frame::build_frame(dev, pt.get_frame.as_deref().unwrap_or_default(), &b) {
+                Ok(frm) => { note_read(send_osc, reply_to, from); enqueue(tx, frm, &msg.addr, ans); return; }
+                Err(e) => {
+                    ans.fault(&msg.addr, format!("build_frame: {}: {e}", dev.device.name));
+                    return;
                 }
             }
         }
@@ -1385,12 +1364,19 @@ fn handle_message(msg: OscMessage, state: &DeviceDispatch, send_osc: &SendOsc, r
 fn dispatch_command(cmd: &Command, caps: &HashMap<String, String>, args: &[OscType], dev: &Device) -> Result<(Vec<u8>, Vec<frame::ChecksumSlot>)> {
     let mut b = Bindings::new();
 
-    // Bind captured path parts as u7 (if they parse) or as strings
+    // Bind captured path parts: a number in the range of the argument of its name,
+    // else 0 to 127; any other text as it is.
     for (k, v) in caps {
-        if let Ok(n) = v.parse::<i64>() {
-            b.set_u7(k, n.clamp(0, 127) as u8);
-        } else {
-            b.set_bytes(k, v.as_bytes().to_vec());
+        let spec = cmd.args.iter().flatten().find(|a| &a.name == k);
+        match v.parse::<i64>() {
+            Ok(n) if spec.is_none_or(|s| s.ty != osd::ArgType::String) => {
+                let value = match spec {
+                    Some(spec) => frame::coerce_arg(spec, &OscType::Long(n))?,
+                    None => Value::U7(args::within(n, [0, 127], k).map_err(anyhow::Error::msg)? as u8),
+                };
+                b.0.insert(k.clone(), value);
+            }
+            _ => b.set_bytes(k, v.as_bytes().to_vec()),
         }
     }
 
@@ -1507,16 +1493,15 @@ fn eval_expr(expr: &str, b: &Bindings) -> Result<u8> {
             return Ok(v);
         }
     }
-    // additive: a+b / a-b
-    for (op, add) in [("+", true), ("-", false)] {
-        if let Some(idx) = expr.find(op) {
-            if idx > 0 {  // skip unary minus / plus
-                let l = eval_expr(expr[..idx].trim(), b)? as i64;
-                let r = eval_expr(expr[idx + 1..].trim(), b)? as i64;
-                let v = if add { l + r } else { l - r };
-                return Ok(v.clamp(0, 127) as u8);
-            }
-        }
+    // additive: a+b / a-b, split at the last operator so a chain reads from the left
+    let binary = |(i, c): &(usize, char)| {
+        matches!(c, '+' | '-') && expr[..*i].trim_end().chars().next_back().is_some_and(|p| !"+-*".contains(p))
+    };
+    if let Some((idx, op)) = expr.char_indices().rev().find(binary) {
+        let l = eval_expr(expr[..idx].trim(), b)? as i64;
+        let r = eval_expr(expr[idx + 1..].trim(), b)? as i64;
+        let v = if op == '+' { l + r } else { l - r };
+        return Ok(v.clamp(0, 127) as u8);
     }
     // multiplicative
     if let Some(idx) = expr.find('*') {
@@ -1536,6 +1521,14 @@ fn eval_expr(expr: &str, b: &Bindings) -> Result<u8> {
     }
 }
 
+/// The value of an entry: the number received, through its transform when it
+/// has one, within `scale`.
+fn entry_value(cell: &ScriptCell, transform: Option<&String>, v: &OscType, scale: [i64; 2], addr: &str, ans: &Answer) -> Result<i64, String> {
+    if transform.is_none() { return args::value(v, scale, "value"); }
+    let received = args::value(v, [i64::MIN, i64::MAX], "value")?;
+    args::within(apply_transform(cell, transform, received, addr, ans), scale, "transformed value")
+}
+
 /// The kinds of way a control of `cc_params` is sent by.
 const CONTROL_KINDS: [&str; 3] = ["cc", "nrpn", "rpn"];
 
@@ -1545,13 +1538,11 @@ const CONTROL_KINDS: [&str; 3] = ["cc", "nrpn", "rpn"];
 /// go only when the way's maximum exceeds 127. `args` is the OSC call: value,
 /// then the NRPN LSB for a way with `nrpn_lsb_range`, then an optional channel.
 fn cc_messages(way: &Way, default_ch: u8, value: i64, args: &[OscType]) -> Result<Vec<Vec<u8>>, String> {
-    let int_arg = |i: usize| args.get(i).and_then(|a| match a {
-        OscType::Int(i) => Some(*i as i64),
-        OscType::Long(i) => Some(*i),
-        _ => None,
-    });
     let block = way.nrpn_lsb_range;
-    let ch = int_arg(if block.is_some() { 2 } else { 1 }).map(|i| (i & 0x0F) as u8).unwrap_or(default_ch);
+    let ch = match args.get(if block.is_some() { 2 } else { 1 }) {
+        Some(a) => args::index(a, [0, 15], "channel")? as u8,
+        None => default_ch,
+    };
     let status = 0xB0 | (ch & 0x0F);
     let wide = way.scale()[1] > 127;
     let msb = if wide { ((value >> 7) & 0x7F) as u8 } else { (value as u8) & 0x7F };
@@ -1567,8 +1558,8 @@ fn cc_messages(way: &Way, default_ch: u8, value: i64, args: &[OscType]) -> Resul
         ("nrpn", [m, l]) => {
             let l = match block {
                 Some([lo, hi]) => {
-                    let asked = int_arg(1).ok_or(format!("needs its NRPN LSB ({lo}-{hi}) after the value"))?;
-                    (asked.clamp(lo, hi) & 0x7F) as u8
+                    let asked = args.get(1).ok_or(format!("needs its NRPN LSB ({lo}-{hi}) after the value"))?;
+                    args::index(asked, [lo, hi], "NRPN LSB")? as u8
                 }
                 None => *l,
             };
@@ -1741,7 +1732,7 @@ pub fn handle_osc_message(
     // Passthrough: forward any /<osc_prefix>/... as /<passthrough_prefix>/...
     // verbatim. No command dispatch.
     if let Some(pt) = dev.device.transport.as_ref().and_then(|t| t.passthrough_prefix.as_deref()) {
-        if let Some(rest) = msg.addr.strip_prefix(dev.device.osc_prefix.as_str()) {
+        if let Some(rest) = under_prefix(&msg.addr, &dev.device.osc_prefix) {
             let new_addr = if pt.is_empty() {
                 // Strip the prefix entirely.
                 rest.to_string()
@@ -1764,6 +1755,10 @@ pub fn handle_osc_message(
                 ans.fault(&msg.addr, "command matched but has no `forward` block");
                 return;
             };
+            if let Err(e) = judge_forward(cmd, &caps, &msg.args) {
+                ans.fault(&msg.addr, e);
+                return;
+            }
             let bindings = build_forward_bindings(cmd, &caps, &msg.args);
             if let Some(out_msg) = build_forward_msg(forward, &bindings) {
                 send_osc_to_target(target_sock, target, &out_msg);
@@ -1775,6 +1770,30 @@ pub fn handle_osc_message(
         }
     }
     ans.fault(&msg.addr, "no command for this address");
+}
+
+/// Refuse a number of a forwarded command outside the range its argument
+/// declares, else the width of its type, captures of the path included.
+fn judge_forward(cmd: &Command, path_caps: &HashMap<String, String>, incoming: &[OscType]) -> Result<(), String> {
+    use osd::ArgType;
+    let mut incoming = incoming.iter();
+    for spec in cmd.args.iter().flatten() {
+        let captured = path_caps.get(&spec.name);
+        let number = captured.and_then(|c| c.parse::<f64>().ok()).map(OscType::Double);
+        let Some(arg) = (match captured {
+            Some(_) => number.as_ref(),
+            None => incoming.next(),
+        }) else { continue };
+        let width = match spec.ty {
+            ArgType::U7 => [0, 127],
+            ArgType::U14 => [0, 16383],
+            ArgType::Bool => [0, 1],
+            ArgType::Int | ArgType::S32 | ArgType::Float => [i32::MIN.into(), i32::MAX.into()],
+            _ => continue,
+        };
+        args::value(arg, spec.range.unwrap_or(width), &format!("arg '{}'", spec.name))?;
+    }
+    Ok(())
 }
 
 /// Compose the bindings that interpolate into a `ForwardSpec`. Path captures
@@ -1979,7 +1998,7 @@ fn handle_osc_reply_packet(pkt: OscPacket, dev: &Device, send_osc: &SendOsc) {
                 let stripped = if pt.is_empty() {
                     m.addr.clone()
                 } else {
-                    m.addr.strip_prefix(pt).unwrap_or(&m.addr).to_string()
+                    under_prefix(&m.addr, pt).unwrap_or(&m.addr).to_string()
                 };
                 let addr = format!("{}{}", dev.device.osc_prefix,
                     if stripped.starts_with('/') { stripped } else { format!("/{stripped}") });
@@ -2040,11 +2059,7 @@ fn emit_osc_reply_typed(
     let (tpl, emit_args) = reply_parts(tpl, emit_args);
     // Interpolate the addr (may itself hold captures).
     let addr_interp = interp_address(&tpl, bindings).unwrap_or_else(|| address_text(&tpl));
-    let addr = if addr_interp.starts_with(prefix) || !addr_interp.starts_with('/') {
-        if addr_interp.starts_with('/') { addr_interp.clone() } else { format!("{prefix}/{addr_interp}") }
-    } else {
-        format!("{prefix}{addr_interp}")
-    };
+    let addr = prefixed(prefix, &addr_interp);
     let mut args = Vec::new();
     for a in &emit_args {
         match a {

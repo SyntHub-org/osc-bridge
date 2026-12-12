@@ -123,7 +123,7 @@ fn dispatch_into_owner(
     from: SocketAddr,
 ) -> bool {
     let owner = prefix_map.iter()
-        .filter(|(p, _)| msg.addr.starts_with(p.as_str()))
+        .filter(|(p, _)| crate::device::under_prefix(&msg.addr, p).is_some())
         .max_by_key(|(p, _)| p.len())
         .map(|(_, i)| *i);
     match owner {

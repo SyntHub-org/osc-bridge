@@ -1,7 +1,7 @@
 //! A control of a 0.7 driver reaches its messages by ways: the engine sends the value by the
 //! first way written that it can send (a CC, an NRPN, an RPN, or the SysEx of a parameter),
 //! whose `recognize` is not `none` and which holds in every context (no `in`, no `slice`); the
-//! value is bounded to the reference scale of the control, then scaled to the way. Without such a
+//! value, refused outside the reference scale of the control, is scaled to the way. Without such a
 //! way nothing is sent and the sender gets `/bridge/fault <address> <reason>`. No socket, no
 //! MIDI port.
 
@@ -130,15 +130,18 @@ fn a_way_of_a_kind_the_engine_cannot_send_is_passed_over() {
     assert_eq!(sent(&d, "/box/a", &[5]), [vec![0xB0, 99, 1], vec![0xB0, 98, 2], vec![0xB0, 6, 5]]);
 }
 
-// ---- the value, bounded to the reference scale then scaled to the way -------
+// ---- the value, within the reference scale then scaled to the way ------------
 
 #[test]
-fn a_value_is_bounded_to_the_scale_of_the_control_then_scaled_to_the_way_sent() {
+fn a_value_within_the_scale_of_the_control_is_scaled_to_the_way_sent() {
     let mut way = cc(json!([10]));
     way["range"] = json!([0, 127]);
     let d = controls(json!([{ "osc": "/pan", "scale": [-64, 63], "ways": [way] }]));
-    for (value, byte) in [(-64, 0), (0, 64), (63, 127), (-100, 0), (100, 127)] {
+    for (value, byte) in [(-64, 0), (0, 64), (63, 127)] {
         assert_eq!(sent(&d, "/box/pan", &[value]), [vec![0xB0, 10, byte]], "{value}");
+    }
+    for value in [-100, 100] {
+        refused(&d, "/box/pan", &[value]);
     }
 }
 
@@ -152,8 +155,11 @@ fn without_a_written_scale_the_most_precise_way_gives_it_and_the_half_rounds_up(
         { "osc": "/level", "ways": [coarse, nrpn(1, 2, 14, [0, 16383])] },
         { "osc": "/half", "ways": [small, nrpn(1, 3, 14, [0, 200])] }
     ]));
-    for (value, byte) in [(0, 0), (8192, 64), (16383, 127), (20000, 127), (-1, 0)] {
+    for (value, byte) in [(0, 0), (8192, 64), (16383, 127)] {
         assert_eq!(sent(&d, "/box/level", &[value]), [vec![0xB0, 7, byte]], "{value}");
+    }
+    for value in [20000, -1] {
+        refused(&d, "/box/level", &[value]);
     }
     assert_eq!(sent(&d, "/box/half", &[1]), [vec![0xB0, 8, 1]], "0.5 goes up");
     assert_eq!(sent(&d, "/box/half", &[200]), [vec![0xB0, 8, 100]]);
@@ -220,13 +226,13 @@ fn narrow_ways_of_two_cc_numbers_and_of_an_rpn_send_the_one_data_byte() {
 }
 
 #[test]
-fn an_nrpn_way_with_a_block_takes_its_lsb_from_the_call_bounded_to_the_block_then_the_channel() {
+fn an_nrpn_way_with_a_block_takes_its_lsb_from_the_call_within_the_block_then_the_channel() {
     let mut way = nrpn(20, 40, 7, [0, 127]);
     way["nrpn_lsb_range"] = json!([12, 108]);
     let d = controls(json!([{ "osc": "/drum", "ways": [way] }]));
     assert_eq!(sent(&d, "/box/drum", &[90, 36, 9]), [vec![0xB9, 99, 20], vec![0xB9, 98, 36], vec![0xB9, 6, 90]]);
-    assert_eq!(sent(&d, "/box/drum", &[90, 5])[1], vec![0xB0, 98, 12]);
-    assert_eq!(sent(&d, "/box/drum", &[90, 120])[1], vec![0xB0, 98, 108]);
+    refused(&d, "/box/drum", &[90, 5]);
+    refused(&d, "/box/drum", &[90, 120]);
     refused(&d, "/box/drum", &[90]);
 }
 
@@ -254,7 +260,8 @@ fn a_0_5_parameter_that_gives_only_p_c_and_r_emits_the_same_bytes_once_converted
             "entries": [{ "osc": "/p", "p": 5, "c": 6, "r": 7, "range": [0, 100] }]
         }
     }));
-    assert_eq!(sent(&d, "/box/p", &[120]), [vec![0xF0, 2, 5, 6, 7, 100, 0xF7]]);
+    assert_eq!(sent(&d, "/box/p", &[100]), [vec![0xF0, 2, 5, 6, 7, 100, 0xF7]]);
+    refused(&d, "/box/p", &[120]);
 }
 
 #[test]

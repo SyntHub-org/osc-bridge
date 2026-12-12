@@ -64,11 +64,13 @@ fn s32_sends_five_7bit_groups_twos_complement() {
 }
 
 #[test]
-fn ascii_placeholder_filters_nonprintable() {
+fn ascii_placeholder_filters_nonprintable_ascii_and_refuses_non_ascii() {
     let d = test_device();
     let tokens = vec![arg("text", Some(Encoding::Ascii))];
     let mut b = Bindings::new();
-    b.set_bytes("text", b"Hi\x00\x80!".to_vec());
+    b.set_bytes("text", b"Hi\x00!".to_vec());
     let f = build_frame(&d, &tokens, &b).unwrap();
     assert_eq!(&f[6..=8], b"Hi!");
+    b.set_bytes("text", b"Hi\x80!".to_vec());
+    assert!(build_frame(&d, &tokens, &b).is_err());
 }

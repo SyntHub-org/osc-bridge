@@ -195,3 +195,16 @@ fn criterion_12_a_lua_that_writes_another_value_is_overwritten_by_the_engine() {
     assert_eq!(send(&dev), vec![expected(0x25)]);
 }
 
+
+#[test]
+fn a_checksum_the_bytes_before_the_script_could_not_hold_is_computed_over_the_final_bytes() {
+    // 127 + 127 does not fit a data byte; the script leaves 1 + 2.
+    // Written in 0.7: the converter of an earlier driver knows no `sum8`.
+    let dev = common::read_device(
+        r#"{"$schema":"https://w3id.org/osd/0.7/device.schema.json",
+"device":{"name":"Acme JV","vendor":"Acme","osc_prefix":"/jv"},"capabilities":["lua"],"sysex":{"header":[240,65,16,106,18]},
+"commands":[{"osc":"/fn","frame":[127,127,{"checksum":"sum8","from":5},247],
+"script":"ctx = ...\nctx.payload[6] = 1\nctx.payload[7] = 2\nreturn ctx"}]}"#,
+    );
+    assert_eq!(send(&dev), vec![[&HEADER[..], &[1, 2, 3, 0xF7]].concat()]);
+}

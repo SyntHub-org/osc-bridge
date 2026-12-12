@@ -2,7 +2,7 @@
 //! consume them. Exercises the full path from ScriptEngine → DynamicRoutes →
 //! try_dynamic_cc_in / try_dynamic_osc_out.
 
-use osc_bridge::routing::DynamicRoutes;
+use osc_bridge::routing::{CcRoute, DynamicRoutes};
 use osc_bridge::runtime::{try_dynamic_cc_in, try_dynamic_osc_out};
 use osc_bridge::scripting::{Profile, ScriptEngine};
 use rosc::{OscMessage, OscType};
@@ -102,4 +102,39 @@ fn non_cc_midi_not_routed() {
     // Note-on status 0x90 must NOT hit the CC route even if the "data1" byte
     // matches a registered CC number.
     assert!(try_dynamic_cc_in(&routes, &[0x90, 60, 100]).is_none());
+}
+
+fn route(addr: &str, cc: u8, page: Option<i64>) -> CcRoute {
+    CcRoute { osc_addr: addr.into(), min: 0, max: 127, channel: 0, cc, page }
+}
+
+#[test]
+fn registering_an_address_on_another_cc_removes_its_old_route_both_ways() {
+    let mut r = DynamicRoutes::new();
+    r.register(route("/cutoff", 10, None));
+    r.register(route("/other", 12, None));
+    r.register(route("/cutoff", 11, None));
+    assert!(r.lookup_cc(0, 10).is_none(), "the old CC no longer emits the address");
+    assert_eq!(r.lookup_cc(0, 11).unwrap().osc_addr, "/cutoff");
+    assert_eq!(r.lookup_osc("/cutoff").unwrap().cc, 11);
+    assert_eq!(r.lookup_cc(0, 12).unwrap().osc_addr, "/other");
+}
+
+#[test]
+fn registering_another_address_on_a_taken_cc_removes_the_replaced_address() {
+    let mut r = DynamicRoutes::new();
+    r.register(route("/cutoff", 10, None));
+    r.register(route("/resonance", 10, None));
+    assert!(r.lookup_osc("/cutoff").is_none(), "the replaced address sends nothing");
+    assert_eq!(r.lookup_osc("/resonance").unwrap().cc, 10);
+    assert_eq!(r.lookup_cc(0, 10).unwrap().osc_addr, "/resonance");
+}
+
+#[test]
+fn the_same_cc_on_two_pages_keeps_both_addresses() {
+    let mut r = DynamicRoutes::new();
+    r.register(route("/p1", 10, Some(1)));
+    r.register(route("/p2", 10, Some(2)));
+    assert_eq!(r.lookup_osc("/p1").unwrap().cc, 10);
+    assert_eq!(r.lookup_osc("/p2").unwrap().cc, 10);
 }

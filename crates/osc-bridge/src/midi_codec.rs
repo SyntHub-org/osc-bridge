@@ -93,7 +93,7 @@ fn fill_template(tpl: &str, prefix: &str, vars: &[(&str, OscType)]) -> OscMessag
 
     // Replace placeholders in address
     let mut addr = String::new();
-    if !addr_tpl.starts_with(prefix) {
+    if crate::device::under_prefix(addr_tpl, prefix).is_none() {
         addr.push_str(prefix);
     }
     let mut rest = addr_tpl;

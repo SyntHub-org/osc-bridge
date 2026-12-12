@@ -343,3 +343,73 @@ fn a_message_the_owner_device_rejects_gets_one_fault_not_two() {
     assert_eq!(a[0], CUTOFF);
     assert_ne!(a[1], "unknown address");
 }
+
+/// A driver whose frames take a value, a name or one of the model's bytes.
+fn framed() -> osd::Device {
+    device_of(r#"{
+  "$schema": "https://w3id.org/osd/0.7/device.schema.json",
+  "device": { "name": "Box", "vendor": "Acme", "osc_prefix": "/box" },
+  "identity": { "device_id": { "default": 16 }, "family": [81, 1], "member": [2], "reply": [240, 126] },
+  "commands": [
+    { "osc": "/bare", "args": [ { "name": "v", "type": "u14" } ], "frame": [240, { "arg": "v" }, 247] },
+    { "osc": "/added", "args": [ { "name": "v", "type": "u7" } ], "frame": [240, { "arg": "v", "add": 48 }, 247] },
+    { "osc": "/ascii", "args": [ { "name": "v", "type": "string" } ], "frame": [240, { "arg": "v", "encoding": "ascii" }, 247] },
+    { "osc": "/bytes", "args": [ { "name": "v", "type": "string" } ], "frame": [240, { "arg": "v", "encoding": "bytes" }, 247] }
+  ]
+}"#)
+}
+
+/// What `device` queues for `m`, and the reasons of the faults its sender got.
+fn outcome(device: osd::Device, m: OscMessage) -> (Vec<Vec<u8>>, Vec<String>) {
+    let (st, rx, _tx) = state(device, 8);
+    let said = Said::default();
+    send(&st, &said, m, client());
+    let reasons = said.to_sender().iter().map(|(_, m)| strings(m)[1].clone()).collect();
+    (rx.try_iter().map(|p| p.bytes).collect(), reasons)
+}
+
+#[test]
+fn a_frame_whose_element_does_not_hold_on_seven_bits_is_not_built_and_the_fault_says_it() {
+    for (address, fits, byte, too_wide) in [("/box/bare", 127, 127, 200), ("/box/added", 79, 127, 80)] {
+        assert_eq!(outcome(framed(), msg(address, vec![OscType::Int(fits)])), (vec![vec![240, byte, 247]], vec![]));
+        let (frames, reasons) = outcome(framed(), msg(address, vec![OscType::Int(too_wide)]));
+        assert!(frames.is_empty(), "{address}: {frames:?}");
+        assert_eq!(reasons.len(), 1, "{address}: {reasons:?}");
+        assert!(reasons[0].contains("'v'") || reasons[0].contains("7 bits"), "{address}: {}", reasons[0]);
+    }
+}
+
+#[test]
+fn a_string_with_a_non_ascii_character_refuses_its_frame_instead_of_dropping_or_copying_its_bytes() {
+    for address in ["/box/ascii", "/box/bytes"] {
+        assert_eq!(outcome(framed(), msg(address, vec![s("ab")])), (vec![vec![240, 97, 98, 247]], vec![]));
+        for text in ["é", "pad é 1", "\u{80}"] {
+            let (frames, reasons) = outcome(framed(), msg(address, vec![s(text)]));
+            assert!(frames.is_empty(), "{address} {text:?}: {frames:?}");
+            assert_eq!(reasons.len(), 1, "{address} {text:?}: {reasons:?}");
+        }
+    }
+}
+
+/// A driver whose dump request takes the `part` byte at `index` of its model.
+fn dumping(part: &str, index: u8) -> osd::Device {
+    device_of(&format!(r#"{{
+  "$schema": "https://w3id.org/osd/0.7/device.schema.json",
+  "device": {{ "name": "Box", "vendor": "Acme", "osc_prefix": "/box" }},
+  "identity": {{ "family": [81, 1], "member": [2], "reply": [240, 126] }},
+  "programs": {{ "dump": {{ "kind": "edit_buffer", "request": [240, {{ "identity": "{part}", "index": {index} }}, 247] }} }}
+}}"#))
+}
+
+#[test]
+fn a_frame_that_names_an_identity_byte_outside_the_list_of_the_model_is_not_built_and_the_error_says_it() {
+    let dump = || msg("/box/program/dump", vec![]);
+    assert_eq!(outcome(dumping("family", 1), dump()), (vec![vec![240, 1, 247]], vec![]));
+    assert_eq!(outcome(dumping("member", 0), dump()), (vec![vec![240, 2, 247]], vec![]));
+    for (part, index) in [("family", 2), ("family", 5), ("member", 1)] {
+        let (frames, reasons) = outcome(dumping(part, index), dump());
+        assert!(frames.is_empty(), "{part} {index}: {frames:?}");
+        assert_eq!(reasons.len(), 1, "{part} {index}: {reasons:?}");
+        assert!(reasons[0].contains(part), "{part} {index}: {}", reasons[0]);
+    }
+}

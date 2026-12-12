@@ -105,11 +105,3 @@ fn absent_midi_out_leaves_routing_untouched() {
     let r = build(&d, "/t/note/on", vec![OscType::Int(60), OscType::Int(100)]);
     assert!(r.is_none(), "no midi_out => no performance route");
 }
-
-#[test]
-fn values_clamp_to_u7() {
-    let d = bare_device(Some(MidiOut::default()));
-    // vel 200 clamps to 127
-    let r = build(&d, "/t/note/on", vec![OscType::Int(60), OscType::Int(200)]).unwrap();
-    assert_eq!(r, vec![0x90, 60, 127]);
-}

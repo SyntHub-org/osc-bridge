@@ -16,6 +16,7 @@ use rosc::OscMessage;
 use std::sync::{Arc, RwLock};
 
 use super::{LoadedDevice, MapRule, RouteRule, ROUTE_MAX_DEPTH};
+use crate::device::under_prefix;
 use crate::runtime::{match_osc_path, parse_osc_tpl, Part};
 use osd::Device;
 
@@ -144,11 +145,11 @@ impl KnownAddresses {
     }
 
     fn owner(&self, addr: &str) -> Option<&str> {
-        self.prefixes.iter().filter(|p| addr.starts_with(p.as_str())).max_by_key(|p| p.len()).map(String::as_str)
+        self.prefixes.iter().filter(|p| under_prefix(addr, p).is_some()).max_by_key(|p| p.len()).map(String::as_str)
     }
 
     fn has(&self, addr: &str) -> bool {
-        if self.passthrough.iter().chain(&self.unjudged).any(|p| addr.starts_with(p.as_str())) {
+        if self.passthrough.iter().chain(&self.unjudged).any(|p| under_prefix(addr, p).is_some()) {
             return true;
         }
         let mut node = &self.namespace;

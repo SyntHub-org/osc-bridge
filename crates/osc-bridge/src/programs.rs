@@ -115,8 +115,9 @@ fn run_script(code: &str, ctx: &serde_json::Value) -> Result<Vec<Vec<u8>>, Strin
 /// `frames` with the model's bytes written in, then filled in.
 fn build(dev: &Device, frames: &[Vec<FrameToken>], bind: &Bindings) -> Result<Vec<Vec<u8>>, String> {
     frames.iter().map(|f| {
-        let f = match &dev.identity { Some(id) => expand_identity(id, f), None => f.clone() };
-        build_message(&f, bind).map_err(|e| format!("{}: programs: {e}", dev.device.name))
+        let fault = |e| format!("{}: programs: {e}", dev.device.name);
+        let f = match &dev.identity { Some(id) => expand_identity(id, f).map_err(fault)?, None => f.clone() };
+        build_message(&f, bind).map_err(fault)
     }).collect()
 }
 
@@ -377,37 +378,32 @@ pub fn identity_reply(dev: &Device, msg: &[u8]) -> Option<OscMessage> {
 /// The messages one of these addresses asks for, or None when `addr` is
 /// none of this device's.
 pub fn uniform_osc(dev: &Device, addr: &str, args: &[OscType]) -> Option<Result<Vec<Paced>, String>> {
-    let int = |v: &OscType| match v {
-        OscType::Int(i) => Some(*i as i64),
-        OscType::Long(i) => Some(*i),
-        OscType::Float(f) => Some(*f as i64),
-        OscType::Double(f) => Some(*f as i64),
-        _ => None,
+    let number = |a: &OscType| crate::args::index(a, [i64::MIN, i64::MAX], "number");
+    let bank_arg = |a: &OscType| match a {
+        OscType::String(s) => Ok(s.clone()),
+        a => crate::args::index(a, [0, i64::MAX], "bank").map(|i| i.to_string()),
     };
-    let bank_arg = |v: Option<&OscType>| -> Option<String> {
-        match v? { OscType::String(s) => Some(s.clone()), v => int(v).map(|i| i.to_string()) }
-    };
-    let channel = |i: usize| args.get(i).and_then(int).map(|c| c.clamp(0, 15) as u8);
+    let channel = |i: usize| args.get(i).map(|a| crate::args::index(a, [0, 15], "channel").map(|c| c as u8)).transpose();
     if addr == full_osc_path(dev, IDENTITY) && dev.device.transport.as_ref().is_none_or(|t| t.kind != osd::TransportKind::Osc) {
         return Some(Ok(vec![Paced::now(identity_request(dev).bytes)]));
     }
     dev.programs.as_ref()?;
     if addr == full_osc_path(dev, RECALL) {
-        let Some(bank) = bank_arg(args.first()) else { return Some(Err(format!("{RECALL} <bank> <number> [channel]"))) };
-        let Some(number) = args.get(1).and_then(int) else { return Some(Err("number: the program's number".into())) };
-        return Some(recall_paced(dev, &bank, number, channel(2)));
+        let usage = || format!("{RECALL} <bank> <number> [channel]");
+        let recalled = || {
+            let (Some(bank), Some(n)) = (args.first(), args.get(1)) else { return Err(usage()) };
+            recall_paced(dev, &bank_arg(bank)?, number(n)?, channel(2)?)
+        };
+        return Some(recalled());
     }
     if addr == full_osc_path(dev, DUMP) {
         let usage = || format!("{DUMP} [<bank> <number>] [channel]");
-        let plain = |r: Result<Vec<Vec<u8>>, String>| r.map(|v| v.into_iter().map(Paced::now).collect());
-        return Some(plain(match args.len() {
-            0 => dump(dev, None, None),
-            1 => Err(format!("a bank goes with its number: {}", usage())),
-            _ => match (bank_arg(args.first()), args.get(1).and_then(int)) {
-                (Some(bank), Some(n)) => dump(dev, Some((&bank, n)), channel(2)),
-                _ => Err(usage()),
-            },
-        }));
+        let dumped = || match args {
+            [] => dump(dev, None, None),
+            [_] => Err(format!("a bank goes with its number: {}", usage())),
+            [bank, n, ..] => dump(dev, Some((&bank_arg(bank)?, number(n)?)), channel(2)?),
+        };
+        return Some(dumped().map(|v| v.into_iter().map(Paced::now).collect()));
     }
     None
 }

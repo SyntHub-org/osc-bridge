@@ -31,13 +31,13 @@ fn fixed_trigger_uses_its_note_channel_and_default_velocity() {
 }
 
 #[test]
-fn velocity_arg_is_clamped_to_a_playable_note_on() {
+fn a_velocity_arg_that_is_no_playable_note_on_is_refused_naming_it() {
     let d = drum_machine();
-    let loud = trigger_note_on(&d, &msg("/kit/drum/kick", vec![OscType::Int(300)])).unwrap().unwrap();
-    assert_eq!(loud[2], 127);
     // Velocity 0 would read as Note Off on most gear.
-    let zero = trigger_note_on(&d, &msg("/kit/drum/kick", vec![OscType::Int(0)])).unwrap().unwrap();
-    assert_eq!(zero[2], 1);
+    for velocity in [300, 0] {
+        let refused = trigger_note_on(&d, &msg("/kit/drum/kick", vec![OscType::Int(velocity)])).unwrap().unwrap_err();
+        assert!(refused.contains(&velocity.to_string()), "{refused}");
+    }
 }
 
 #[test]

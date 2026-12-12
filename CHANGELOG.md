@@ -20,6 +20,15 @@ is tracked explicitly under each release.
   and a tree that is not clean; after the deposit it pushes the tag `v<version>` to `OSC_BRIDGE_RELEASE_REMOTE`.
 - No step of a release publishes to the MCP registry.
 
+### Changed — breaking: an out-of-range value is refused, no longer bounded
+
+- A value, channel, note or number outside the range its address declares sends nothing and answers `/bridge/fault`
+  naming it. Before, it was bounded or masked (`/cc/200` sent CC 72, channel 17 played channel 1).
+- A parameter address called without an argument, a non-number where a number is expected, a frame element over
+  7 bits, a non-ASCII character in a SysEx string and an identity index outside the model's list are faults too.
+- A dynamic route registered again leaves no stale route; a prefix matches whole segments only; `a - b - c` reads
+  `(a - b) - c`; a checksum is computed over the bytes a command's script left.
+
 ### Changed — the published texts say what the program does
 
 - Two programs are published per version, for Linux x86-64 and Windows x86-64, deposited on synthub.org with their

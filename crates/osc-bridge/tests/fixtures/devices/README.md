@@ -7,4 +7,6 @@ when the tests were written, plus synthetic ones (`acme/`), all in OSD 0.7
 and licence.
 
 `../emitted_bytes.json` records, call by call, the frames each driver queued
-before its conversion to 0.7: the converted drivers queue the same ones.
+before its conversion to 0.7: the converted drivers queue the same ones. A
+value the earlier form bounded to the end of its range is recorded as that
+end, a value beyond the range being refused.

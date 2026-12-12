@@ -192,7 +192,8 @@ pub fn probe_of(id: &osd::Identity) -> Result<Option<Probe>> {
     let dev = kept(&id.device_id).and_then(|d| d.default).unwrap_or(0x7F) as u8;
     let mut bind = crate::frame::Bindings::new();
     bind.set_u7("dev", dev);
-    let bytes = crate::frame::build_message(&crate::frame::expand_identity(id, tokens), &bind)
+    let bytes = crate::frame::expand_identity(id, tokens)
+        .and_then(|tokens| crate::frame::build_message(&tokens, &bind))
         .map_err(|e| anyhow!("identity.request: {e}"))?;
     if bytes == IDENTITY_REQUEST {
         return Ok(None);
@@ -336,7 +337,8 @@ pub fn unpack_lsb_8to7(msg: &[u8]) -> Vec<u8> {
 }
 
 fn reply_matches(id: &osd::Identity, reply: &[u8]) -> bool {
-    let pattern = crate::frame::expand_identity(id, kept_list(&id.reply));
+    // A pattern naming a byte the model does not list recognises nothing.
+    let Ok(pattern) = crate::frame::expand_identity(id, kept_list(&id.reply)) else { return false };
     reply.len() >= pattern.len()
         && pattern.iter().zip(reply).all(|(t, b)| match t {
             FrameToken::Byte(l) => l == b,

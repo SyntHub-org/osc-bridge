@@ -54,10 +54,14 @@ impl DynamicRoutes {
         Arc::new(Mutex::new(Self::new()))
     }
 
-    /// Register a route in both directions. Overwrites any prior route for
-    /// the same key or OSC addr.
+    /// Register a route in both directions. Any prior route of the same OSC
+    /// addr, or of the same key, is removed both ways.
     pub fn register(&mut self, route: CcRoute) {
         let key = CcKey { channel: route.channel, cc: route.cc, page: route.page };
+        self.by_cc.retain(|_, r| r.osc_addr != route.osc_addr);
+        if let Some(replaced) = self.by_cc.remove(&key) {
+            self.by_osc.remove(&replaced.osc_addr);
+        }
         self.by_osc.insert(route.osc_addr.clone(), route.clone());
         self.by_cc.insert(key, route);
     }

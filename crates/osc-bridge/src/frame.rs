@@ -62,6 +62,15 @@ impl Checksum {
     /// checksum, never the closing F7). Refused when it does not fit in the 7
     /// bits of a MIDI data byte (`sum8`), or holds two bytes (`sum14`).
     pub fn compute(&self, written: &[u8]) -> Result<u8> {
+        let byte = self.sum(written)?;
+        if byte > 0x7F {
+            bail!("{}: the checksum is {byte}, which does not fit in the 7 bits of a MIDI data byte", self.describe());
+        }
+        Ok(byte)
+    }
+
+    /// The sum of the bytes covered, whether or not a data byte holds it.
+    fn sum(&self, written: &[u8]) -> Result<u8> {
         let end = match self.length {
             Some(l) => self.from.checked_add(l).filter(|e| *e <= written.len())
                 .ok_or_else(|| anyhow!("{}: {} bytes from offset {} run past the {} bytes written", self.describe(), l, self.from, written.len()))?,
@@ -73,9 +82,6 @@ impl Checksum {
         let Some(byte) = checksum_byte(self.algorithm, covered) else {
             bail!("{}: the checksum holds two bytes, a frame takes one", self.describe());
         };
-        if byte > 0x7F {
-            bail!("{}: the checksum is {byte}, which does not fit in the 7 bits of a MIDI data byte", self.describe());
-        }
         Ok(byte)
     }
 }
@@ -115,8 +121,8 @@ pub struct ChecksumSlot {
     pub checksum: Checksum,
 }
 
-/// Like `build_frame`, but each checksum is checked as computable then written
-/// as 0x00, and its place returned: the checksums are computed by
+/// Like `build_frame`, but each checksum is checked as covering bytes of the
+/// frame (its value is judged on the final bytes) then written as 0x00, and its place returned: the checksums are computed by
 /// `finish_checksums` once the command's script has run.
 pub fn build_frame_deferred(device: &Device, tokens: &[FrameToken], bindings: &Bindings) -> Result<(Vec<u8>, Vec<ChecksumSlot>)> {
     let mut out = Vec::with_capacity(32);
@@ -125,7 +131,7 @@ pub fn build_frame_deferred(device: &Device, tokens: &[FrameToken], bindings: &B
     for tok in tokens {
         match Checksum::of_token(tok) {
             Some(c) => {
-                c.compute(&out)?;
+                c.sum(&out)?;
                 slots.push(ChecksumSlot { pos: out.len(), checksum: c });
                 out.push(0);
             }
@@ -216,8 +222,9 @@ pub fn checksum_problems(tokens: &[FrameToken], base: usize) -> Vec<String> {
 }
 
 /// `tokens` with the identity elements (`{"identity": "family"}`, `member`,
-/// with their `index`) written out as the model's bytes.
-pub fn expand_identity(identity: &osd::Identity, tokens: &[FrameToken]) -> Vec<FrameToken> {
+/// with their `index`) written out as the model's bytes. An `index` outside
+/// the model's list is refused.
+pub fn expand_identity(identity: &osd::Identity, tokens: &[FrameToken]) -> Result<Vec<FrameToken>> {
     let mut out = Vec::with_capacity(tokens.len());
     for t in tokens {
         let FrameToken::Part(FramePart::Identity { part, index }) = t else { out.push(t.clone()); continue };
@@ -226,11 +233,16 @@ pub fn expand_identity(identity: &osd::Identity, tokens: &[FrameToken]) -> Vec<F
             IdentityPart::Member => crate::device::kept_list(&identity.member),
         };
         match index {
-            Some(i) => out.extend(bytes.get(*i as usize).map(|b| FrameToken::Byte(*b))),
+            Some(i) => {
+                let byte = bytes.get(*i as usize).ok_or_else(|| {
+                    anyhow!("identity {}: index {i} is outside its {} bytes", format!("{part:?}").to_lowercase(), bytes.len())
+                })?;
+                out.push(FrameToken::Byte(*byte));
+            }
             None => out.extend(bytes.iter().map(|b| FrameToken::Byte(*b))),
         }
     }
-    out
+    Ok(out)
 }
 
 /// Append the bytes of one frame element to `out`, a checksum computed over
@@ -268,14 +280,14 @@ fn emit_arg(name: &str, encoding: Option<Encoding>, add: Option<u8>, b: &Binding
     // `add`: the value plus N on seven bits, a channel in a status nibble (Korg `3g`).
     if let Some(n) = add {
         return match val {
-            Value::U7(v) => { out.push(v.wrapping_add(n) & 0x7F); Ok(()) }
+            Value::U7(v) => { out.push(seven_bits(name, u16::from(*v) + u16::from(n))?); Ok(()) }
             _ => bail!("expected u7 for '{name}'"),
         };
     }
     match encoding {
         None => match val {
             Value::U7(v) => out.push(*v & 0x7F),
-            Value::U14(v) => out.push((*v as u8) & 0x7F), // truncate LSB
+            Value::U14(v) => out.push(seven_bits(name, *v)?),
             Value::S32(_) | Value::Bytes(_) => bail!("expected u7 for '{name}'"),
         },
         Some(Encoding::U14Msb) => match val {
@@ -299,70 +311,63 @@ fn emit_arg(name: &str, encoding: Option<Encoding>, add: Option<u8>, b: &Binding
             Value::Bytes(_) => bail!("expected s32 for '{name}', got bytes"),
         },
         Some(Encoding::Ascii) => match val {
-            Value::Bytes(bs) => {
-                for byte in bs {
-                    if *byte > 0 && *byte < 0x80 { out.push(*byte); }
-                }
-            }
+            Value::Bytes(bs) => out.extend(ascii(name, bs)?.iter().filter(|b| **b > 0)),
             _ => bail!("expected ascii bytes for '{name}'"),
         },
         Some(Encoding::Bytes) => match val {
-            Value::Bytes(bs) => out.extend_from_slice(bs),
+            Value::Bytes(bs) => out.extend_from_slice(ascii(name, bs)?),
             _ => bail!("expected bytes for '{name}'"),
         },
     }
     Ok(())
 }
 
-/// Convert an incoming OSC argument into a `Value` clamped per its spec.
+/// The data byte of `n`, refused when 7 bits cannot hold it.
+fn seven_bits(name: &str, n: u16) -> Result<u8> {
+    u8::try_from(n).ok().filter(|b| *b <= 0x7F)
+        .ok_or_else(|| anyhow!("'{name}': {n} does not fit in the 7 bits of a MIDI data byte"))
+}
+
+/// `bytes` when a SysEx can carry them: a non-ASCII character is refused.
+fn ascii<'a>(name: &str, bytes: &'a [u8]) -> Result<&'a [u8]> {
+    if !bytes.is_ascii() {
+        bail!("'{name}': a non-ASCII character does not fit in the 7 bits of a MIDI data byte");
+    }
+    Ok(bytes)
+}
+
+/// Convert an incoming OSC argument into a `Value` of its spec: a number outside
+/// the `range` of the argument, else outside the width of its type, is refused.
 pub fn coerce_arg(spec: &osd::Arg, osc_arg: &rosc::OscType) -> Result<Value> {
     use osd::ArgType;
     use rosc::OscType::*;
-    let to_i64 = || -> Option<i64> {
-        match osc_arg {
-            Int(i) => Some(*i as i64),
-            Long(i) => Some(*i),
-            Float(f) => Some(*f as i64),
-            Double(f) => Some(*f as i64),
-            Bool(b) => Some(if *b { 1 } else { 0 }),
-            _ => None,
-        }
+    let number = |width: [i64; 2]| -> Result<i64> {
+        let [lo, hi] = spec.range.unwrap_or(width);
+        let range = [lo.max(width[0]), hi.min(width[1])];
+        crate::args::value(osc_arg, range, &format!("arg '{}'", spec.name)).map_err(anyhow::Error::msg)
     };
     match spec.ty {
-        ArgType::U7 => {
-            let v = to_i64().ok_or_else(|| anyhow!("arg '{}' expects int/float", spec.name))?;
-            let v = v.clamp(0, 127) as u8;
-            Ok(Value::U7(v))
-        }
-        ArgType::U14 => {
-            let v = to_i64().ok_or_else(|| anyhow!("arg '{}' expects int/float", spec.name))?;
-            let v = v.clamp(0, 16383) as u16;
-            Ok(Value::U14(v))
-        }
-        ArgType::S32 => {
-            let v = to_i64().ok_or_else(|| anyhow!("arg '{}' expects int/float", spec.name))?;
-            let [lo, hi] = spec.range.unwrap_or([i32::MIN as i64, i32::MAX as i64]);
-            Ok(Value::S32(v.clamp(lo, hi) as i32))
-        }
-        ArgType::Bool => {
-            let v = to_i64().unwrap_or(0).clamp(0, 1) as u8;
-            Ok(Value::U7(v))
-        }
+        ArgType::U7 => Ok(Value::U7(number([0, 127])? as u8)),
+        ArgType::U14 => Ok(Value::U14(number([0, 16383])? as u16)),
+        ArgType::S32 => Ok(Value::S32(number([i32::MIN.into(), i32::MAX.into()])? as i32)),
+        ArgType::Bool => Ok(Value::U7(number([0, 1])? as u8)),
         ArgType::Enum => {
             let values = spec.values.as_ref()
                 .ok_or_else(|| anyhow!("enum arg '{}' missing values map", spec.name))?;
             let key = match osc_arg {
                 String(s) => s.clone(),
                 Int(i) => i.to_string(),
+                Long(i) => i.to_string(),
+                Float(f) => f.to_string(),
+                Double(f) => f.to_string(),
                 _ => bail!("enum arg '{}' expects string or int", spec.name),
             };
-            if let Some(v) = values.get(&key) {
-                Ok(Value::U7((v & 0x7F) as u8))
-            } else if let Ok(n) = key.parse::<i64>() {
-                Ok(Value::U7((n.clamp(0, 127)) as u8))
-            } else {
-                bail!("enum arg '{}' has no value for '{}'", spec.name, key)
-            }
+            let byte = match values.get(&key) {
+                Some(v) => *v,
+                None => key.parse::<i64>().map_err(|_| anyhow!("enum arg '{}' has no value for '{key}'", spec.name))?,
+            };
+            let byte = crate::args::within(byte, [0, 127], &format!("enum arg '{}'", spec.name)).map_err(anyhow::Error::msg)?;
+            Ok(Value::U7(byte as u8))
         }
         ArgType::String => match osc_arg {
             String(s) => Ok(Value::Bytes(s.as_bytes().to_vec())),
@@ -373,22 +378,14 @@ pub fn coerce_arg(spec: &osd::Arg, osc_arg: &rosc::OscType) -> Result<Value> {
 }
 
 /// Produce bindings for a parameter SET: the numbers of the SysEx `way` it is
-/// sent by, and the value, bounded to the reference scale of the entry then
+/// sent by, and the value, refused outside the reference scale of the entry then
 /// scaled to the way. A number of the way that an argument of `set_frame` cannot
 /// hold whole is refused.
 pub fn bindings_for_param_set(pt: &osd::Params, entry: &osd::ParamEntry, way: &osd::Way, val: &rosc::OscType) -> Result<Bindings> {
     check_numbers_fit(pt.set_frame.as_deref().unwrap_or_default(), way)?;
     let mut b = bindings_for_param_get(way);
-    let val_int = match val {
-        rosc::OscType::Int(i) => *i as i64,
-        rosc::OscType::Long(i) => *i,
-        rosc::OscType::Float(f) => *f as i64,
-        rosc::OscType::Double(f) => *f as i64,
-        rosc::OscType::Bool(x) => if *x { 1 } else { 0 },
-        _ => bail!("param value must be numeric"),
-    };
-    let [lo, hi] = entry.reference_scale();
-    let sent = entry.in_way(val_int.clamp(lo, hi), way);
+    let val_int = crate::args::value(val, entry.reference_scale(), "param value").map_err(anyhow::Error::msg)?;
+    let sent = entry.in_way(val_int, way);
     match pt.value_type {
         Some(osd::ValueType::U7) => b.set_u7("val", sent as u8),
         Some(osd::ValueType::U14) => b.set_u14("val", sent as u16),

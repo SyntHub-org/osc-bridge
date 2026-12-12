@@ -110,11 +110,11 @@ fn the_description_and_output_schema_of_list_routes_say_it_gives_the_possible_me
 // ---- how the control is driven ----------------------------------------------
 
 #[test]
-fn a_value_sent_to_a_control_with_possible_meanings_goes_by_its_own_ways_bounded_to_its_scale() {
+fn a_value_sent_to_a_control_with_possible_meanings_goes_by_its_own_ways_within_its_scale() {
     let d = loaded(grouped());
     assert_eq!(sent(&d, "/box/cc/100", &[100]), [vec![0xB0, 100, 100]], "above the range of the first meaning");
-    assert_eq!(sent(&d, "/box/cc/100", &[300]), [vec![0xB0, 100, 127]]);
-    assert_eq!(sent(&d, "/box/cc/100", &[-5]), [vec![0xB0, 100, 0]]);
+    refused(&d, "/box/cc/100", &[300]);
+    refused(&d, "/box/cc/100", &[-5]);
 }
 
 #[test]

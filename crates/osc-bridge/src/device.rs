@@ -231,11 +231,22 @@ pub fn attached_docs(dev: &Device) -> Option<String> {
     dev.remarks.get(DOCS_KEY).and_then(|v| v.as_str()).map(str::to_string)
 }
 
+/// What follows `prefix` in `addr` when the prefix is a whole segment of it:
+/// `/ab/x` is not under `/a`. The one comparison of an address with a prefix.
+pub(crate) fn under_prefix<'a>(addr: &'a str, prefix: &str) -> Option<&'a str> {
+    let rest = addr.strip_prefix(prefix)?;
+    (rest.is_empty() || rest.starts_with('/') || prefix.ends_with('/')).then_some(rest)
+}
+
 /// Prepend the device `osc_prefix` to a relative OSC path (starting with `/`).
-/// If the path already starts with the prefix it is returned unchanged.
+/// A path already under the prefix is returned unchanged.
 pub fn full_osc_path(dev: &Device, rel: &str) -> String {
-    let prefix = &dev.device.osc_prefix;
-    if rel.starts_with(prefix.as_str()) {
+    prefixed(&dev.device.osc_prefix, rel)
+}
+
+/// `rel` under `prefix`, unchanged when the prefix already is a segment of it.
+pub(crate) fn prefixed(prefix: &str, rel: &str) -> String {
+    if under_prefix(rel, prefix).is_some() {
         rel.to_string()
     } else if rel.starts_with('/') {
         format!("{prefix}{rel}")
