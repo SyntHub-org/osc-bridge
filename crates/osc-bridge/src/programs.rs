@@ -238,39 +238,72 @@ fn transport_spans(e: &osd::Elements) -> Vec<(usize, usize)> {
         .collect()
 }
 
-/// The transfer of one message `frame` is, with the elements of that message;
-/// a form of several messages recognises no message on its own.
-fn transfer_of<'a>(dev: &'a Device, frame: &[u8]) -> Option<(&'a osd::SoundTransfer, &'a osd::Elements)> {
+/// A declared transfer a message is of: its id and the byte places of its channel and device number.
+struct Recognised<'a> {
+    transfer: &'a osd::SoundTransfer,
+    channel: Vec<usize>,
+    device_number: Vec<usize>,
+}
+
+/// The places of `frame` (positions of the element and, in a match frame, the `capture: channel` and
+/// `device_id` tokens) that carry the channel and the device number.
+fn places_of(match_frame: &[FrameToken], element: Option<&osd::Element>, token: impl Fn(&FrameToken) -> bool) -> Vec<usize> {
+    let mut at: Vec<usize> = element.and_then(|e| e.from).and_then(|f| usize::try_from(f).ok()).into_iter().collect();
+    at.extend(match_frame.iter().enumerate().filter(|(_, t)| token(t)).map(|(i, _)| i));
+    at
+}
+
+/// Whether `frame` is the message `match_frame` recognises, the bytes at `masked` places left unread.
+fn matches_frame(match_frame: &[FrameToken], masked: impl Fn(usize) -> bool, frame: &[u8]) -> bool {
+    frame.len() == match_frame.len()
+        && match_frame.iter().zip(frame).enumerate()
+            .all(|(at, (token, b))| masked(at) || !matches!(token, FrameToken::Byte(x) if x != b))
+}
+
+/// The transfer one message `frame` is, with the places of its channel and device number: a form of one
+/// message by its `match_frame`, a form of several by the `match_frame` of any of its messages.
+fn transfer_of<'a>(dev: &'a Device, frame: &[u8]) -> Option<Recognised<'a>> {
+    use osd::FramePart::{Capture, DeviceId};
+    let is_channel = |t: &FrameToken| matches!(t, FrameToken::Part(Capture(n)) if n == "channel");
+    let is_device = |t: &FrameToken| matches!(t, FrameToken::Part(DeviceId));
     dev.sound_transfers.iter().flatten().find_map(|t| {
-        let (match_frame, elements) = (t.match_frame.as_ref()?, t.elements.as_ref()?);
-        let spans = transport_spans(elements);
-        let masked = |at: usize| spans.iter().any(|(f, l)| (*f..f + l).contains(&at));
-        (frame.len() == match_frame.len()
-            && match_frame.iter().zip(frame).enumerate()
-                .all(|(at, (token, b))| masked(at) || !matches!(token, FrameToken::Byte(x) if x != b)))
-            .then_some((t, elements))
+        if let (Some(match_frame), Some(elements)) = (t.match_frame.as_ref(), t.elements.as_ref()) {
+            let spans = transport_spans(elements);
+            let masked = |at: usize| spans.iter().any(|(f, l)| (*f..f + l).contains(&at));
+            return matches_frame(match_frame, masked, frame).then(|| Recognised {
+                transfer: t,
+                channel: places_of(match_frame, elements.channel.as_ref(), is_channel),
+                device_number: places_of(match_frame, elements.device_number.as_ref(), is_device),
+            });
+        }
+        t.messages.iter().flatten().find(|m| matches_frame(&m.match_frame, |_| false, frame)).map(|m| Recognised {
+            transfer: t,
+            channel: places_of(&m.match_frame, None, is_channel),
+            device_number: places_of(&m.match_frame, None, is_device),
+        })
     })
 }
 
 /// The id of the sound transfer `frame` is, whatever its channel and device
 /// number (and the other parts that vary); None when it is none of them.
 pub fn recognise_transfer(dev: &Device, frame: &[u8]) -> Option<String> {
-    transfer_of(dev, frame).map(|(t, _)| t.id.clone())
+    transfer_of(dev, frame).map(|r| r.transfer.id.clone())
 }
 
 /// `frame` ready to send: its channel written as `channel` and, when given,
 /// its device number as `device_number`; the rest as received. Refused when
 /// no declared transfer recognises it.
 pub fn normalise_transfer(dev: &Device, frame: &[u8], channel: u8, device_number: Option<u8>) -> Result<Vec<u8>, String> {
-    let (_, elements) = transfer_of(dev, frame).ok_or("this message is none of the driver's sound transfers")?;
+    let r = transfer_of(dev, frame).ok_or("this message is none of the driver's sound transfers")?;
     let mut out = frame.to_vec();
-    let mut put = |el: &Option<osd::Element>, v: u8| {
-        if let Some(from) = el.as_ref().and_then(|e| e.from).and_then(|f| usize::try_from(f).ok()) {
-            if let Some(b) = out.get_mut(from) { *b = v; }
+    for &at in &r.channel {
+        if let Some(b) = out.get_mut(at) { *b = channel; }
+    }
+    if let Some(n) = device_number {
+        for &at in &r.device_number {
+            if let Some(b) = out.get_mut(at) { *b = n; }
         }
-    };
-    put(&elements.channel, channel);
-    if let Some(n) = device_number { put(&elements.device_number, n); }
+    }
     Ok(out)
 }
 
@@ -365,14 +398,15 @@ pub fn uniform_osc(dev: &Device, addr: &str, args: &[OscType]) -> Option<Result<
         return Some(recall_paced(dev, &bank, number, channel(2)));
     }
     if addr == full_osc_path(dev, DUMP) {
+        let usage = || format!("{DUMP} [<bank> <number>] [channel]");
         let plain = |r: Result<Vec<Vec<u8>>, String>| r.map(|v| v.into_iter().map(Paced::now).collect());
-        return Some(plain(match (args.first(), args.get(1).and_then(int)) {
-            (Some(OscType::String(bank)), Some(n)) => dump(dev, Some((bank, n)), channel(2)),
-            (Some(b), Some(n)) if args.len() >= 2 => match bank_arg(Some(b)) {
-                Some(bank) => dump(dev, Some((&bank, n)), channel(2)),
-                None => Err(format!("{DUMP} [<bank> <number>] [channel]")),
+        return Some(plain(match args.len() {
+            0 => dump(dev, None, None),
+            1 => Err(format!("a bank goes with its number: {}", usage())),
+            _ => match (bank_arg(args.first()), args.get(1).and_then(int)) {
+                (Some(bank), Some(n)) => dump(dev, Some((&bank, n)), channel(2)),
+                _ => Err(usage()),
             },
-            _ => dump(dev, None, channel(0)),
         }));
     }
     None

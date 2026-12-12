@@ -117,6 +117,62 @@ fn a_backup_from_a_driver_declaring_no_sound_transfer_keeps_every_message() {
     assert_eq!(backup_filter(&d, &all), all);
 }
 
+// ---- a transfer of several messages, and the place a sound is written to -------
+
+/// A sound sent in two messages; the channel and the device number sit in each message, named in its match frame.
+const LONG: &str = r#","sound_transfers":[{"id":"long","carries":"sound","messages":[
+    {"match_frame":[240,125,{"capture":"channel"},{"device_id":true},1,"any","any",247],"elements":{"data":{"from":5,"length":2}}},
+    {"match_frame":[240,125,{"capture":"channel"},{"device_id":true},2,"any",247],"elements":{"data":{"from":5,"length":1}}}]}]"#;
+
+fn dev07(programs: &str, extra: &str) -> osd::Device {
+    crate::common::device_of(&format!(r#"{{"$schema":"https://w3id.org/osd/0.7/device.schema.json",
+        "device":{{"name":"Box","vendor":"Acme","osc_prefix":"/box"}},"midi_out":{{"default_channel":2}},
+        "programs":{programs}{extra}}}"#))
+}
+
+#[test]
+fn a_restore_writes_the_asked_channel_and_device_number_in_each_message_of_a_transfer_of_several_messages() {
+    let d = dev07(r#"{"banks":[{"name":"User","size":8}]}"#, LONG);
+    let file = vec![vec![0xF0, 125, 9, 7, 1, 10, 11, 0xF7], vec![0xF0, 125, 9, 7, 2, 12, 0xF7]];
+    let (r, sent, _) = run(&d, &file, None, 5, Some(16));
+    assert_eq!(r, Ok(2));
+    assert_eq!(sent, vec![vec![0xF0, 125, 5, 16, 1, 10, 11, 0xF7], vec![0xF0, 125, 5, 16, 2, 12, 0xF7]]);
+}
+
+#[test]
+fn a_restore_of_a_transfer_of_several_messages_writes_the_channel_alone_when_no_device_number_is_asked() {
+    let d = dev07(r#"{"banks":[{"name":"User","size":8}]}"#, LONG);
+    let file = vec![vec![0xF0, 125, 9, 7, 1, 10, 11, 0xF7], vec![0xF0, 125, 9, 7, 2, 12, 0xF7]];
+    let (r, sent, _) = run(&d, &file, None, 0, None);
+    assert_eq!(r, Ok(2));
+    assert_eq!(sent, vec![vec![0xF0, 125, 0, 7, 1, 10, 11, 0xF7], vec![0xF0, 125, 0, 7, 2, 12, 0xF7]]);
+}
+
+#[test]
+fn a_restore_sends_a_message_no_declared_transfer_recognises_as_it_is_beside_one_it_readdresses() {
+    let d = dev07(r#"{"banks":[{"name":"User","size":8}]}"#, LONG);
+    let stranger = vec![0xF0, 0x7D, 1, 2, 3, 0xF7];
+    let file = vec![vec![0xF0, 125, 9, 7, 1, 10, 11, 0xF7], stranger.clone()];
+    let (r, sent, _) = run(&d, &file, None, 5, Some(16));
+    assert_eq!(r, Ok(2));
+    assert_eq!(sent, vec![vec![0xF0, 125, 5, 16, 1, 10, 11, 0xF7], stranger]);
+}
+
+#[test]
+fn a_dump_request_naming_a_bank_without_a_number_is_refused_instead_of_reading_the_buffer() {
+    use rosc::OscType;
+    let d = dev07(r#"{"banks":[{"name":"User","size":8}],"dump":{"kind":"request","request":[240,125,3,247]}}"#, "");
+    for args in [vec![OscType::String("User".into())], vec![OscType::Int(0)]] {
+        let r = osc_bridge::programs::uniform_osc(&d, "/box/program/dump", &args).expect("the address is the driver's");
+        assert!(r.is_err(), "{args:?}: {r:?}");
+    }
+    let buffer = osc_bridge::programs::uniform_osc(&d, "/box/program/dump", &[]).unwrap();
+    let buffer: Vec<Vec<u8>> = buffer.expect("no argument: the buffer").into_iter().map(|p| p.bytes).collect();
+    assert_eq!(buffer, vec![vec![0xF0, 125, 3, 0xF7]], "no argument: the buffer");
+    let slot = osc_bridge::programs::uniform_osc(&d, "/box/program/dump", &[OscType::String("User".into()), OscType::Int(1)]).unwrap();
+    assert!(slot.is_ok(), "{slot:?}");
+}
+
 // ---- the two tools -------------------------------------------------------------
 
 fn call(root: &tempfile::TempDir, tool: &str, args: Value) -> Value {
@@ -199,6 +255,21 @@ fn restore_presets_still_asks_for_the_persons_consent() {
     let file = root.path().join("sound.syx").display().to_string();
     let r = call(&root, "restore_presets", json!({"device": "acme/box", "out_port": "x", "file": file}));
     assert!(is_error(&r) && text(&r).contains("confirm_overwrite"), "{r}");
+}
+
+#[test]
+fn restore_presets_refuses_a_null_bank_given_with_a_number_before_opening_any_port() {
+    let root = temp("presets-with-device");
+    // A bank really named "null": the text of a null must not select it.
+    let programs = r#"{"banks":[{"name":"null","msb":2,"size":8,"writable":true}]}"#;
+    files(root.path(), &[("acme/box.json", &driver(programs, ""))]);
+    std::fs::write(root.path().join("sound.syx"), VOICE).unwrap();
+    let file = root.path().join("sound.syx").display().to_string();
+    let r = call(&root, "restore_presets", json!({"device": "acme/box", "out_port": "no-such-port", "file": file,
+        "confirm_overwrite": true, "bank": null, "number": 1}));
+    assert!(is_error(&r), "{r}");
+    let t = text(&r);
+    assert!(t.contains("bank") && !t.contains("no MIDI port"), "refused for its bank, not by the port: {t}");
 }
 
 // ---- the CLI --------------------------------------------------------------------

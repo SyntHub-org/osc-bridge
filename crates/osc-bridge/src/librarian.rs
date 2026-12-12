@@ -11,7 +11,6 @@
 use anyhow::{anyhow, bail, Context, Result};
 use midir::{Ignore, MidiInput, MidiOutput};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// One piece of a MIDI byte stream, cut as the MIDI 1.0 specification does.
@@ -188,42 +187,89 @@ pub struct Capture {
     pub bytes: usize,
 }
 
-/// Listen on `in_port` and collect every SysEx message. If `request` is
-/// given, send it on `out_port` first (a dump request). Stops `idle` after
-/// the last message once one has arrived, or after `max` in any case.
-pub fn capture(in_port: &str, request: Option<(&str, &[u8])>, idle: Duration, max: Duration) -> Result<Capture> {
+/// The waits of a capture: the first reply, then the silence that ends it, and the longest it lasts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Window {
+    /// How long the device has to send its first message (the driver's `dump.reply_timeout_ms`).
+    pub first_reply: Duration,
+    /// The silence after a message that ends the capture.
+    pub idle: Duration,
+    /// The longest the capture lasts, from its start.
+    pub max: Duration,
+}
+
+/// Where the SysEx messages of a capture come from, and the clock that dates them.
+pub trait Source {
+    /// Waits at most `within` for the next SysEx message; None when `within` passes in silence.
+    fn next(&mut self, within: Duration) -> Option<Vec<u8>>;
+    /// Time elapsed since the capture began.
+    fn elapsed(&self) -> Duration;
+}
+
+/// Collects the messages of `source`: the first within `window.first_reply` (else an error naming that
+/// delay), then every one until `window.idle` of silence or `window.max` since the start, as a dump is
+/// waited for (KnobKraft Orm).
+pub fn collect(source: &mut impl Source, window: Window) -> Result<Vec<Vec<u8>>, String> {
+    let mut messages = Vec::new();
+    match source.next(window.first_reply) {
+        Some(m) => messages.push(m),
+        None => return Err(format!("no reply from the device within the driver's reply timeout ({} ms)", window.first_reply.as_millis())),
+    }
+    loop {
+        let left = window.max.saturating_sub(source.elapsed());
+        if left.is_zero() {
+            break;
+        }
+        match source.next(window.idle.min(left)) {
+            Some(m) => messages.push(m),
+            None => break,
+        }
+    }
+    Ok(messages)
+}
+
+/// The SysEx messages a MIDI input port delivers.
+struct MidiSource {
+    received: std::sync::mpsc::Receiver<Vec<u8>>,
+    start: Instant,
+}
+
+impl Source for MidiSource {
+    fn next(&mut self, within: Duration) -> Option<Vec<u8>> {
+        self.received.recv_timeout(within).ok()
+    }
+    fn elapsed(&self) -> Duration {
+        self.start.elapsed()
+    }
+}
+
+/// Listen on `in_port` and collect every SysEx message (`collect` over the port). If `request` is
+/// given, send it on `out_port` first (a dump request). Without a request the person starts the dump
+/// by hand: nothing received within `window.first_reply` is an empty capture.
+pub fn capture(in_port: &str, request: Option<(&str, &[u8])>, window: Window) -> Result<Capture> {
     let mut input = MidiInput::new("osc-bridge-librarian-in")?;
     input.ignore(Ignore::None);
     let ports = input.ports();
     let names: Vec<String> = ports.iter().map(|p| input.port_name(p).unwrap_or_default()).collect();
     let idx = resolve_port(&ports, &names, in_port)?;
-    // Messages received so far, and when the last one arrived.
-    type Received = (Vec<Vec<u8>>, Option<Instant>);
-    let got: Arc<Mutex<Received>> = Arc::new(Mutex::new((Vec::new(), None)));
-    let sink = got.clone();
+    let (tx, received) = std::sync::mpsc::channel();
     let _conn = input.connect(&ports[idx], "osc-bridge-librarian-in", move |_, msg, _| {
         if msg.first() == Some(&0xF0) {
-            if let Ok(mut g) = sink.lock() {
-                g.0.extend(split_sysex(msg));
-                g.1 = Some(Instant::now());
+            for m in split_sysex(msg) {
+                let _ = tx.send(m);
             }
         }
     }, ()).map_err(|e| anyhow!("open MIDI in {:?}: {e}", names[idx]))?;
 
+    let mut source = MidiSource { received, start: Instant::now() };
     if let Some((out_port, bytes)) = request {
         send_messages(out_port, &split_sysex(bytes), Duration::ZERO)?;
     }
-
-    let start = Instant::now();
-    loop {
-        std::thread::sleep(Duration::from_millis(20));
-        let last = got.lock().map_err(|_| anyhow!("capture lock poisoned"))?.1;
-        let done_idle = last.is_some_and(|t| t.elapsed() >= idle);
-        if done_idle || start.elapsed() >= max {
-            break;
-        }
-    }
-    let messages = got.lock().map_err(|_| anyhow!("capture lock poisoned"))?.0.clone();
+    let messages = match collect(&mut source, window) {
+        Ok(m) => m,
+        Err(_) if request.is_none() => Vec::new(),
+        Err(e) => bail!(e),
+    };
     let bytes = messages.iter().map(Vec::len).sum();
     Ok(Capture { messages, bytes })
 }
@@ -288,7 +334,7 @@ pub fn restore_to_device(dev: &osd::Device, out_port: &str, file: &Path, target:
 /// driver's sound transfers recognise whatever the channel. With `out_port`,
 /// the driver's request is sent first (`programs.dump`).
 pub fn backup_from_device(dev: &osd::Device, in_port: &str, out_port: Option<&str>, idle: Duration, max: Duration) -> Result<Capture> {
-    /// Records the wait the driver asks instead of sleeping: `capture` is the wait.
+    /// Records the wait the driver asks instead of sleeping: it becomes the first-reply bound of `capture`.
     struct Asked(Duration);
     impl crate::programs::Clock for Asked {
         fn sleep(&mut self, d: Duration) {
@@ -300,9 +346,10 @@ pub fn backup_from_device(dev: &osd::Device, in_port: &str, out_port: Option<&st
         Some(port) => Some((port, crate::programs::dump_paced(dev, None, None, &mut asked).map_err(|e| anyhow!(e))?.concat())),
         None => None,
     };
-    // The reply timeout the description states bounds the wait for the answer.
-    let max = if asked.0.is_zero() { max } else { asked.0 };
-    let cap = capture(in_port, request.as_ref().map(|(p, b)| (*p, b.as_slice())), idle, max)?;
+    // The reply timeout the description states bounds the wait for the first message only; without one,
+    // or with no request sent, the first message has as long as the capture.
+    let first_reply = if asked.0.is_zero() || request.is_none() { max } else { asked.0 };
+    let cap = capture(in_port, request.as_ref().map(|(p, b)| (*p, b.as_slice())), Window { first_reply, idle, max })?;
     let messages = crate::programs::backup_filter(dev, &cap.messages);
     let bytes = messages.iter().map(Vec::len).sum();
     Ok(Capture { messages, bytes })

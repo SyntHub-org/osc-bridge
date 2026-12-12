@@ -94,3 +94,106 @@ fn syx_file_round_trips() {
     write_syx(&path, &msgs).unwrap();
     assert_eq!(read_syx(&path).unwrap(), msgs);
 }
+
+// ---- the wait of a capture: `collect` over a source with a virtual clock -------------
+
+/// A source that replays messages at given instants of a virtual clock; a wait that
+/// passes with nothing due advances the clock by the wait.
+struct Scripted {
+    now: Duration,
+    due: std::collections::VecDeque<(Duration, Vec<u8>)>,
+    /// Endless stream: one message every this long, when set.
+    every: Option<Duration>,
+}
+
+impl Scripted {
+    fn at(ms: &[u64]) -> Self {
+        let due = ms.iter().enumerate().map(|(i, t)| (Duration::from_millis(*t), vec![0xF0, i as u8, 0xF7])).collect();
+        Scripted { now: Duration::ZERO, due, every: None }
+    }
+    fn endless(every_ms: u64) -> Self {
+        Scripted { now: Duration::ZERO, due: Default::default(), every: Some(Duration::from_millis(every_ms)) }
+    }
+}
+
+impl Source for Scripted {
+    fn next(&mut self, within: Duration) -> Option<Vec<u8>> {
+        let upcoming = match self.every {
+            Some(e) => {
+                let k = self.now.as_nanos() / e.as_nanos() + 1;
+                Some((e * k as u32, vec![0xF0, 1, 0xF7]))
+            }
+            None => self.due.front().cloned(),
+        };
+        match upcoming {
+            Some((t, m)) if t <= self.now + within => {
+                self.now = t.max(self.now);
+                if self.every.is_none() {
+                    self.due.pop_front();
+                }
+                Some(m)
+            }
+            _ => {
+                self.now += within;
+                None
+            }
+        }
+    }
+    fn elapsed(&self) -> Duration {
+        self.now
+    }
+}
+
+fn window(first_reply: u64, idle: u64, max: u64) -> Window {
+    Window {
+        first_reply: Duration::from_millis(first_reply),
+        idle: Duration::from_millis(idle),
+        max: Duration::from_millis(max),
+    }
+}
+
+#[test]
+fn a_dump_lasting_longer_than_the_reply_timeout_is_captured_whole() {
+    let times: Vec<u64> = (0..50).map(|i| 40 + i * 20).collect();
+    let mut s = Scripted::at(&times);
+    let got = collect(&mut s, window(50, 100, 5000)).unwrap();
+    assert_eq!(got.len(), 50, "the capture lasted {:?}", s.elapsed());
+}
+
+#[test]
+fn a_dump_whose_first_message_comes_in_time_and_whose_rest_goes_past_the_reply_timeout_is_captured_whole() {
+    let mut s = Scripted::at(&[10, 90, 170, 350, 410]);
+    let got = collect(&mut s, window(50, 200, 5000)).unwrap();
+    assert_eq!(got.len(), 5);
+}
+
+#[test]
+fn a_capture_stops_after_the_idle_silence_following_the_last_message() {
+    let mut s = Scripted::at(&[10, 20, 30]);
+    let got = collect(&mut s, window(50, 100, 5000)).unwrap();
+    assert_eq!(got.len(), 3);
+    assert!(s.elapsed() >= Duration::from_millis(130) && s.elapsed() < Duration::from_millis(1000), "{:?}", s.elapsed());
+}
+
+#[test]
+fn a_dump_that_never_falls_silent_is_cut_at_the_maximum_duration_and_kept() {
+    let mut s = Scripted::endless(10);
+    let got = collect(&mut s, window(50, 100, 300)).unwrap();
+    assert!(s.elapsed() <= Duration::from_millis(300), "{:?}", s.elapsed());
+    assert!((25..=30).contains(&got.len()), "{}", got.len());
+}
+
+#[test]
+fn a_device_that_does_not_answer_within_the_reply_timeout_gives_an_error_naming_that_delay() {
+    let mut s = Scripted::at(&[]);
+    let e = collect(&mut s, window(70, 200, 9000)).unwrap_err();
+    assert!(e.contains("70"), "{e}");
+    assert!(s.elapsed() >= Duration::from_millis(70) && s.elapsed() < Duration::from_millis(200), "{:?}", s.elapsed());
+}
+
+#[test]
+fn a_first_message_arriving_after_the_reply_timeout_gives_the_same_error() {
+    let mut s = Scripted::at(&[80]);
+    let e = collect(&mut s, window(70, 200, 9000)).unwrap_err();
+    assert!(e.contains("70"), "{e}");
+}

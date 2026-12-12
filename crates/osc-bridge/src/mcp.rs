@@ -995,8 +995,9 @@ pub fn call_local(name: &str, args: &Value, opts: &McpOptions, index: &DeviceInd
             let out_port = args.get("out_port").and_then(Value::as_str).ok_or("missing out_port")?;
             let file = args.get("file").and_then(Value::as_str).ok_or("missing file")?;
             let target = match (args.get("bank"), args.get("number").and_then(Value::as_i64)) {
+                (Some(Value::Null), Some(_)) => return Err("bank: a bank name or number goes with the number; null names none".into()),
                 (Some(b), Some(n)) => Some((match b { Value::String(s) => s.clone(), v => v.to_string() }, n)),
-                (None, None) => None,
+                (None | Some(Value::Null), None) => None,
                 _ => return Err("bank and number go together: the place to write the sound".into()),
             };
             let dev = preset_device(index, wanted)?;
