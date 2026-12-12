@@ -68,8 +68,9 @@ osc-bridge starts; edit it with any text editor:
 # true: do not contact the server at all (drivers already cached only, nothing sent).
 offline = false
 
-# Devices kept private: their reports, fixes and trust lookups are not sent to the server.
-# This list does not hide a port from the relay (see "The hosted server and the relay").
+# Devices kept private: their reports, fixes and trust lookups are not sent to the server,
+# and `osc-bridge connect` keeps their ports from the relay, and those it cannot recognise;
+# `--private-port` keeps a port whatever its device (see "The hosted server and the relay").
 private = [
   "korg/minilogue",   # one driver (and the other variants of that device)
   "minilab3",         # a device by its OSC prefix
@@ -148,10 +149,25 @@ on the page, the *private* box next to it.
 
 On the command line, `osc-bridge connect --private-port <name>` keeps private
 every port whose name contains `<name>`: the service learns nothing of it — not
-its name, not its messages — and no agent reaches it through the relay. The
-`private` list of the settings file does not hide a port from the relay:
-`connect` announces it and carries its messages as long as `--private-port`
-does not cover it.
+its name, not its messages — and no agent reaches it through the relay.
+
+`connect` keeps the devices of the `private` list of the settings file private
+the same way. When the list is not empty, before it says anything of a port, it
+sends each output the universal Identity Request and recognises the device on
+this machine, with the drivers cached here; it asks the service nothing for
+that. A port is shared only when its identity reply or its USB ids recognise a
+device the list does not cover; in every other case it stays private, and the
+terminal says so. An entry of the list that covers no cached driver keeps every
+port private (the `--test-synth` synth apart) until you cache its driver with
+`osc-bridge inspect`, which asks the service for that name.
+
+The recognition has limits, and `--private-port` keeps such ports private:
+
+- it rests on the cached drivers: with an empty cache every port stays private;
+- with `vendor/*`, a device of that maker whose driver is missing may be taken
+  for another maker's device;
+- an instrument that does not answer the Identity Request, behind a MIDI
+  interface that is recognised, is not recognised itself.
 
 MIDI messages passing through the relay are never recorded,
 except a patch your agent captures to share as a preset (`share_preset`,

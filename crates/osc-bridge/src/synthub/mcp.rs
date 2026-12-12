@@ -448,12 +448,18 @@ pub fn print_detection(open: crate::midi_port::Opener, devices_dir: Option<&Path
     Ok(())
 }
 
+/// Whether the `private` list covers the driver of `id` and `slug`, under every name it goes by:
+/// an entry that leads to a driver of the same OSC prefix covers it too.
+pub(super) fn covers_card(index: &DeviceIndex, private: &[String], id: &str, slug: &str) -> bool {
+    Settings::covers(private, id, slug)
+        || private.iter().any(|p| index.find(p.trim_start_matches('/')).is_some_and(|e| e.slug == slug))
+}
+
 /// The driver a tool call is about, when the user keeps it private: the
 /// `device` argument, or the device of a submitted driver. A private id also
 /// covers the other variants of the same device (same slug).
 fn private_device(index: &DeviceIndex, private: &[String], args: &Value) -> Option<String> {
-    let covers = |id: &str, slug: &str| Settings::covers(private, id, slug)
-        || private.iter().any(|p| index.find(p).is_some_and(|e| e.slug == slug));
+    let covers = |id: &str, slug: &str| covers_card(index, private, id, slug);
     if let Some(wanted) = args.get("device").and_then(Value::as_str) {
         // Named as the private list names it, even when no driver of it is here.
         if covers(wanted, wanted) {

@@ -142,8 +142,9 @@ impl Settings {
 offline = {}
 
 # Devices kept private: their reports, fixes and trust lookups are not sent to
-# the server. This list does not hide a port from the relay: `osc-bridge connect`
-# announces it and carries its messages unless `--private-port` covers it.
+# the server. `osc-bridge connect` recognises each port's device on this machine
+# and keeps from the relay the ports of these devices, and those it cannot
+# recognise; `--private-port` keeps a port whatever its device.
 # Each entry is a catalogue id (\"korg/minilogue\"), a
 # OSC prefix for every variant of a device (\"minilogue\"), or a vendor (\"korg/*\").
 private = [

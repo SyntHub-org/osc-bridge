@@ -326,3 +326,93 @@ fn a_shared_port_is_played_and_asked_as_before_beside_a_private_one() {
     assert_eq!(door.on_frame(midi_out("Out A"), t0), vec![Effect::Send { port: "Out A".into(), data: vec![0xB0, 7, 100] }]);
     assert!(asks(&door.on_frame(confirm(1, vec![sysex(1)], 0), t0), 1));
 }
+
+// ---- ports kept private by the private list or by doubt ---------------------------------
+
+fn frames_text(frames: &[serde_json::Value]) -> String {
+    frames.iter().map(|f| f.to_string()).collect()
+}
+
+#[test]
+fn a_port_kept_private_is_named_in_no_frame_and_none_of_its_messages_leaves() {
+    let mut door = Door::new(true, &[]);
+    door.keep_private(&names(&["Secret Out", "Secret In"]));
+    let frames = frames_text(&door.announce(&names(&["Secret Out", "Out A"]), &names(&["Secret In", "In A"])));
+    assert!(frames.contains("Out A") && frames.contains("In A"), "{frames}");
+    assert!(!frames.contains("Secret"), "{frames}");
+    assert_eq!(door.midi_in("Secret In", &[0x90, 60, 1]), None);
+    assert!(door.midi_in("In A", &[0x90, 60, 1]).is_some());
+}
+
+#[test]
+fn a_request_naming_a_port_kept_private_sends_nothing_asks_nothing_and_a_confirm_is_refused() {
+    let mut door = Door::new(true, &[]);
+    door.keep_private(&names(&["Out A"]));
+    door.announce(&names(&["Out A", "Out B"]), &[]);
+    let t0 = Instant::now();
+    let note = vec![0x90, 60, 1];
+    assert_eq!(door.on_frame(ServerFrame::MidiOut { port: "Out A".into(), data: note.clone() }, t0),
+        vec![Effect::NoOutput { port: "Out A".into(), data: note }]);
+    assert_eq!(door.on_frame(confirm(1, vec![sysex(1)], 0), t0), vec![reply(1, false)]);
+    assert!(!door.asked());
+}
+
+#[test]
+fn a_port_is_kept_private_by_its_whole_name_and_not_by_a_part_of_it() {
+    let mut door = Door::new(true, &[]);
+    door.keep_private(&names(&["Synth"]));
+    let frames = frames_text(&door.announce(&names(&["Synth", "Synth 2"]), &[]));
+    assert!(frames.contains("Synth 2"), "{frames}");
+    assert!(door.midi_in("Synth 2", &[0x90, 60, 1]).is_some());
+}
+
+#[test]
+fn two_ports_of_one_name_are_both_kept_private() {
+    let mut door = Door::new(true, &[]);
+    door.keep_private(&names(&["Same"]));
+    let frames = frames_text(&door.announce(&names(&["Same", "Same"]), &names(&["Same", "Same"])));
+    assert!(!frames.contains("Same"), "{frames}");
+}
+
+#[test]
+fn what_a_new_recognition_keeps_replaces_what_the_one_before_kept() {
+    let mut door = Door::new(true, &[]);
+    door.keep_private(&names(&["Out A"]));
+    door.announce(&names(&["Out A", "Out B"]), &[]);
+    door.keep_private(&names(&["Out B"]));
+    let frames = frames_text(&door.announce(&names(&["Out A", "Out B"]), &[]));
+    assert!(frames.contains("Out A") && !frames.contains("Out B"), "{frames}");
+}
+
+#[test]
+fn the_private_port_fragments_still_apply_beside_the_ports_kept_private() {
+    let mut door = Door::new(true, &names(&["test"]));
+    door.keep_private(&names(&["Out A"]));
+    let frames = frames_text(&door.announce(&names(&["Out A", "Test Synth", "Out B"]), &[]));
+    assert!(frames.contains("Out B") && !frames.contains("Out A") && !frames.contains("Test Synth"), "{frames}");
+    door.keep_private(&[]);
+    let frames = frames_text(&door.announce(&names(&["Out A", "Test Synth"]), &[]));
+    assert!(frames.contains("Out A") && !frames.contains("Test Synth"), "{frames}");
+}
+
+#[test]
+fn a_waiting_confirm_for_a_port_the_new_announcement_keeps_private_is_refused_and_not_asked() {
+    let (mut door, t0) = (door(), Instant::now());
+    assert!(asks(&door.on_frame(confirm(1, vec![sysex(1)], 0), t0), 1));
+    let waiting = ServerFrame::Confirm { id: json!(2), port: "Out B".into(), messages: vec![sysex(2)], bytes: 4, gap_ms: 0, why: None };
+    assert!(door.on_frame(waiting, t0).is_empty());
+    door.keep_private(&names(&["Out B"]));
+    door.announce(&names(&["Out A", "Out B"]), &[]);
+    assert_eq!(door.on_answer(false, t0), vec![reply(1, false), reply(2, false)]);
+}
+
+#[test]
+fn a_yes_to_a_question_whose_port_became_private_while_it_waited_sends_nothing() {
+    let (mut door, t0) = (door(), Instant::now());
+    let asked = ServerFrame::Confirm { id: json!(1), port: "Out B".into(), messages: vec![sysex(1)], bytes: 4, gap_ms: 0, why: None };
+    assert!(asks(&door.on_frame(asked, t0), 1));
+    door.keep_private(&names(&["Out B"]));
+    door.announce(&names(&["Out A", "Out B"]), &[]);
+    assert_eq!(door.on_answer(true, t0), vec![reply(1, false)]);
+    assert_eq!(door.tick(after(t0, 5000)), Vec::<Effect>::new());
+}

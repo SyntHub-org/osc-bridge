@@ -20,7 +20,43 @@ use std::path::Path;
 pub fn no_reply() -> osc_bridge::runtime::ReplyTo {
     std::sync::Arc::new(|_, _| {})
 }
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+
+/// A stand-in for the relay, on a free local port, counting the connections that reach it. Each
+/// is closed at once, so a door that reaches the relay ends on an error.
+pub struct FakeRelay {
+    pub url: String,
+    stop: Arc<AtomicBool>,
+    serving: std::thread::JoinHandle<usize>,
+}
+
+impl FakeRelay {
+    pub fn start() -> Self {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("ws://{}/relay", listener.local_addr().unwrap());
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let serving = std::thread::spawn(move || {
+            let mut reached = 0;
+            while !stopped.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok(_) => reached += 1,
+                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
+                }
+            }
+            reached
+        });
+        Self { url, stop, serving }
+    }
+
+    /// Stops serving and says how many connections reached the relay.
+    pub fn stop(self) -> usize {
+        self.stop.store(true, Ordering::SeqCst);
+        self.serving.join().unwrap()
+    }
+}
 
 /// One request the fake server received.
 #[derive(Clone, Debug)]

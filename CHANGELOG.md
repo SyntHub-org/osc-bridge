@@ -26,8 +26,10 @@ is tracked explicitly under each release.
 - A `midi_out` or a `confirm` naming an output the last `ports` frame did not list, private or unplugged, sends
   nothing and asks nothing; the `confirm` is refused.
 - The `share` frame is `{"type":"share","enabled":bool}`: `private` is gone.
-- The `private` list of `settings.toml` does not hide a port from the relay; `PRIVACY.md` and the comments of that
-  file say so.
+- `osc-bridge connect` now keeps the devices of the `private` list of `settings.toml` private: with a list, it sends
+  each output the universal Identity Request and recognises each port's device from the cached drivers before saying
+  anything of the port. A port whose device the list covers, or that no identity reply or USB id recognises, is not
+  announced, and the terminal says why. An unreadable settings file refuses `connect`.
 
 ### Changed — Open Synth Descriptors is read by the published `osd` 0.7.0
 

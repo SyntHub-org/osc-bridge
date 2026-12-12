@@ -15,6 +15,9 @@
 //! Identity Request) arrives as a `confirm` request: the door asks in the
 //! terminal and sends it only if the person accepts.
 //!
+//! A device of the `private` list of the settings is recognised on this machine before anything is
+//! said of its port (`private` module); in doubt the port stays private.
+//!
 //! With `--test-synth`, the door also offers a virtual device, the catalogue's
 //! `examples/test_synth` driver (`TestSynth`), so everything can be tried
 //! without hardware.
@@ -65,12 +68,39 @@ fn port_names() -> Result<(Vec<String>, Vec<String>)> {
     Ok((output_ports(&out).into_iter().map(|(n, _)| n).collect(), input_ports(&inp).into_iter().map(|(n, _)| n).collect()))
 }
 
+/// Keep of `listed` the names that are there as many times as in `seen`.
+fn retain_seen<P>(listed: &mut Vec<(String, P)>, seen: &[String]) {
+    let names: Vec<String> = listed.iter().map(|(n, _)| n.clone()).collect();
+    let count = |all: &[String], name: &String| all.iter().filter(|n| *n == name).count();
+    listed.retain(|(name, _)| count(&names, name) == count(seen, name));
+}
+
+/// Open the ports the door may listen to: with a `private` list, recognise them first and keep
+/// from the service those the list covers or that cannot be told apart from them.
+fn open_recognised(private: &[String], test_synth: bool, door: &mut Door, incoming: &Sender<(String, Vec<u8>)>) -> Result<Ports> {
+    if private.is_empty() {
+        return open_ports(incoming, None);
+    }
+    let drivers = crate::synthub::online::cache_dir();
+    let found = private::recognise_ports(private, drivers.as_deref(), test_synth, &crate::midi_port::open_hardware)?;
+    for line in &found.kept.notices {
+        println!("{line}");
+    }
+    door.keep_private(&found.kept.ports);
+    open_ports(incoming, Some(&found.seen))
+}
+
 /// Open every port, each on its own; one that fails is said once, here, and the others go on.
-/// Each input forwards what it receives to `incoming`.
-fn open_ports(incoming: &Sender<(String, Vec<u8>)>) -> Result<Ports> {
+/// Each input forwards what it receives to `incoming`. With `seen`, the names of the outputs and
+/// of the inputs recognised, only those are opened: a name the system now lists another number of
+/// times is left for the next recognition.
+fn open_ports(incoming: &Sender<(String, Vec<u8>)>, seen: Option<&(Vec<String>, Vec<String>)>) -> Result<Ports> {
     let mut ports = Ports::default();
     let probe_out = MidiOutput::new(CLIENT)?;
-    let outs = output_ports(&probe_out);
+    let mut outs = output_ports(&probe_out);
+    if let Some((seen, _)) = seen {
+        retain_seen(&mut outs, seen);
+    }
     let out_names: Vec<String> = outs.iter().map(|(n, _)| n.clone()).collect();
     let opened = RefCell::new(Vec::new());
     let states = survey(&out_names, &[], &|id| {
@@ -85,7 +115,10 @@ fn open_ports(incoming: &Sender<(String, Vec<u8>)>) -> Result<Ports> {
     }
     ports.ids.0 = states.into_iter().map(|(id, _)| id).collect();
     let probe_in = MidiInput::new(CLIENT)?;
-    let ins = input_ports(&probe_in);
+    let mut ins = input_ports(&probe_in);
+    if let Some((_, seen)) = seen {
+        retain_seen(&mut ins, seen);
+    }
     let in_names: Vec<String> = ins.iter().map(|(n, _)| n.clone()).collect();
     let opened_in = RefCell::new(Vec::new());
     let states = survey(&[], &in_names, &|id| {
@@ -107,7 +140,10 @@ fn open_ports(incoming: &Sender<(String, Vec<u8>)>) -> Result<Ports> {
     Ok(ports)
 }
 
+mod private;
+
 pub use crate::midi_port::TEST_SYNTH_PORT;
+pub use private::{kept_private, Kept};
 
 /// A virtual synth for tests: answers the MIDI Identity Request as
 /// manufacturer 7D (reserved for non-commercial use), family 1, model 1,
@@ -218,6 +254,8 @@ fn set_read_timeout(ws: &WebSocket<MaybeTlsStream<TcpStream>>, t: Duration) -> R
 /// Connect this machine's MIDI ports to the relay at `server` until the
 /// connection closes or the process is stopped.
 pub fn run(server: &str, share: bool, test_synth: bool, private_ports: &[String]) -> Result<()> {
+    // Settings that cannot be read refuse the door before the relay hears of this machine.
+    let private = crate::synthub::online::read_settings()?.private;
     // One TLS crypto provider for the process (several may be compiled in).
     let _ = rustls::crypto::ring::default_provider().install_default();
     let file = crate::synthub::online::account_file();
@@ -256,9 +294,9 @@ pub fn run(server: &str, share: bool, test_synth: bool, private_ports: &[String]
     set_read_timeout(&ws, READ_TIMEOUT)?;
 
     let (in_tx, in_rx) = unbounded::<(String, Vec<u8>)>();
-    let mut ports = open_ports(&in_tx)?;
-    let typed = answers();
     let mut door = Door::new(share, private_ports);
+    let mut ports = open_recognised(&private, test_synth, &mut door, &in_tx)?;
+    let typed = answers();
     let mut auto = Auto::default();
     let mut announce = true;
     let mut synth = test_synth.then(TestSynth::default);
@@ -269,12 +307,17 @@ pub fn run(server: &str, share: bool, test_synth: bool, private_ports: &[String]
         };
     }
     loop {
-        if last_scan.elapsed() >= RESCAN {
+        // With a private list, a change of ports waits for the accepted request being sent.
+        if last_scan.elapsed() >= RESCAN && (private.is_empty() || !door.sending()) {
             last_scan = Instant::now();
             if let Ok((o, i)) = port_names() {
                 if ports_changed(&ports.ids.0, &PortId::list(&o)) || ports_changed(&ports.ids.1, &PortId::list(&i)) {
                     drop(ports);
-                    ports = open_ports(&in_tx)?;
+                    // What the closed ports left unread is dropped: their devices are to be recognised again.
+                    if !private.is_empty() {
+                        while in_rx.try_recv().is_ok() {}
+                    }
+                    ports = open_recognised(&private, test_synth, &mut door, &in_tx)?;
                     announce = true;
                 }
             }
@@ -287,9 +330,12 @@ pub fn run(server: &str, share: bool, test_synth: bool, private_ports: &[String]
                 ins.push(TEST_SYNTH_PORT.into());
             }
             println!("Devices: outputs [{}], inputs [{}]", outs.join(", "), ins.join(", "));
-            let private = private_port_names(outs.iter().chain(&ins), private_ports);
-            if !private.is_empty() {
-                println!("Private (never sent to the service): {}", private.join(", "));
+            let mut hidden = private_port_names(outs.iter().chain(&ins), private_ports);
+            hidden.extend(outs.iter().chain(&ins).filter(|n| door.private(n)).cloned());
+            hidden.sort();
+            hidden.dedup();
+            if !hidden.is_empty() {
+                println!("Private (never sent to the service): {}", hidden.join(", "));
             }
             for frame in door.announce(&outs, &ins) {
                 ws.send(Message::Text(frame.to_string().into()))?;
@@ -375,6 +421,8 @@ struct Batch {
 struct Door {
     share: bool,
     private_ports: Vec<String>,
+    /// The port names the `private` list keeps, as the last recognition found them.
+    kept: Vec<String>,
     /// The outputs of the last `ports` frame.
     outputs: Vec<String>,
     waiting: VecDeque<ServerFrame>,
@@ -384,13 +432,28 @@ struct Door {
 
 impl Door {
     fn new(share: bool, private_ports: &[String]) -> Self {
-        Self { share, private_ports: private_ports.to_vec(), outputs: Vec::new(), waiting: VecDeque::new(), asked: false, batch: None }
+        Self { share, private_ports: private_ports.to_vec(), kept: Vec::new(), outputs: Vec::new(), waiting: VecDeque::new(), asked: false, batch: None }
+    }
+
+    /// The ports the last recognition keeps private, whole names, beside `--private-port`.
+    fn keep_private(&mut self, ports: &[String]) {
+        self.kept = ports.to_vec();
+    }
+
+    /// Whether the service is to know nothing of this port.
+    fn private(&self, name: &str) -> bool {
+        is_private(name, &self.private_ports) || self.kept.iter().any(|k| k == name)
+    }
+
+    /// Whether an accepted request is being sent.
+    fn sending(&self) -> bool {
+        self.batch.is_some()
     }
 
     /// The frames telling the service of the ports the machine has now.
     fn announce(&mut self, outputs: &[String], inputs: &[String]) -> Vec<Value> {
         let shared = |names: &[String]| -> Vec<String> {
-            names.iter().filter(|n| !is_private(n, &self.private_ports)).cloned().collect()
+            names.iter().filter(|n| !self.private(n)).cloned().collect()
         };
         let (outputs, inputs) = (shared(outputs), shared(inputs));
         let frames = vec![ports_frame(&outputs, &inputs), share_frame(self.share)];
@@ -400,7 +463,7 @@ impl Door {
 
     /// The frame for a message received on `port`; none for a private port.
     fn midi_in(&self, port: &str, data: &[u8]) -> Option<Value> {
-        (!is_private(port, &self.private_ports)).then(|| midi_in_frame(port, data))
+        (!self.private(port)).then(|| midi_in_frame(port, data))
     }
 
     /// Whether a request is being asked of the person.
@@ -443,7 +506,8 @@ impl Door {
         self.asked = false;
         let Some(ServerFrame::Confirm { id, port, messages, gap_ms, .. }) = self.waiting.pop_front() else { return Vec::new() };
         let mut out = Vec::new();
-        if accepted {
+        // A port that has become private since the question takes nothing.
+        if accepted && self.outputs.contains(&port) {
             self.batch = Some(Batch { id, port, messages: messages.into(), gap: Duration::from_millis(gap_ms.min(2000)), next_at: now });
             out.extend(self.tick(now));
         } else {
@@ -471,12 +535,21 @@ impl Door {
         out
     }
 
-    /// Ask the request at the head of the line, when nothing is asked or being sent.
+    /// Ask the request at the head of the line, when nothing is asked or being sent. A request
+    /// whose port the last announcement no longer lists is refused, not asked.
     fn advance(&mut self) -> Vec<Effect> {
-        if self.asked || self.batch.is_some() { return Vec::new(); }
-        let Some(ServerFrame::Confirm { id, port, messages, bytes, why, .. }) = self.waiting.front() else { return Vec::new() };
-        self.asked = true;
-        vec![Effect::Ask { id: id.clone(), port: port.clone(), messages: messages.len(), bytes: *bytes, why: why.clone() }]
+        let mut out = Vec::new();
+        if self.asked || self.batch.is_some() { return out; }
+        while let Some(ServerFrame::Confirm { id, port, messages, bytes, why, .. }) = self.waiting.front() {
+            if self.outputs.contains(port) {
+                self.asked = true;
+                out.push(Effect::Ask { id: id.clone(), port: port.clone(), messages: messages.len(), bytes: *bytes, why: why.clone() });
+                break;
+            }
+            out.push(Effect::Reply { id: id.clone(), accepted: false });
+            self.waiting.pop_front();
+        }
+        out
     }
 }
 

@@ -217,7 +217,7 @@ fn unreadable_settings_refuse_detect_with_an_error_naming_the_file() {
 }
 
 #[test]
-fn the_settings_file_says_the_private_list_does_not_hide_a_port_from_the_relay() {
+fn the_settings_file_says_the_private_list_holds_at_the_relay_and_what_private_port_is_for() {
     let text = Settings::default().render();
     let comments = text.lines().filter_map(|l| l.strip_prefix('#')).map(str::trim).collect::<Vec<_>>().join(" ");
     assert!(comments.contains("relay") && comments.contains("--private-port"), "{text}");
