@@ -34,9 +34,9 @@ A question no step of the circuit settles goes up to the supervisor, with its ev
 
 ## Commands
 
-- `cargo build --release` builds the application; `cargo test --workspace -q` and `cargo clippy --workspace --all-targets -- -D warnings` cover every member of the workspace. The version, edition, licence, lints and shared dependencies live in the root `Cargo.toml` (`[workspace.package]`, `[workspace.lints]`, `[workspace.dependencies]`); a crate joins the workspace by being listed in its `members`.
+- `cargo build --release` builds the application. The version, edition, licence, lints and shared dependencies live in the root `Cargo.toml` (`[workspace.package]`, `[workspace.lints]`, `[workspace.dependencies]`); a crate joins the workspace by being listed in its `members`.
 - The tests make their temporary folders and files with `tempfile` (`common::temp` in `crates/osc-bridge/tests/`).
 - `python3 scripts/sync_version.py --check` keeps the published version mirrors equal (until the tools are Rust).
-- `npm test -- <paths>` and `npm run verifier` run the tests and the guards through the framework (nextest, clippy, cargo-deny); the dependencies' licences allowed are in `deny.toml`.
+- `npm test -- <paths>` runs the tests of the given paths, `npm run test:forcer -- <paths>` replays them for real, and `npm run verifier` runs the guards, the lint and the tests; no agent starts the test tool directly. The dependencies' licences allowed are in `deny.toml`.
 - Ticket prefix: `OB-`.
-- Push policy: each commit goes to main and is pushed; ask before rewriting history, deleting a branch, changing a CI that publishes a release, or acting outside the repository. Commits and texts sent to other projects carry no mention of AI.
+- Push policy: the circuit commits each ticket's lot, and the integration queue moves main forward and pushes it; ask before rewriting history, deleting a branch, changing a CI that publishes a release, or acting outside the repository. Commits sent to other projects, and texts sent to them, carry no mention of AI.
