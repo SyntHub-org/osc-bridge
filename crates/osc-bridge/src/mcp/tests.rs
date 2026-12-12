@@ -2,7 +2,7 @@ use super::*;
 
 /// An empty index — these handshake/dispatch tests don't touch devices.
 fn empty_index() -> DeviceIndex {
-    DeviceIndex { entries: Vec::new(), by_slug: HashMap::new() }
+    DeviceIndex::build(Path::new(""), neutral)
 }
 
 /// The drivers the tests read: a few of the catalogue's, and synthetic ones.
@@ -46,13 +46,15 @@ fn test_opts() -> McpOptions {
 #[test]
 fn a_lock_file_beside_a_kept_driver_is_never_taken_for_a_driver() {
     let dir = tempfile::Builder::new().prefix("osc-bridge-walk-").tempdir().unwrap();
-    std::fs::create_dir_all(dir.path().join("acme")).unwrap();
-    for name in ["box.json", "box.json.etag", "box.json.lock", "box.md", "box.md.lock"] {
+    write_card(&dir.path().join("acme/box.json"), Some("Acme"), "Box", "/box");
+    for name in ["box.json.etag", "box.json.lock", "box.md", "box.md.lock"] {
         std::fs::write(dir.path().join("acme").join(name), "x").unwrap();
     }
-    let mut seen = Vec::new();
-    walk_json(dir.path(), &mut |p| seen.push(p.file_name().unwrap().to_string_lossy().into_owned())).unwrap();
-    assert_eq!(seen, ["box.json"]);
+    let index = DeviceIndex::build(dir.path(), neutral);
+    assert_eq!(ids_of(&index), ["acme/box"]);
+    for name in ["acme/box.json", "acme/box.md"] {
+        assert!(index.driver(name, || "unknown".into()).is_err_and(|e| e == "unknown"), "{name}");
+    }
 }
 
 #[test]
@@ -1066,4 +1068,260 @@ fn the_local_server_offers_the_16_local_tools_whether_or_not_the_copy_is_linked(
     assert_eq!(named.len(), 16);
     assert!(tool_names(&test_opts()).iter().all(|n| named.contains(n)), "{named:?}");
     assert!(["take_sound", "load_preset", "get_trust", "report_result"].iter().all(|n| !named.contains(n)));
+}
+
+// ---- the index of a catalogue folder ----
+
+/// A minimal driver written at `path`, its folders made.
+fn write_card(path: &Path, vendor: Option<&str>, name: &str, prefix: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut device = json!({ "name": name, "osc_prefix": prefix });
+    if let Some(vendor) = vendor { device["vendor"] = json!(vendor); }
+    let card = json!({ "$schema": "https://w3id.org/osd/0.7/device.schema.json", "device": device,
+        "cc_params": { "channel": 0, "entries": [ { "osc": "/filter/cutoff", "ways": [ { "ctrlType": "cc", "ctrlIndex": [74] } ] } ] } });
+    std::fs::write(path, card.to_string()).unwrap();
+}
+
+/// The ids of the drivers of `index`, sorted.
+fn ids_of(index: &DeviceIndex) -> Vec<String> {
+    let mut ids: Vec<String> = index.entries.iter().map(|e| e.id.clone()).collect();
+    ids.sort();
+    ids
+}
+
+#[cfg(unix)]
+fn link(target: &Path, at: &Path) {
+    std::os::unix::fs::symlink(target, at).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_card_reached_also_through_a_loop_of_folder_links_is_indexed_once() {
+    // A link to the root, to the folder itself, and to the folder above.
+    for (at, to) in [("acme/back", ""), ("acme/here", "acme"), ("acme/deep/up", "acme")] {
+        let dir = tempfile::tempdir().unwrap();
+        write_card(&dir.path().join("acme/box.json"), Some("Acme"), "Box", "/box");
+        std::fs::create_dir_all(dir.path().join("acme/deep")).unwrap();
+        link(&dir.path().join(to), &dir.path().join(at));
+        assert_eq!(ids_of(&DeviceIndex::build(dir.path(), neutral)), ["acme/box"], "{at} -> {to}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn two_folders_linked_into_each_other_give_each_card_once() {
+    let dir = tempfile::tempdir().unwrap();
+    write_card(&dir.path().join("a/one.json"), None, "One", "/one");
+    write_card(&dir.path().join("b/two.json"), None, "Two", "/two");
+    link(&dir.path().join("b"), &dir.path().join("a/to_b"));
+    link(&dir.path().join("a"), &dir.path().join("b/to_a"));
+    let index = DeviceIndex::build(dir.path(), neutral);
+    let mut names: Vec<&str> = index.entries.iter().map(|e| e.name.as_str()).collect();
+    names.sort();
+    assert_eq!(names, ["One", "Two"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_folder_outside_any_loop_is_indexed() {
+    let outside = tempfile::tempdir().unwrap();
+    write_card(&outside.path().join("other.json"), Some("Other"), "Thing", "/thing");
+    let dir = tempfile::tempdir().unwrap();
+    write_card(&dir.path().join("acme/box.json"), Some("Acme"), "Box", "/box");
+    link(outside.path(), &dir.path().join("linked"));
+    link(dir.path(), &dir.path().join("acme/back"));
+    assert_eq!(ids_of(&DeviceIndex::build(dir.path(), neutral)), ["acme/box", "linked/other"]);
+}
+
+/// Two links back to their own folder double the paths at each level: a walk that follows them
+/// does not end. The wait is a guard far above the time of a walk that does.
+#[cfg(unix)]
+#[test]
+fn an_index_is_built_over_a_folder_holding_two_looping_links() {
+    let dir = tempfile::tempdir().unwrap();
+    write_card(&dir.path().join("acme/box.json"), Some("Acme"), "Box", "/box");
+    let loops = dir.path().join("loops");
+    std::fs::create_dir(&loops).unwrap();
+    link(&loops, &loops.join("a"));
+    link(&loops, &loops.join("b"));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let root = dir.path().to_path_buf();
+    std::thread::spawn(move || { let _ = tx.send(ids_of(&DeviceIndex::build(&root, neutral))); });
+    let ids = rx.recv_timeout(Duration::from_secs(30)).expect("the index is built");
+    assert_eq!(ids, ["acme/box"]);
+}
+
+#[test]
+fn a_name_that_is_the_id_of_a_refused_card_and_the_prefix_of_a_valid_one_leads_to_the_valid_one() {
+    for (refused, name, prefix) in [("box.json", "box", "/box"), ("acme/synth.json", "acme/synth", "/acme/synth")] {
+        let dir = tempfile::tempdir().unwrap();
+        write_card(&dir.path().join("zed/valid.json"), Some("Zed"), "Valid", prefix);
+        let broken = dir.path().join(refused);
+        std::fs::create_dir_all(broken.parent().unwrap()).unwrap();
+        std::fs::write(&broken, "{").unwrap();
+        let index = DeviceIndex::build(dir.path(), neutral);
+        assert_eq!(index.find(name).map(|e| e.id.as_str()), Some("zed/valid"), "{name}");
+        let routes = call_tool("list_routes", &json!({ "device": name }), &test_opts(), &index);
+        assert!(routes.is_ok(), "{name}: {routes:?}");
+    }
+}
+
+#[test]
+fn a_card_given_alone_has_its_vendor_and_name_as_id() {
+    for (vendor, name, id) in [
+        (Some("Bitwig"), "Bitwig Studio", "bitwig/bitwig-studio"),
+        (Some("Acme Audio"), "Box (mk II)", "acme-audio/box-mk-ii"),
+        (None, "Test Synth", "test-synth"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("some.file.fw-5.json");
+        write_card(&path, vendor, name, "/alone");
+        let index = DeviceIndex::build(&path, neutral);
+        assert_eq!(ids_of(&index), [id]);
+        assert_eq!(index.find(id).map(|e| e.path.as_path()), Some(path.as_path()));
+        assert_eq!(index.find("alone").map(|e| e.id.as_str()), Some(id));
+    }
+}
+
+#[test]
+fn a_refused_card_given_alone_is_told_its_fault_under_its_file_name() {
+    for (file, name) in [("broken.json", "broken"), ("box.vendor.fw-2.json", "box.vendor.fw-2")] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(file);
+        std::fs::write(&path, "{").unwrap();
+        let index = DeviceIndex::build(&path, neutral);
+        let err = call_tool("get_device_docs", &json!({ "device": name }), &test_opts(), &index).unwrap_err();
+        assert!(err.contains(&format!("the driver '{name}' is refused")), "{err}");
+    }
+}
+
+// ---- a line that is not JSON ----
+
+/// The lines a session writes for `input`, each request answered by its own method.
+fn session(input: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    run_session(input.as_bytes(), &mut out, |req| {
+        Ok(req.get("id").map(|id| json!({ "jsonrpc": "2.0", "id": id, "result": req["method"] })))
+    }).unwrap();
+    String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+}
+
+#[test]
+fn a_line_that_is_not_json_is_answered_with_a_parse_error_of_null_id_and_the_session_goes_on() {
+    for bad in ["not json", "{\"jsonrpc\":\"2.0\",\"id\":1", "{}{}", "'x'"] {
+        let replies = session(&format!("{bad}\n{}\n", json!({ "jsonrpc": "2.0", "id": 7, "method": "ping" })));
+        assert_eq!(replies.len(), 2, "{bad}: {replies:?}");
+        assert_eq!(replies[0]["jsonrpc"], "2.0");
+        assert_eq!(replies[0]["error"]["code"], -32700, "{bad}: {replies:?}");
+        assert!(replies[0]["error"]["message"].is_string(), "{replies:?}");
+        assert_eq!(replies[0].get("id"), Some(&Value::Null), "{replies:?}");
+        assert!(replies[0].get("result").is_none(), "{replies:?}");
+        assert_eq!(replies[1]["id"], 7);
+    }
+}
+
+#[test]
+fn a_blank_line_and_a_notification_get_no_reply() {
+    let input = format!("\n   \n{}\n", json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+    assert!(session(&input).is_empty());
+}
+
+// ---- the total delay of a request to the orchestrator ----
+
+/// An orchestrator that sends a link every 50 ms for three seconds, then the end of the list.
+fn talkative_orchestrator() -> SocketAddr {
+    let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let addr = sock.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 65536];
+        let Ok((_, from)) = sock.recv_from(&mut buf) else { return };
+        let say = |m: rosc::OscMessage| { let _ = sock.send_to(&rosc::encoder::encode(&rosc::OscPacket::Message(m)).unwrap(), from); };
+        for _ in 0..60 {
+            say(osc("/bridge/link/list/link", vec![ostr("/a"), ostr("/b")]));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        say(osc("/bridge/link/list/end", vec![]));
+    });
+    addr
+}
+
+#[test]
+fn a_request_to_an_orchestrator_that_keeps_replying_ends_at_its_total_delay_with_what_it_received() {
+    for tool in ["list_links", "get_status"] {
+        let addr = talkative_orchestrator();
+        let res = call_tool(tool, &json!({ "target": addr.to_string() }), &test_opts(), &empty_index()).unwrap();
+        let replies = res["structuredContent"]["replies"].as_array().unwrap();
+        assert!(!replies.is_empty(), "{tool}: {res}");
+        assert!(replies.iter().all(|r| r["addr"] != "/bridge/link/list/end"), "{tool}: {} replies", replies.len());
+    }
+}
+
+#[test]
+fn a_reply_that_arrives_within_the_total_delay_is_given() {
+    let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let addr = sock.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 65536];
+        let Ok((_, from)) = sock.recv_from(&mut buf) else { return };
+        std::thread::sleep(Duration::from_millis(150));
+        let m = rosc::OscPacket::Message(osc("/bridge/link/list/end", vec![]));
+        let _ = sock.send_to(&rosc::encoder::encode(&m).unwrap(), from);
+    });
+    let res = call_tool("list_links", &json!({ "target": addr.to_string() }), &test_opts(), &empty_index()).unwrap();
+    assert_eq!(res["structuredContent"]["replies"][0]["addr"], "/bridge/link/list/end", "{res}");
+}
+
+// ---- the run command of a card kept in a folder with a space ----
+
+/// The words a POSIX shell reads in `line`; a character it would expand or act on, left
+/// unquoted, fails the test.
+#[cfg(unix)]
+fn shell_words(line: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            ' ' => words.extend(word.take()),
+            '\'' => word.get_or_insert_default().extend(chars.by_ref().take_while(|&c| c != '\'')),
+            '"' => {
+                let w = word.get_or_insert_default();
+                while let Some(c) = chars.next() {
+                    match c {
+                        '"' => break,
+                        '\\' => w.extend(chars.next()),
+                        '$' | '`' => panic!("expanded inside double quotes: {line}"),
+                        c => w.push(c),
+                    }
+                }
+            }
+            '\\' => word.get_or_insert_default().extend(chars.next()),
+            '(' | ')' | '$' | '`' | ';' | '&' | '|' | '<' | '>' | '*' | '?' => panic!("unquoted {c}: {line}"),
+            c => word.get_or_insert_default().push(c),
+        }
+    }
+    words.extend(word);
+    words
+}
+
+#[cfg(unix)]
+#[test]
+fn the_run_command_of_a_card_whose_path_has_a_space_keeps_the_path_as_one_argument() {
+    use crate::capture::{Capture, FORMAT_VERSION};
+    let reply = crate::recognition::Identity { manufacturer: vec![0, 33, 9], family: 1, model: 1, version: [2, 0, 0, 0] }.reply();
+    let capture = Capture::parse(&json!({
+        "format_version": FORMAT_VERSION, "outputs": ["Box"], "inputs": ["Box"], "cards": "", "usbids": [], "clients": "",
+        "requests": [], "received": [{ "port": "Box", "bytes": reply, "ms": 5 }],
+    }).to_string()).unwrap();
+    for folder in ["my cards", "Program Files (x86)", "Jo's cards"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(folder).join("acme/box.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::copy(Path::new(FIXTURES).join("acme/box.vendor.fw-2.json"), &path).unwrap();
+        std::fs::copy(Path::new(FIXTURES).join("acme/_profile.json"), path.with_file_name("_profile.json")).unwrap();
+        let devices = detect_capture(&dir.path().join(folder), &capture, neutral).unwrap();
+        let command = devices[0]["run_command"].as_str().unwrap_or_else(|| panic!("no command: {devices:?}"));
+        assert_eq!(shell_words(command),
+            ["osc-bridge", "run", "--device", path.to_str().unwrap(), "--out-port", "0", "--in-port", "0"], "{command}");
+    }
 }

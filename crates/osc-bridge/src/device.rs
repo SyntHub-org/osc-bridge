@@ -97,6 +97,20 @@ fn place(path: &Path) -> Result<(PathBuf, String)> {
     Ok((root.to_path_buf(), format!("{maker}/{stem}")))
 }
 
+/// The files a driver given by its path is built from: itself, read where it is (a folder
+/// the catalogue would not list included), the others from the catalogue folder around it.
+struct Around<'a> {
+    id: &'a str,
+    file: &'a Path,
+    folder: Folder,
+}
+
+impl osd::Files for Around<'_> {
+    fn get(&self, id: &str) -> Option<String> {
+        if id == self.id { std::fs::read_to_string(self.file).ok() } else { self.folder.get(id) }
+    }
+}
+
 /// The driver at `path` as its firmware runs it: `osd` reads it, follows its
 /// shared MIDI and completes its blocks from the maker's profiles, in the
 /// catalogue folder around it. A driver `osd` refuses fails with `osd`'s
@@ -107,7 +121,7 @@ pub fn load<P: AsRef<Path>>(path: P) -> Result<Device> {
     if !p.is_file() {
         bail!("reading {}: no such file", p.display());
     }
-    let resolved = resolve(&id, &Folder(root)).map_err(anyhow::Error::from).with_context(|| p.display().to_string())?;
+    let resolved = resolve(&id, &Around { id: &id, file: p, folder: Folder(root) }).map_err(anyhow::Error::from).with_context(|| p.display().to_string())?;
     check_blocks(&resolved.device).map_err(|e| anyhow!("{}: {e}", p.display()))?;
     Ok(resolved.device)
 }

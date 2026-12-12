@@ -32,11 +32,11 @@
 
 use anyhow::Result;
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, Write};
 use std::net::{SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use osd::Device;
 
@@ -64,7 +64,8 @@ pub struct McpOptions {
 pub struct DeviceIndexEntry {
     pub path: PathBuf,
     /// Path under the catalogue root without `.json` (`korg/minilogue`),
-    /// the same id as the site's API.
+    /// the same id as the site's API. A driver file given alone: its vendor
+    /// and name (`bitwig/bitwig-studio`), its name without a vendor.
     pub id: String,
     pub slug: String,
     pub name: String,
@@ -90,6 +91,8 @@ pub struct DeviceIndex {
     /// What a name that is no listed id leads to: an OSC prefix to its entry; the
     /// id of a driver `osd` refuses to its file and `osd`'s fault, on one line.
     by_slug: HashMap<String, Result<usize, String>>,
+    /// The folders that could not be read, each with its cause.
+    unread: Vec<(PathBuf, String)>,
 }
 
 impl DeviceIndex {
@@ -101,10 +104,13 @@ impl DeviceIndex {
         let mut entries: Vec<DeviceIndexEntry> = Vec::new();
         let mut by_slug: HashMap<String, usize> = HashMap::new();
         let mut refused: Vec<(String, String)> = Vec::new();
-        let _ = walk_json(dir, &mut |path| {
+        let alone = dir.is_file();
+        let unread = walk_json(dir, &mut |path| {
             // A maker's profile is not a driver.
             if path.file_name().and_then(|f| f.to_str()).is_some_and(|f| f.starts_with('_')) { return; }
-            let id = path.strip_prefix(dir).unwrap_or(path).with_extension("").to_string_lossy().replace('\\', "/");
+            // A file given alone has no path under the folder: a refused one is named by its file.
+            let under = if alone { path.file_name().map_or(path, Path::new) } else { path.strip_prefix(dir).unwrap_or(path) };
+            let id = under.with_extension("").to_string_lossy().replace('\\', "/");
             // The file's own text (what it says of itself), and the driver
             // as its firmware runs it: the MIDI it shares, and so the sounds
             // it loads, come from `osd`'s resolution.
@@ -123,6 +129,7 @@ impl DeviceIndex {
                 }
             };
             let body = shared.as_ref().unwrap_or(&own);
+            let id = if alone { alone_id(&own, id) } else { id };
             let slug = own.device.osc_prefix.trim_start_matches('/').to_string();
             let source = own.sources.iter().flatten().next();
             let tier = source.map(source_tier).unwrap_or_else(|| "unknown".into());
@@ -155,8 +162,20 @@ impl DeviceIndex {
             });
         });
         let mut by_slug: HashMap<_, _> = by_slug.into_iter().map(|(slug, i)| (slug, Ok(i))).collect();
-        by_slug.extend(refused.into_iter().map(|(id, why)| (id, Err(why))));
-        Self { entries, by_slug }
+        // A refused id never takes the name that leads to a valid driver.
+        for (id, why) in refused {
+            by_slug.entry(id).or_insert(Err(why));
+        }
+        for (folder, cause) in &unread {
+            eprintln!("unread folder: {}: {cause}", folder.display());
+        }
+        Self { entries, by_slug, unread }
+    }
+
+    /// The folders of the catalogue that could not be read, each with its cause: their
+    /// drivers are not indexed. A folder that does not exist is not one of them.
+    pub fn unread(&self) -> &[(PathBuf, String)] {
+        &self.unread
     }
 
     /// Keeps why `osd` refuses the driver `name`, which is not among the files
@@ -190,6 +209,18 @@ impl DeviceIndex {
             Ok(i) => self.entries.get(*i),
             Err(_) => None,
         }
+    }
+}
+
+/// The id of a driver file given alone: `vendor/name`, each slugged, the name alone without
+/// a vendor; `file_id` when the name has no letter or digit.
+fn alone_id(own: &Device, file_id: String) -> String {
+    let name = slugify(&own.device.name, '-');
+    let vendor = own.device.vendor.as_deref().map(|v| slugify(v, '-')).unwrap_or_default();
+    match (vendor.is_empty(), name.is_empty()) {
+        (_, true) => file_id,
+        (true, false) => name,
+        (false, false) => format!("{vendor}/{name}"),
     }
 }
 
@@ -244,22 +275,27 @@ fn serve_in(opts: McpOptions, root: &Path, input: impl BufRead, out: impl Write,
 }
 
 /// A session over JSON-RPC lines: each line of `input` parsed and handed to `handle`, each reply
-/// written as a line of `out`. A line that does not parse is told on the standard error and skipped.
+/// written as a line of `out`. A line that does not parse is told on the standard error and answered
+/// with the parse error of JSON-RPC (-32700, a null id).
 pub fn run_session(input: impl BufRead, mut out: impl Write, mut handle: impl FnMut(&Value) -> Result<Option<Value>>) -> Result<()> {
-    for line in input.lines() {
+    for line in input.split(b'\n') {
         let line = match line {
-            Ok(l) if l.trim().is_empty() => continue,
+            Ok(l) if l.trim_ascii().is_empty() => continue,
             Ok(l) => l,
             Err(e) => { eprintln!("stdin err: {e}"); break; }
         };
-        let req: Value = match serde_json::from_str(&line) {
-            Ok(v) => v,
+        let reply = match serde_json::from_slice::<Value>(&line) {
+            Ok(req) => handle(&req)?,
             Err(e) => {
-                eprintln!("parse err: {e} on line: {line}");
-                continue;
+                eprintln!("parse err: {e} on line: {}", String::from_utf8_lossy(&line));
+                Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": null,
+                    "error": { "code": -32700, "message": format!("parse error: {e}") },
+                }))
             }
         };
-        if let Some(resp) = handle(&req)? {
+        if let Some(resp) = reply {
             let s = serde_json::to_string(&resp)?;
             writeln!(out, "{s}")?;
             out.flush()?;
@@ -1439,8 +1475,7 @@ fn detection_report(index: &DeviceIndex, answers: &[Value], by_file: bool, probe
             && !candidates[1..].iter().any(|o| has_strong(o) && (!offline || o["score"] == first["score"])))
             .and_then(|c| if by_file { c["file"].as_str() } else { c["device"].as_str() });
         let run_command = match (driver, d.out_index) {
-            (Some(driver), Some(out)) => Some(format!("osc-bridge run --device {driver} --out-port {out}{}",
-                d.in_index.map(|n| format!(" --in-port {n}")).unwrap_or_default())),
+            (Some(driver), Some(out)) => Some(run_command(driver, out, d.in_index, cfg!(windows))),
             _ => None,
         };
         let identity = d.identity.as_ref().or_else(|| group.iter().find_map(|&i| found[i].identity.as_ref()));
@@ -1995,18 +2030,23 @@ fn link_tool(name: &str, args: &Value, target: SocketAddr) -> Result<Value, Stri
     }
 }
 
+/// How long the replies of an orchestrator are waited for, in all.
+const REPLY_DELAY: Duration = Duration::from_millis(500);
+
 /// Send one control message to a running orchestrator and give every reply
-/// that arrives within 500 ms, or say that none did.
+/// that arrives within `REPLY_DELAY`, or say that none did.
 fn ask_orchestrator(addr: &str, osc_args: Vec<rosc::OscType>, target: SocketAddr) -> Result<Value, String> {
     use rosc::{OscMessage, OscPacket, encoder};
     let sock = UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
-    sock.set_read_timeout(Some(Duration::from_millis(500))).map_err(|e| e.to_string())?;
     let pkt = OscPacket::Message(OscMessage { addr: addr.into(), args: osc_args });
     let bytes = encoder::encode(&pkt).map_err(|e| format!("osc encode: {e:?}"))?;
     sock.send_to(&bytes, target).map_err(|e| e.to_string())?;
     let mut buf = [0u8; 65536];
     let mut replies: Vec<Value> = Vec::new();
-    while let Ok((n, _)) = sock.recv_from(&mut buf) {
+    let end = Instant::now() + REPLY_DELAY;
+    while let Some(left) = end.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()) {
+        sock.set_read_timeout(Some(left)).map_err(|e| e.to_string())?;
+        let Ok((n, _)) = sock.recv_from(&mut buf) else { break };
         if let Ok((_, pkt)) = rosc::decoder::decode_udp(&buf[..n]) {
             collect_messages(pkt, &mut replies);
         }
@@ -2015,7 +2055,7 @@ fn ask_orchestrator(addr: &str, osc_args: Vec<rosc::OscType>, target: SocketAddr
     let text = if replied {
         serde_json::to_string_pretty(&replies).unwrap_or_default()
     } else {
-        format!("No reply from {target} within 500 ms. Is osc-bridge running on that port?")
+        format!("No reply from {target} within {} ms. Is osc-bridge running on that port?", REPLY_DELAY.as_millis())
     };
     let structured = json!({ "target": target.to_string(), "replied": replied, "replies": replies });
     Ok(content_structured(&text, structured))
@@ -2083,24 +2123,80 @@ pub fn content_structured(text: &str, structured: Value) -> Value {
     })
 }
 
-/// Every `.json` file under `dir` (or `dir` itself when it is one).
-fn walk_json<F: FnMut(&Path)>(dir: &Path, f: &mut F) -> std::io::Result<()> {
+/// Every `.json` file under `dir` (or `dir` itself when it is one), each folder walked once:
+/// the folders of the tree first, then those its links lead to, so that a loop of links ends and
+/// a file is told under its own path. Gives the folders that could not be read, each with its
+/// cause; one that does not exist is not among them.
+fn walk_json<F: FnMut(&Path)>(dir: &Path, f: &mut F) -> Vec<(PathBuf, String)> {
+    let is_json = |path: &Path| path.extension().and_then(|s| s.to_str()) == Some("json");
+    let mut unread = Vec::new();
     if dir.is_file() {
-        if dir.extension().and_then(|s| s.to_str()) == Some("json") {
+        if is_json(dir) {
             f(dir);
         }
-        return Ok(());
+        return unread;
     }
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        if path.is_dir() {
-            walk_json(&path, f)?;
-        } else if path.extension().and_then(|s| s.to_str()) == Some("json") {
-            f(&path);
+    let mut folders = vec![dir.to_path_buf()];
+    let mut links = VecDeque::new();
+    let mut walked = HashSet::new();
+    while let Some(folder) = folders.pop().or_else(|| links.pop_front()) {
+        if !walked.insert(std::fs::canonicalize(&folder).unwrap_or_else(|_| folder.clone())) {
+            continue;
+        }
+        let listed = std::fs::read_dir(&folder).and_then(|entries| entries
+            .map(|entry| entry.and_then(|e| Ok((e.path(), e.file_type()?))))
+            .collect::<std::io::Result<Vec<_>>>());
+        let mut entries = match listed {
+            Ok(entries) => entries,
+            Err(e) => {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    unread.push((folder, e.to_string()));
+                }
+                continue;
+            }
+        };
+        // Of two links to one folder, the first by name gives the path.
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        for (path, kind) in entries {
+            if kind.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            if kind.is_symlink() {
+                match std::fs::metadata(&path) {
+                    Ok(target) if target.is_dir() => {
+                        links.push_back(path);
+                        continue;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && !is_json(&path) => {
+                        unread.push((path, e.to_string()));
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            if is_json(&path) {
+                f(&path);
+            }
         }
     }
-    Ok(())
+    unread
+}
+
+/// The command that runs `driver` (an id or a file) on these ports, as the shell of the system
+/// reads it: POSIX single quotes, or, for `windows`, the double quotes cmd and PowerShell both
+/// read. A driver with no character to protect is written bare.
+pub fn run_command(driver: &str, out_port: usize, in_port: Option<usize>, windows: bool) -> String {
+    let bare = |c: char| c.is_alphanumeric() || "_-./:".contains(c) || (windows && c == '\\');
+    let driver = if driver.chars().all(bare) {
+        driver.to_string()
+    } else if windows {
+        format!("\"{driver}\"")
+    } else {
+        format!("'{}'", driver.replace('\'', r"'\''"))
+    };
+    let in_port = in_port.map(|n| format!(" --in-port {n}")).unwrap_or_default();
+    format!("osc-bridge run --device {driver} --out-port {out_port}{in_port}")
 }
 
 mod roles;

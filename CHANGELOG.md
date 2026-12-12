@@ -11,6 +11,16 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+### Fixed — the catalogue index and the local MCP server
+
+- A folder of the catalogue that cannot be read is named with its cause on the standard error, and the other drivers are
+  indexed. A loop of folder links ends.
+- A refused driver no longer hides the valid one whose OSC prefix is its id. A driver file given alone has the id
+  `vendor/name` (`bitwig/bitwig-studio`), and is read in a hidden folder too.
+- A line that is not JSON is answered with the JSON-RPC error `-32700`.
+- A request to an orchestrator ends within 500 ms in all, not 500 ms after its last reply.
+- The `run` command a detection proposes quotes a path that holds a space.
+
 ### Fixed — the learn mode names the recognised card
 
 - The learn mode names the card it recognised, the one `detect` puts first, and not the better ranked firmware that
