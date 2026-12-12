@@ -32,10 +32,13 @@
 //!   (with `"known":{port: driver id}`, the devices the person recognised on
 //!   the page, when there are) whenever its ports change, `{"type":"midi_in","port","data":[bytes]}`
 //!   for each message a device sends, `confirm_reply`, and optionally
-//!   `{"type":"share","enabled":bool,"private":[port names]}` (default:
-//!   enabled, no port private): whether the device identities seen in the
-//!   session may be recorded for the catalogue, and the ports whose devices
-//!   the person keeps private (never recorded, whatever `enabled` says).
+//!   `{"type":"share","enabled":bool}` (default: enabled): whether the device
+//!   identities seen in the session may be recorded for the catalogue.
+//!
+//! A port the person keeps private stays on the door's side: no frame names it
+//! or carries its messages. A `midi_out` or a `confirm` naming an output that
+//! the last `ports` frame did not list, private or unplugged alike, sends
+//! nothing and asks nothing; the `confirm` is answered `accepted: false`.
 //!
 //! The door connects with `?user=<id>` to keep its account; an id the server
 //! did not issue gets a new account. A session lives as long as its socket.
@@ -111,8 +114,8 @@ pub fn ports_frame(outputs: &[String], inputs: &[String]) -> Value {
 }
 
 /// The door's sharing choice.
-pub fn share_frame(enabled: bool, private: &[String]) -> Value {
-    json!({ "type": "share", "enabled": enabled, "private": private })
+pub fn share_frame(enabled: bool) -> Value {
+    json!({ "type": "share", "enabled": enabled })
 }
 
 /// A message a device sent.

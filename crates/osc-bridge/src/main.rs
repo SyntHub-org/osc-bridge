@@ -76,8 +76,9 @@ enum Cmd {
         /// to try everything without hardware.
         #[arg(long)]
         test_synth: bool,
-        /// Keep the device on the ports whose name contains this private:
-        /// its identity is never recorded (repeatable).
+        /// Keep the ports whose name contains this private: the service never
+        /// learns of them, and no agent reaches them through the relay
+        /// (repeatable).
         #[arg(long = "private-port", value_name = "NAME")]
         private_ports: Vec<String>,
     },

@@ -119,7 +119,8 @@ const SETTINGS_HELP: &str = "\
 # server, one at a time, as other users and agents
 # fixed and confirmed them; your reports and fixes go to the server under an
 # anonymous account. MIDI ports and the traffic of your devices never leave
-# this machine.
+# this machine, except through the relay when you open it yourself
+# (`osc-bridge connect`).
 ";
 
 impl Settings {
@@ -140,8 +141,10 @@ impl Settings {
 # true: do not contact the server at all (drivers already cached only, nothing sent).
 offline = {}
 
-# Devices kept private: nothing about them is sent to the server (reports,
-# fixes, trust lookups). Each entry is a catalogue id (\"korg/minilogue\"), a
+# Devices kept private: their reports, fixes and trust lookups are not sent to
+# the server. This list does not hide a port from the relay: `osc-bridge connect`
+# announces it and carries its messages unless `--private-port` covers it.
+# Each entry is a catalogue id (\"korg/minilogue\"), a
 # OSC prefix for every variant of a device (\"minilogue\"), or a vendor (\"korg/*\").
 private = [
 {list}]

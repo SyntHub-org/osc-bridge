@@ -72,6 +72,15 @@ fn send(n: u8) -> Effect { Effect::Send { port: "Out A".into(), data: sysex(n) }
 
 fn reply(id: i64, accepted: bool) -> Effect { Effect::Reply { id: json!(id), accepted } }
 
+fn names(n: &[&str]) -> Vec<String> { n.iter().map(|s| s.to_string()).collect() }
+
+/// A door with no private port that has told the service of the outputs "Out A" and "Out B".
+fn door() -> Door {
+    let mut door = Door::new(true, &[]);
+    door.announce(&names(&["Out A", "Out B"]), &names(&["In A"]));
+    door
+}
+
 fn asks(effects: &[Effect], id: i64) -> bool {
     matches!(effects, [Effect::Ask { id: i, .. }] if *i == json!(id))
 }
@@ -80,7 +89,7 @@ fn after(t: Instant, ms: u64) -> Instant { t + Duration::from_millis(ms) }
 
 #[test]
 fn a_refused_batch_sends_nothing_and_the_service_gets_the_refusal() {
-    let (mut door, t0) = (Door::default(), Instant::now());
+    let (mut door, t0) = (door(), Instant::now());
     assert!(asks(&door.on_frame(confirm(1, vec![sysex(1), sysex(2)], 50), t0), 1));
     assert_eq!(door.on_answer(false, t0), vec![reply(1, false)]);
     assert!(door.tick(after(t0, 5000)).is_empty());
@@ -88,7 +97,7 @@ fn a_refused_batch_sends_nothing_and_the_service_gets_the_refusal() {
 
 #[test]
 fn an_accepted_batch_sends_every_message_in_order_a_gap_apart_then_the_service_gets_the_acceptance() {
-    let (mut door, t0) = (Door::default(), Instant::now());
+    let (mut door, t0) = (door(), Instant::now());
     door.on_frame(confirm(1, vec![sysex(1), sysex(2), sysex(3)], 50), t0);
     assert_eq!(door.on_answer(true, t0), vec![send(1)]);
     assert!(door.tick(after(t0, 49)).is_empty(), "the gap is not over");
@@ -100,14 +109,14 @@ fn an_accepted_batch_sends_every_message_in_order_a_gap_apart_then_the_service_g
 
 #[test]
 fn a_batch_of_one_message_is_answered_as_soon_as_it_is_sent() {
-    let (mut door, t0) = (Door::default(), Instant::now());
+    let (mut door, t0) = (door(), Instant::now());
     door.on_frame(confirm(1, vec![sysex(1)], 50), t0);
     assert_eq!(door.on_answer(true, t0), vec![send(1), reply(1, true)]);
 }
 
 #[test]
 fn the_gap_of_a_batch_is_bounded_to_two_seconds() {
-    let (mut door, t0) = (Door::default(), Instant::now());
+    let (mut door, t0) = (door(), Instant::now());
     door.on_frame(confirm(1, vec![sysex(1), sysex(2)], 60_000), t0);
     door.on_answer(true, t0);
     assert!(door.tick(after(t0, 1999)).is_empty());
@@ -116,7 +125,7 @@ fn the_gap_of_a_batch_is_bounded_to_two_seconds() {
 
 #[test]
 fn a_batch_with_no_gap_sends_all_its_messages_at_once() {
-    let (mut door, t0) = (Door::default(), Instant::now());
+    let (mut door, t0) = (door(), Instant::now());
     door.on_frame(confirm(1, vec![sysex(1), sysex(2), sysex(3)], 0), t0);
     let mut out = door.on_answer(true, t0);
     out.extend(door.tick(t0));
@@ -125,7 +134,7 @@ fn a_batch_with_no_gap_sends_all_its_messages_at_once() {
 
 #[test]
 fn a_confirm_received_during_a_batch_is_not_asked_before_the_batch_ends_then_it_is_asked_in_turn() {
-    let (mut door, t0) = (Door::default(), Instant::now());
+    let (mut door, t0) = (door(), Instant::now());
     door.on_frame(confirm(1, vec![sysex(1), sysex(2)], 50), t0);
     door.on_answer(true, t0);
     assert!(door.on_frame(confirm(2, vec![sysex(9)], 0), after(t0, 10)).is_empty(), "held, nothing asked or sent");
@@ -138,7 +147,7 @@ fn a_confirm_received_during_a_batch_is_not_asked_before_the_batch_ends_then_it_
 
 #[test]
 fn a_confirm_received_while_another_is_asked_waits_its_turn() {
-    let (mut door, t0) = (Door::default(), Instant::now());
+    let (mut door, t0) = (door(), Instant::now());
     assert!(asks(&door.on_frame(confirm(1, vec![sysex(1)], 0), t0), 1));
     assert!(door.on_frame(confirm(2, vec![sysex(2)], 0), t0).is_empty());
     let out = door.on_answer(false, t0);
@@ -148,7 +157,7 @@ fn a_confirm_received_while_another_is_asked_waits_its_turn() {
 
 #[test]
 fn the_agent_withdrawing_an_asked_request_removes_it_and_the_next_is_asked() {
-    let (mut door, t0) = (Door::default(), Instant::now());
+    let (mut door, t0) = (door(), Instant::now());
     door.on_frame(confirm(1, vec![sysex(1)], 0), t0);
     door.on_frame(confirm(2, vec![sysex(2)], 0), t0);
     let out = door.on_frame(ServerFrame::ConfirmCancel { id: json!(1) }, t0);
@@ -158,7 +167,7 @@ fn the_agent_withdrawing_an_asked_request_removes_it_and_the_next_is_asked() {
 
 #[test]
 fn withdrawing_a_request_still_held_removes_it_without_a_word() {
-    let (mut door, t0) = (Door::default(), Instant::now());
+    let (mut door, t0) = (door(), Instant::now());
     door.on_frame(confirm(1, vec![sysex(1), sysex(2)], 50), t0);
     door.on_answer(true, t0);
     door.on_frame(confirm(2, vec![sysex(9)], 0), t0);
@@ -168,7 +177,7 @@ fn withdrawing_a_request_still_held_removes_it_without_a_word() {
 
 #[test]
 fn withdrawing_a_batch_already_accepted_does_not_stop_its_sending() {
-    let (mut door, t0) = (Door::default(), Instant::now());
+    let (mut door, t0) = (door(), Instant::now());
     door.on_frame(confirm(1, vec![sysex(1), sysex(2)], 50), t0);
     door.on_answer(true, t0);
     assert!(door.on_frame(ServerFrame::ConfirmCancel { id: json!(1) }, after(t0, 10)).is_empty());
@@ -177,7 +186,7 @@ fn withdrawing_a_batch_already_accepted_does_not_stop_its_sending() {
 
 #[test]
 fn an_ordinary_midi_out_received_during_a_batch_is_sent_at_once() {
-    let (mut door, t0) = (Door::default(), Instant::now());
+    let (mut door, t0) = (door(), Instant::now());
     door.on_frame(confirm(1, vec![sysex(1), sysex(2)], 50), t0);
     door.on_answer(true, t0);
     let out = door.on_frame(ServerFrame::MidiOut { port: "Out B".into(), data: vec![0xB0, 7, 100] }, after(t0, 10));
@@ -186,7 +195,134 @@ fn an_ordinary_midi_out_received_during_a_batch_is_sent_at_once() {
 
 #[test]
 fn a_midi_out_that_needs_confirmation_is_not_sent_without_it() {
-    let (mut door, t0) = (Door::default(), Instant::now());
+    let (mut door, t0) = (door(), Instant::now());
     let out = door.on_frame(ServerFrame::MidiOut { port: "Out A".into(), data: sysex(1) }, t0);
     assert!(out.iter().all(|e| !matches!(e, Effect::Send { .. })), "{out:?}");
+}
+
+// ---- a port kept private, or not announced, never reaches the service nor is reached ------
+
+/// The names of the two ports of a device kept private by the fragment "secret".
+const SECRET: &str = "My Secret Synth MIDI 1";
+const OTHER_SECRET: &str = "secret pad";
+
+fn private_door(outputs: &[&str], inputs: &[&str]) -> (Door, Vec<serde_json::Value>) {
+    let mut door = Door::new(true, &names(&["SECRET"]));
+    let frames = door.announce(&names(outputs), &names(inputs));
+    (door, frames)
+}
+
+fn assert_names_no_private_port(frames: &[serde_json::Value]) {
+    for frame in frames {
+        assert!(!frame.to_string().to_lowercase().contains("secret"), "a private port reaches the service: {frame}");
+    }
+}
+
+fn midi_out(port: &str) -> ServerFrame {
+    ServerFrame::MidiOut { port: port.into(), data: vec![0xB0, 7, 100] }
+}
+
+fn confirm_on(port: &str, id: i64) -> ServerFrame {
+    ServerFrame::Confirm { id: json!(id), port: port.into(), messages: vec![sysex(1)], bytes: 4, gap_ms: 0, why: None }
+}
+
+/// Nothing sent to a device, nothing asked of the person.
+fn assert_neither_sent_nor_asked(effects: &[Effect]) {
+    assert!(!effects.iter().any(|e| matches!(e, Effect::Send { .. } | Effect::Ask { .. })), "{effects:?}");
+}
+
+fn assert_refused(effects: &[Effect], id: i64) {
+    assert_neither_sent_nor_asked(effects);
+    let replies: Vec<&Effect> = effects.iter().filter(|e| matches!(e, Effect::Reply { .. })).collect();
+    assert_eq!(replies, [&reply(id, false)], "{effects:?}");
+}
+
+#[test]
+fn the_frames_announcing_the_ports_name_the_shared_ones_only() {
+    let (_, frames) = private_door(&["Out A", SECRET, OTHER_SECRET, "Out B"], &[SECRET, "In A"]);
+    assert_eq!(frames, [
+        json!({ "type": "ports", "outputs": ["Out A", "Out B"], "inputs": ["In A"] }),
+        json!({ "type": "share", "enabled": true }),
+    ]);
+}
+
+#[test]
+fn a_door_whose_ports_are_all_private_announces_empty_lists() {
+    let mut door = Door::new(false, &names(&["secret"]));
+    assert_eq!(door.announce(&names(&[SECRET]), &names(&[OTHER_SECRET])), [
+        json!({ "type": "ports", "outputs": [], "inputs": [] }),
+        json!({ "type": "share", "enabled": false }),
+    ]);
+}
+
+#[test]
+fn a_message_from_a_private_port_is_not_sent_to_the_service_and_one_from_a_shared_port_is() {
+    let (door, _) = private_door(&["Out A"], &["In A", SECRET]);
+    assert_eq!(door.midi_in(SECRET, &[0x90, 60, 100]), None);
+    assert_eq!(door.midi_in(SECRET, &sysex(1)), None);
+    assert_eq!(door.midi_in("In A", &[0x90, 60, 100]), Some(json!({ "type": "midi_in", "port": "In A", "data": [144, 60, 100] })));
+}
+
+#[test]
+fn a_private_port_plugged_in_after_the_start_is_private_from_its_first_message() {
+    let (mut door, _) = private_door(&["Out A"], &["In A"]);
+    assert_eq!(door.midi_in(SECRET, &[0x90, 60, 100]), None, "heard before the ports are announced again");
+    let frames = door.announce(&names(&["Out A", SECRET]), &names(&["In A", SECRET]));
+    assert_names_no_private_port(&frames);
+    assert_eq!(frames[0], json!({ "type": "ports", "outputs": ["Out A"], "inputs": ["In A"] }));
+    assert_eq!(door.midi_in(SECRET, &[0x90, 60, 100]), None);
+    assert_neither_sent_nor_asked(&door.on_frame(midi_out(SECRET), Instant::now()));
+}
+
+#[test]
+fn a_midi_out_naming_a_private_or_unplugged_port_sends_nothing_and_asks_nothing() {
+    for port in [SECRET, "Never Plugged", "In A", ""] {
+        let (mut door, _) = private_door(&["Out A", SECRET], &["In A"]);
+        let effects = door.on_frame(midi_out(port), Instant::now());
+        assert_neither_sent_nor_asked(&effects);
+    }
+}
+
+#[test]
+fn a_confirm_naming_a_private_or_unplugged_port_is_refused_without_asking() {
+    for port in [SECRET, "Never Plugged", "In A", ""] {
+        let (mut door, t0) = (private_door(&["Out A", SECRET], &["In A"]).0, Instant::now());
+        assert_refused(&door.on_frame(confirm_on(port, 7), t0), 7);
+        assert!(door.on_answer(true, t0).is_empty(), "{port:?}: a late yes plays nothing");
+        assert!(door.tick(after(t0, 5000)).is_empty(), "{port:?}");
+    }
+}
+
+#[test]
+fn the_service_cannot_tell_a_private_port_from_an_unplugged_one() {
+    let (mut private, _) = private_door(&["Out A", SECRET], &[]);
+    let (mut absent, _) = private_door(&["Out A"], &[]);
+    let t0 = Instant::now();
+    assert_eq!(private.on_frame(confirm_on(SECRET, 7), t0), absent.on_frame(confirm_on(SECRET, 7), t0));
+}
+
+#[test]
+fn a_port_unplugged_since_the_last_announcement_is_refused() {
+    let mut door = door();
+    door.announce(&names(&["Out A"]), &[]);
+    let t0 = Instant::now();
+    assert_neither_sent_nor_asked(&door.on_frame(midi_out("Out B"), t0));
+    assert_refused(&door.on_frame(confirm_on("Out B", 3), t0), 3);
+}
+
+#[test]
+fn a_confirm_for_a_private_port_is_refused_at_once_while_another_request_is_asked() {
+    let (mut door, _) = private_door(&["Out A", SECRET], &[]);
+    let t0 = Instant::now();
+    assert!(asks(&door.on_frame(confirm(1, vec![sysex(1)], 0), t0), 1));
+    assert_refused(&door.on_frame(confirm_on(SECRET, 2), t0), 2);
+    assert_eq!(door.on_answer(true, t0), vec![send(1), reply(1, true)], "nothing asked for the refused one");
+}
+
+#[test]
+fn a_shared_port_is_played_and_asked_as_before_beside_a_private_one() {
+    let (mut door, _) = private_door(&["Out A", SECRET], &[]);
+    let t0 = Instant::now();
+    assert_eq!(door.on_frame(midi_out("Out A"), t0), vec![Effect::Send { port: "Out A".into(), data: vec![0xB0, 7, 100] }]);
+    assert!(asks(&door.on_frame(confirm(1, vec![sysex(1)], 0), t0), 1));
 }

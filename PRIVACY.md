@@ -1,6 +1,6 @@
 # Privacy Policy — osc-bridge
 
-_Last updated: 2026-12-01_
+_Last updated: 2026-12-12_
 
 osc-bridge drives your music hardware and software from your own machine.
 MIDI and OSC traffic to your devices never leaves your machine or local
@@ -68,7 +68,8 @@ osc-bridge starts; edit it with any text editor:
 # true: do not contact the server at all (drivers already cached only, nothing sent).
 offline = false
 
-# Devices kept private: nothing about them is sent to the server.
+# Devices kept private: their reports, fixes and trust lookups are not sent to the server.
+# This list does not hide a port from the relay (see "The hosted server and the relay").
 private = [
   "korg/minilogue",   # one driver (and the other variants of that device)
   "minilab3",         # a device by its OSC prefix
@@ -142,9 +143,17 @@ your account erases your subscriptions and all their marks.
 Through the relay (the `/connect` page or `osc-bridge connect`), the identity
 (model, firmware) of the devices your agent detects is recorded by default,
 to improve the catalogue. Untick *Share the identity of my devices* (or
-`osc-bridge connect --no-share`) to record none, or keep one device private —
-the *private* box next to it on the page, `--private-port <name>` on the
-command line. MIDI messages passing through the relay are never recorded,
+`osc-bridge connect --no-share`) to record none, or keep one device private:
+on the page, the *private* box next to it.
+
+On the command line, `osc-bridge connect --private-port <name>` keeps private
+every port whose name contains `<name>`: the service learns nothing of it — not
+its name, not its messages — and no agent reaches it through the relay. The
+`private` list of the settings file does not hide a port from the relay:
+`connect` announces it and carries its messages as long as `--private-port`
+does not cover it.
+
+MIDI messages passing through the relay are never recorded,
 except a patch your agent captures to share as a preset (`share_preset`,
 after asking you) — never from a device kept private.
 

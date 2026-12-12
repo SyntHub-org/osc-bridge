@@ -11,6 +11,16 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+### Changed — breaking: a port kept private never reaches the service through the relay
+
+- `osc-bridge connect --private-port <name>`: the service is no longer told of the port. Its name is in no frame,
+  its messages are not sent, and an agent can no longer play it (before, only its identity was not recorded).
+- A `midi_out` or a `confirm` naming an output the last `ports` frame did not list, private or unplugged, sends
+  nothing and asks nothing; the `confirm` is refused.
+- The `share` frame is `{"type":"share","enabled":bool}`: `private` is gone.
+- The `private` list of `settings.toml` does not hide a port from the relay; `PRIVACY.md` and the comments of that
+  file say so.
+
 ### Changed — the Windows binary is started under Wine before the release leaves
 
 - `scripts/release.sh` runs the cross-built Windows binary under Wine (version request, then a minimal offline MCP session) before the deposit; a binary that does not start blocks the release and nothing is deposited.

@@ -192,10 +192,15 @@ fn answers() -> crossbeam_channel::Receiver<Option<String>> {
     rx
 }
 
-/// The port names that contain one of the `--private-port` fragments.
+/// Whether `--private-port` keeps this port private: its name contains one of the fragments,
+/// case ignored. Read at the moment of each use, so a port plugged in later is private at once.
+fn is_private(name: &str, fragments: &[String]) -> bool {
+    fragments.iter().any(|f| name.to_lowercase().contains(&f.to_lowercase()))
+}
+
+/// The private ones among these port names, for the person's terminal.
 fn private_port_names<'a>(names: impl Iterator<Item = &'a String>, fragments: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = names.filter(|n| fragments.iter().any(|f| n.to_lowercase().contains(&f.to_lowercase())))
-        .cloned().collect();
+    let mut out: Vec<String> = names.filter(|n| is_private(n, fragments)).cloned().collect();
     out.sort();
     out.dedup();
     out
@@ -253,7 +258,7 @@ pub fn run(server: &str, share: bool, test_synth: bool, private_ports: &[String]
     let (in_tx, in_rx) = unbounded::<(String, Vec<u8>)>();
     let mut ports = open_ports(&in_tx)?;
     let typed = answers();
-    let mut door = Door::default();
+    let mut door = Door::new(share, private_ports);
     let mut auto = Auto::default();
     let mut announce = true;
     let mut synth = test_synth.then(TestSynth::default);
@@ -282,12 +287,13 @@ pub fn run(server: &str, share: bool, test_synth: bool, private_ports: &[String]
                 ins.push(TEST_SYNTH_PORT.into());
             }
             println!("Devices: outputs [{}], inputs [{}]", outs.join(", "), ins.join(", "));
-            ws.send(Message::Text(ports_frame(&outs, &ins).to_string().into()))?;
             let private = private_port_names(outs.iter().chain(&ins), private_ports);
             if !private.is_empty() {
-                println!("Private (identity never recorded): {}", private.join(", "));
+                println!("Private (never sent to the service): {}", private.join(", "));
             }
-            ws.send(Message::Text(share_frame(share, &private).to_string().into()))?;
+            for frame in door.announce(&outs, &ins) {
+                ws.send(Message::Text(frame.to_string().into()))?;
+            }
         }
         while let Ok(line) = typed.try_recv() {
             let word = line.as_deref().map(|l| l.trim().to_lowercase());
@@ -304,7 +310,9 @@ pub fn run(server: &str, share: bool, test_synth: bool, private_ports: &[String]
         }
         while let Ok((port, data)) = in_rx.try_recv() {
             println!("  <- {port}  {}", hex(&data));
-            ws.send(Message::Text(midi_in_frame(&port, &data).to_string().into()))?;
+            if let Some(frame) = door.midi_in(&port, &data) {
+                ws.send(Message::Text(frame.to_string().into()))?;
+            }
         }
         match ws.read() {
             Ok(Message::Text(t)) => {
@@ -345,6 +353,8 @@ enum Effect {
     Withdrawn,
     /// A message that needs the person's consent arrived as an ordinary one: nothing is sent.
     Unconfirmed { port: String, data: Vec<u8> },
+    /// A message for a port the service was not told of: nothing is sent.
+    NoOutput { port: String, data: Vec<u8> },
 }
 
 /// An accepted request being sent, one message after the other.
@@ -359,14 +369,40 @@ struct Batch {
 /// The state of the relay's requests, with no I/O: frames, answers and the clock go in,
 /// effects come out. A request waits its turn; the one accepted is sent a gap apart without
 /// blocking, so the other frames go on being read.
-#[derive(Default)]
+///
+/// The door also holds what the service may know of the ports: a private one is never named to
+/// it nor heard by it, and only an output of the last announcement can be reached.
 struct Door {
+    share: bool,
+    private_ports: Vec<String>,
+    /// The outputs of the last `ports` frame.
+    outputs: Vec<String>,
     waiting: VecDeque<ServerFrame>,
     asked: bool,
     batch: Option<Batch>,
 }
 
 impl Door {
+    fn new(share: bool, private_ports: &[String]) -> Self {
+        Self { share, private_ports: private_ports.to_vec(), outputs: Vec::new(), waiting: VecDeque::new(), asked: false, batch: None }
+    }
+
+    /// The frames telling the service of the ports the machine has now.
+    fn announce(&mut self, outputs: &[String], inputs: &[String]) -> Vec<Value> {
+        let shared = |names: &[String]| -> Vec<String> {
+            names.iter().filter(|n| !is_private(n, &self.private_ports)).cloned().collect()
+        };
+        let (outputs, inputs) = (shared(outputs), shared(inputs));
+        let frames = vec![ports_frame(&outputs, &inputs), share_frame(self.share)];
+        self.outputs = outputs;
+        frames
+    }
+
+    /// The frame for a message received on `port`; none for a private port.
+    fn midi_in(&self, port: &str, data: &[u8]) -> Option<Value> {
+        (!is_private(port, &self.private_ports)).then(|| midi_in_frame(port, data))
+    }
+
     /// Whether a request is being asked of the person.
     fn asked(&self) -> bool {
         self.asked
@@ -374,6 +410,10 @@ impl Door {
 
     fn on_frame(&mut self, frame: ServerFrame, _now: Instant) -> Vec<Effect> {
         match frame {
+            ServerFrame::MidiOut { port, data } if !self.outputs.contains(&port) => vec![Effect::NoOutput { port, data }],
+            ServerFrame::Confirm { id, port, .. } if !self.outputs.contains(&port) => {
+                vec![Effect::Reply { id, accepted: false }]
+            }
             ServerFrame::MidiOut { port, data } if needs_confirmation(&data) => vec![Effect::Unconfirmed { port, data }],
             ServerFrame::MidiOut { port, data } => vec![Effect::Send { port, data }],
             ServerFrame::Confirm { .. } => {
@@ -461,6 +501,7 @@ fn apply(effects: Vec<Effect>, door: &mut Door, auto: &mut Auto, ws: &mut WebSoc
             }
             Effect::Withdrawn => println!("  (the agent withdrew its request)"),
             Effect::Unconfirmed { port, data } => println!("  x  {port}  {}  (not confirmed)", hex(&data)),
+            Effect::NoOutput { port, data } => println!("  x  {port} (no such output)  {}", hex(&data)),
             Effect::Ask { port, messages, bytes, why, .. } => {
                 if auto.always || auto.nobody {
                     if auto.nobody && !auto.always { println!("  x  refused (no terminal to ask)"); }

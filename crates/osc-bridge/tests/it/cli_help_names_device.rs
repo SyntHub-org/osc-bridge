@@ -59,3 +59,9 @@ fn a_device_found_nowhere_is_named_device_without_slug() {
     assert!(err.contains("device"), "{err}");
     assert!(!err.contains("slug"), "{err}");
 }
+
+#[test]
+fn the_help_of_private_port_says_the_service_and_the_relay_never_reach_the_port() {
+    let help = text(&cli(&["connect", "--help"])).split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(help.contains("Keep the ports whose name contains this private: the service never learns of them, and no agent reaches them through the relay (repeatable)"), "{help}");
+}

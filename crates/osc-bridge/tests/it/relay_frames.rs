@@ -43,12 +43,12 @@ fn ports_frame_with_no_ports_keeps_both_lists() {
 
 #[test]
 fn share_frame_equals_its_reference_frame() {
-    assert_eq!(share_frame(true, &strings(&["Out B"])), reference()["share"]);
+    assert_eq!(share_frame(true), reference()["share"]);
 }
 
 #[test]
-fn share_frame_disabled_without_private_ports() {
-    assert_eq!(share_frame(false, &[]), json!({ "type": "share", "enabled": false, "private": [] }));
+fn share_frame_carries_only_whether_sharing_is_enabled() {
+    assert_eq!(share_frame(false), json!({ "type": "share", "enabled": false }));
 }
 
 #[test]
