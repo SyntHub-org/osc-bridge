@@ -139,6 +139,7 @@ The card an address returns is complete: it names no parent, and `osd` resolves 
 
 - **Safety**: every SysEx that may overwrite a device's memory is a consent request the caller must answer; only the identity request goes out without it.
 - **Faults**: each crate returns typed faults; nothing is reported only on standard error. The faults of a message return to the one who sent it.
+- **Replies of a read**: the device's reply to a read (`/<prefix>/param/get`) goes for 3 s to the one who asked, besides the declared clients; neither OSC nor a device's SysEx carries a request id, so the time window makes the link.
 - **Capabilities**: a card that needs Lua declares it; the core runs scripts in a sandbox with time and memory budgets.
 
 ## 8. Quality
