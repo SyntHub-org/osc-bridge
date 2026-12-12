@@ -1,0 +1,9 @@
+{
+  "name": "synth-core",
+  "private": true,
+  "scripts": {
+    "build": "cd ../.. && grillhouse construire crates/synth-core",
+    "test:unit": "cd ../.. && grillhouse tests-du-paquet crates/synth-core",
+    "typecheck": "cd ../.. && grillhouse typer crates/synth-core"
+  }
+}

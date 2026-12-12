@@ -13,6 +13,7 @@
 | `Session::consent` | `fn consent(&mut self, id: ConsentId, given: bool) -> Outputs` | the held messages, or nothing | — |
 | `recognise` | `fn recognise(replies: &[Reply], candidates: &[Arc<Device>]) -> Vec<Match>` | the devices that match, best first, with firmware | — |
 | `VirtualDevice` | `fn answer(&mut self, midi: MidiMessage) -> Vec<MidiMessage>` | what the described device would answer | — |
+| `Write` | a write fed by the host: `Write::start(descriptor, file, device) -> Result<Write, Fault>`, `Write::receive(reply, now) -> Outputs`, `Write::poll(now) -> Outputs`; protocols `midi-steps` (the steps, negative replies and retries of OSD 0.8), `midi-file-dump` | messages to send, the next time to wake at (the core does not sleep, R7), progress, the end | checksum, device, loader or revert mismatch, write refused or timed out |
 | `CoreMessage`, `MidiMessage`, `Outputs`, `Match`, `ConsentId` | typed values | — | — |
 | `Fault` | typed fault | — | — |
 
@@ -23,6 +24,7 @@
 - `OutOfRange` — an argument outside its declared range.
 - `ScriptBudget` — a script exceeded its time or memory budget.
 - `ScriptFault` — a script failed.
+- `ChecksumMismatch`, `DeviceNotTargeted`, `LoaderMismatch`, `RevertMismatch`, `WriteRefused`, `WriteTimeout` — for a write.
 
 ## The guard
 
@@ -33,9 +35,9 @@
 ## Consumers
 
 - `synth-io`: `MidiMessage`, `CoreMessage`
-- `osc-bridge`: `Device`, `Session`, `recognise`, `VirtualDevice`, `CoreMessage`, `MidiMessage`, `Outputs`, `Fault`
+- `osc-bridge`: `Device`, `Session`, `recognise`, `VirtualDevice`, `CoreMessage`, `MidiMessage`, `Outputs`, `Fault`, `Write`
 - the SyntHub service: `Device`, `Session`, `recognise`, `CoreMessage`, `MidiMessage`, `Outputs`, `Fault`
-- the SyntHub site: `Device`, `Session`, `recognise`, `VirtualDevice`, `MidiMessage`, `Outputs`
+- the SyntHub site: `Device`, `Session`, `recognise`, `VirtualDevice`, `MidiMessage`, `Outputs`, `Write`
 
 <!-- généré: début -->
 <!-- généré: fin -->

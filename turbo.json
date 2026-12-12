@@ -36,7 +36,8 @@
     },
     "//#grillhouse:gardes": {
       "dependsOn": [
-        "osc-bridge#build"
+        "osc-bridge#build",
+        "synth-core#build"
       ],
       "outputs": [],
       "env": [
@@ -45,7 +46,8 @@
     },
     "//#gardes": {
       "dependsOn": [
-        "osc-bridge#build"
+        "osc-bridge#build",
+        "synth-core#build"
       ],
       "outputs": [],
       "env": [

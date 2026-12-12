@@ -7,6 +7,10 @@ Une ligne par composant ; l'interface donne le détail.
 
 **Langage** : cargo (`crates/osc-bridge/docs/INTERFACE.md`)
 
+## synth-core — interface
+
+`synth-core` offers a device compiled from a resolved descriptor, and a session that takes inputs and returns outputs. (`crates/synth-core/docs/INTERFACE.md`)
+
 ## (racine) — osc-bridge as published — interface
 
 The repository publishes a program, an installer, a directory entry and crates. (`docs/INTERFACE.md`)

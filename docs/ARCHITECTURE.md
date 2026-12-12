@@ -42,7 +42,7 @@ flowchart TB
 
 | Crate | Responsibility | Owns | Calls | Language |
 |---|---|---|---|---|
-| `synth-core` | the session of a device: messages ↔ MIDI or OSC messages, replies, recognition (the request a card names and the reading of the reply), programs, the Lua capability, a virtual device that answers | the compiled device, the session state | `osd` | |
+| `synth-core` | the session of a device: messages ↔ MIDI or OSC messages, replies, recognition (the request a card names and the reading of the reply), programs, the Lua capability, a virtual device that answers, writing a file or a firmware into the device, its checks included | the compiled device, the session state | `osd` | cargo |
 | `synth-io` | carry core messages: MIDI 1 ports, MIDI 2, OSC over UDP, WebSocket, OSCQuery, output pacing | ports, sockets | `synth-core` (types) | |
 | `crates/osc-bridge` | the application and its library: the command line, the MCP server of the 16 local tools (stdio, HTTP with a token), the orchestrator of several devices with routes between them, the reading of a card from a file, a folder or a web address, the recognition of the plugged devices against the cards given, the dump and restore of sounds, and the putting of an export on a plugged device through its own MIDI port type | the configuration the person gives (options, `bridge.toml`) | both, and `osd-formats` for writing a card in other formats | cargo |
 
@@ -80,6 +80,7 @@ Two checks hold the frontier, and a lot that breaks one is refused before main.
 | compiled device | encodings, checksums and templates parsed | `synth-core` | the session | the session |
 | session | script state, dynamic routes, pending replies | `synth-core` | the application, the programs built on the core | while the device is connected |
 | core message | address and typed arguments, or a MIDI message | callers, `synth-io` | `synth-core` | one message |
+| write in progress | step, block, expected reply, retries | `synth-core` | the application, the SyntHub site | one write |
 
 Bytes stay bytes between crates; hexadecimal exists only at the edges a human or a client reads, written one way (upper case, spaced).
 
@@ -127,12 +128,32 @@ sequenceDiagram
 
 The card an address returns is complete: it names no parent, and `osd` resolves it alone. When the network does not answer, the application loads the copy it kept of that address.
 
+**A program writes a file or a firmware.**
+
+```mermaid
+sequenceDiagram
+  participant H as Host
+  participant C as synth-core
+  participant D as Device
+  H->>C: start (descriptor, file, device)
+  C-->>H: a write, or a typed fault
+  H->>C: poll (now)
+  C-->>H: messages to send, next time to wake at
+  H->>D: messages
+  D-->>H: reply
+  H->>C: receive (reply, now)
+  C-->>H: messages to send, progress, or the end
+```
+
+The host feeds the core, carries its messages and hands it back the replies and the time.
+
 ## 6. Runtime
 
 - The application runs on the person's machine or one they choose; the MCP server listens on stdio, or on HTTP with a token, local by default.
 - With cards given as files or folders the application opens no connection to the network; a card named by a web address is read when it loads, and the application keeps a copy of it, from which it starts again without the network. That copy holds only the cards the person named by an address: it is no cache of a service, and it carries no catalogue id and no short name.
 - A folder of cards is required to recognise the plugged devices and to serve agents: `detect` and `mcp` read the cards of the folder the person gives, and nothing else.
 - `synth-core` and `osd` compile to `wasm32-unknown-unknown`; `synth-io` and the application are native.
+- Compiled to WebAssembly, `synth-core` serves the firmware page of the SyntHub site.
 - Output to a device is paced by `synth-io`; nothing on the playing path waits on the network.
 
 ## 7. Cross-cutting concepts
@@ -151,6 +172,7 @@ The card an address returns is complete: it names no parent, and `osd` resolves 
 
 ## 9. Risks
 
+- The crate `synth-core` is born with writing, before the rest of the core epic.
 - The current code reaches this construction by steps. The internal split comes first: the link to the SyntHub service (its client, the relay door, the account, the privacy settings, the cache, the learn mode, the tools of the service) moves into one module of `crates/osc-bridge`, the dependencies that cross the frontier are inverted, and the behaviour of the binary stays the same; that module stays one module of the crate until the repository of the program is born, then leaves for it. `crates/osc-bridge/src/mcp.rs` and `crates/osc-bridge/src/runtime.rs` hold most of today's logic and split across the crates during the core epic.
 - A repository that takes the library at a tag reads modules that leave with the link; it follows at the tag where they leave. The SyntHub service reads such modules, so the link leaves the bridge after the repository of the program is born.
 - A card read from a web address is complete today; the address of a parent outside a folder waits for the OSD specification.
