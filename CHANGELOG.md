@@ -11,6 +11,22 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+### Fixed — a passing incident of the service costs no driver, account or session
+
+- A driver whose fetch met a passing fault is asked for again at the next call of the same MCP session; one fetched, or
+  definitively refused, is not. A driver one of whose files failed is not written to the cache. When its notes alone
+  fail, it is served, the notes already kept stay, and they are asked for again.
+- A detection answer without one entry per port is an error.
+- A preset or device identifier holding `/`, `?`, `#` or `%` stays one escaped segment of the request's path.
+- Every tool listed has an input schema, whatever the service publishes.
+- A linked MCP session ends within 3 seconds of its input closing, even when the service is silent, and writes nothing to
+  the account file after its end.
+- `connect` refuses a relay whose first message names no account, and leaves the kept account as it was.
+- A line typed at the terminal that is not UTF-8 is passed over: the next answer is still read.
+- The wait for a synth's reply that the service asks for is bounded at 5 seconds.
+- A recognition that fails no longer loses the synths found: `take_sound` names the port and the error. With no synth
+  found, the service's error is given.
+
 ### Fixed — the published links lead to the repository
 
 - The documentation and the package manifests name the public repository, https://gitlab.com/Roomi-Fields/osc-bridge, its work items

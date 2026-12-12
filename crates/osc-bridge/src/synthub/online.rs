@@ -352,6 +352,46 @@ fn keep(file: &Path, text: &str, etag: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+/// What the service definitively does not have: asking for it again gives the same answer.
+#[derive(Debug)]
+pub(crate) struct Absent(pub(crate) String);
+
+impl std::fmt::Display for Absent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Absent {}
+
+/// `s` as one segment of a URL path: every byte but the unreserved ones (RFC 3986 §2.3) is
+/// percent-encoded, and so are the dots of a dot segment.
+fn path_segment(s: &str) -> String {
+    let dot_segment = matches!(s, "." | "..");
+    s.bytes().map(|b| match b {
+        b'.' if dot_segment => "%2E".to_string(),
+        b if b.is_ascii_alphanumeric() || b"-._~".contains(&b) => char::from(b).to_string(),
+        b => format!("%{b:02X}"),
+    }).collect()
+}
+
+/// A driver written to the cache.
+pub(crate) struct Fetched {
+    pub(crate) path: PathBuf,
+    /// Why some of its notes could not be read, when so: the driver is kept, not yet whole.
+    pub(crate) notes_missing: Option<anyhow::Error>,
+}
+
+impl Fetched {
+    /// The driver's file, its missing notes said on standard error under `name`.
+    pub(crate) fn said(self, name: &str) -> PathBuf {
+        if let Some(e) = self.notes_missing {
+            eprintln!("{name}: {e:#}");
+        }
+        self.path
+    }
+}
+
 /// The files of the catalogue as `device::resolve` reclaims them, asked of the
 /// server one at a time and held in memory (`got`: the text, or none when the
 /// server does not have it). A failure other than "not there" is kept in
@@ -439,6 +479,8 @@ pub struct Online {
     delivering: std::sync::Mutex<()>,
     /// The account this client delivered, for when the file cannot be kept.
     delivered: std::sync::Mutex<Option<String>>,
+    /// Set by `close`: the account file is no longer written.
+    closed: std::sync::Mutex<bool>,
 }
 
 /// The sentence the person reads when the service answers 426: its own message (the `error` of a
@@ -471,11 +513,17 @@ impl Online {
             .build()
             .new_agent();
         Self { base: base.trim_end_matches('/').to_string(), agent, account_path, delivering: std::sync::Mutex::new(()),
-            delivered: std::sync::Mutex::new(None) }
+            delivered: std::sync::Mutex::new(None), closed: std::sync::Mutex::new(false) }
     }
 
     pub fn base(&self) -> &str {
         &self.base
+    }
+
+    /// Writes nothing to the account file from now on: a write under way ends first. A request
+    /// still running in the background keeps the account it is delivered to itself.
+    pub(crate) fn close(&self) {
+        *self.closed.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = true;
     }
 
     fn read_text(&self, mut resp: ureq::http::Response<ureq::Body>) -> Result<(u16, String)> {
@@ -660,7 +708,8 @@ impl Online {
         let id = v["id"].as_str().map(str::to_ascii_lowercase).filter(|id| status == 200 && is_user_id(id))
             .ok_or_else(|| failed(format!("HTTP {status}")))?;
         if let Ok(mut g) = self.delivered.lock() { *g = Some(id.clone()); }
-        if let Some(f) = &self.account_path {
+        let closed = self.closed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let (Some(f), false) = (&self.account_path, *closed) {
             if let Some(dir) = f.parent() { let _ = std::fs::create_dir_all(dir); }
             let _ = std::fs::write(f, &id);
         }
@@ -694,7 +743,7 @@ impl Online {
 
     /// Attach a preview (`audio` or `image`) to a preset the account shared.
     pub fn upload(&self, user: &str, preset: &str, kind: &str, bytes: &[u8]) -> Result<()> {
-        let path = format!("/u/{user}/v1/presets/{preset}/{kind}");
+        let path = format!("/u/{user}/v1/presets/{}/{kind}", path_segment(preset));
         let resp = self.send("PUT", &path, &[("Content-Type", "application/octet-stream")], Some(bytes))?;
         let (status, v) = self.read(resp)?;
         if status != 200 { bail!("{}", v["error"].as_str().unwrap_or("upload refused")); }
@@ -726,7 +775,7 @@ impl Online {
     /// `channel` when the librarian took it (`GET /v1/presets/<id>/messages`).
     pub fn preset_messages(&self, id: &str, channel: Option<i64>) -> Result<Value> {
         let query = channel.map(|c| format!("?channel={c}")).unwrap_or_default();
-        let (status, v) = self.get(&format!("/v1/presets/{id}/messages{query}"))?;
+        let (status, v) = self.get(&format!("/v1/presets/{}/messages{query}", path_segment(id)))?;
         if status != 200 { bail!("{}", v["error"].as_str().unwrap_or("no such preset")); }
         Ok(v)
     }
@@ -739,45 +788,59 @@ impl Online {
     /// and held in memory; they are written to the cache only once the
     /// resolution has succeeded. Each file already kept is downloaded again
     /// only when the server's copy changed (`fetch_text`). A driver `osd`
-    /// refuses, or the server no longer has, is an error, and the cache stays
-    /// as it was.
+    /// refuses, or the server no longer has, is an error, as is any file it is
+    /// built from that could not be read, and the cache stays as it was. Notes
+    /// that could not be read leave the driver kept, the notes already kept
+    /// with it, and are said on standard error.
     pub fn fetch_driver(&self, id: &str, cache: &Path) -> Result<PathBuf> {
-        self.fetch_driver_as(id, cache, &|_| Account::Presented)
+        let fetched = self.fetch_driver_parts(id, cache, &|_| Account::Presented)?;
+        Ok(fetched.said(id))
     }
 
-    /// `fetch_driver`, each file and its notes asked for under the account `account_of` gives it.
-    pub(crate) fn fetch_driver_as(&self, id: &str, cache: &Path, account_of: &dyn Fn(&str) -> Account) -> Result<PathBuf> {
+    /// `fetch_driver`, each file and its notes asked for under the account `account_of` gives it,
+    /// saying whether the notes are all there.
+    pub(crate) fn fetch_driver_parts(&self, id: &str, cache: &Path, account_of: &dyn Fn(&str) -> Account) -> Result<Fetched> {
         if !is_driver_id(id) { bail!("{id:?} is not a driver id (<maker>/<name>)"); }
         let files = Fetching { online: self, cache, got: Default::default(), accounts: Default::default(), account_of,
             failed: Default::default() };
-        let resolved = match crate::device::resolve(id, &files) {
+        let resolution = crate::device::resolve(id, &files);
+        // A file that failed leaves the driver incomplete, even when `osd` resolves it without.
+        if let Some(e) = files.failed.take() { return Err(e); }
+        let resolved = match resolution {
             Ok(r) => r,
             Err(fault) => {
-                if let Some(e) = files.failed.take() { return Err(e); }
                 if files.got.borrow().get(id).is_some_and(Option::is_none) {
-                    bail!("the SyntHub catalogue has no driver {id}");
+                    return Err(Absent(format!("the SyntHub catalogue has no driver {id}")).into());
                 }
                 return Err(anyhow::Error::from(fault).context(format!("driver {id} from the server")));
             }
         };
+        let mut notes_missing = None;
         for file in &resolved.files {
             let path = driver_path(cache, file);
             if let Some(Some(got)) = files.got.borrow().get(file) {
                 if got.fresh { keep(&path, &got.text, got.etag.as_deref())?; }
             }
             if !file.split_once('/').is_some_and(|(_, f)| f.starts_with("_profile")) {
-                let notes = path.with_extension("md");
-                match self.fetch_kept(files.account(file), &format!("/api/v1/devices/{file}.md"), &notes, |_| Ok(()))? {
-                    (200 | 304, Some(_)) => {}
-                    (404, _) => {
-                        let _ = std::fs::remove_file(&notes);
-                        let _ = std::fs::remove_file(etag_path(&notes));
-                    }
-                    (s, _) => bail!("notes of {file}: HTTP {s}"),
+                if let Err(e) = self.fetch_notes(files.account(file), file, &path.with_extension("md")) {
+                    notes_missing.get_or_insert(e);
                 }
             }
         }
-        Ok(driver_path(cache, id))
+        Ok(Fetched { path: driver_path(cache, id), notes_missing })
+    }
+
+    /// The notes of driver `file`, kept in `notes`; removed when the server has none.
+    fn fetch_notes(&self, account: Account, file: &str, notes: &Path) -> Result<()> {
+        match self.fetch_kept(account, &format!("/api/v1/devices/{file}.md"), notes, |_| Ok(()))? {
+            (200 | 304, Some(_)) => {}
+            (404, _) => {
+                let _ = std::fs::remove_file(notes);
+                let _ = std::fs::remove_file(etag_path(notes));
+            }
+            (s, _) => bail!("notes of {file}: HTTP {s}"),
+        }
+        Ok(())
     }
 
     /// The variants of a device, by one of its ids or its slug, best first
@@ -788,7 +851,9 @@ impl Online {
 
     /// `variants`, under the account or without it.
     pub(crate) fn variants_as(&self, account: Account, id_or_slug: &str) -> Result<Value> {
-        let resp = self.send_as(account, "GET", &format!("/v1/devices/{id_or_slug}"), &[], None)?;
+        // A driver id is two segments of the path; anything else is one.
+        let named = if is_driver_id(id_or_slug) { id_or_slug.to_string() } else { path_segment(id_or_slug) };
+        let resp = self.send_as(account, "GET", &format!("/v1/devices/{named}"), &[], None)?;
         let (status, v) = self.read(resp)?;
         match status {
             200 => Ok(v),
@@ -820,13 +885,18 @@ impl Online {
     /// The drivers matching MIDI ports found on this machine
     /// (`POST /v1/detect`): `ports` is `[{ "port", "replies_hex": [...] }]`
     /// (the SysEx each device sent back while detected), the answer
-    /// `{ "ports": [{ "port", "devices": [...] }] }` in the same order.
+    /// `{ "ports": [{ "port", "devices": [...] }] }` in the same order. An answer
+    /// without one entry per port asked is an error.
     pub fn detect(&self, ports: &[Value]) -> Result<Vec<Value>> {
         let mut out = Vec::new();
         for batch in ports.chunks(PORTS_PER_REQUEST) {
             let (status, v) = self.post("/v1/detect", &json!({ "ports": batch }))?;
             if status != 200 { bail!("{}", v["error"].as_str().map(str::to_string).unwrap_or_else(|| format!("detect: HTTP {status}"))); }
-            out.extend(v["ports"].as_array().cloned().unwrap_or_default());
+            let said = v["ports"].as_array().cloned().unwrap_or_default();
+            if said.len() != batch.len() {
+                bail!("detect: the service answered {} entries for {} ports", said.len(), batch.len());
+            }
+            out.extend(said);
         }
         Ok(out)
     }
@@ -851,7 +921,6 @@ impl Online {
         for (entry, _) in entries.iter().zip(again).filter(|(_, again)| *again) {
             let own: Vec<Value> = entry.iter().map(|&i| ports[i].clone()).collect();
             let mut said = self.detect(&own)?.into_iter();
-            answers.resize(ports.len(), Value::Null);
             for &i in entry { answers[i] = said.next().unwrap_or_default(); }
         }
         Ok(answers)

@@ -102,9 +102,26 @@ fn messages_of(hexes: &str) -> Result<Vec<Vec<u8>>, String> {
     crate::librarian::parse_hex(hexes).map(|b| crate::librarian::split_sysex(&b)).map_err(|e| e.to_string())
 }
 
-/// The synths answering on `port` (every port if None), among those the
-/// librarian lists (`lib`, as `GET /v1/librarian` gives it).
+/// The longest wait for the replies to the detect messages, whatever the service asks for.
+const MAX_DETECT_WAIT_MS: u64 = 5_000;
+
+/// What a search of the ports gave.
+#[derive(Debug)]
+pub(crate) struct Search {
+    pub(crate) found: Vec<Found>,
+    /// The ports with a reply the librarian failed to recognise, each with its error.
+    pub(crate) unrecognised: Vec<(String, String)>,
+}
+
+/// The synths answering on `port` (every port if None), as `search` finds them.
 pub fn find(midi: &mut dyn Midi, lib: &Value, ask: Ask, port: Option<&str>) -> Result<Vec<Found>, String> {
+    search(midi, lib, ask, port).map(|s| s.found)
+}
+
+/// Search `port` (every port if None) for the synths the librarian lists (`lib`, as
+/// `GET /v1/librarian` gives it). A recognition that fails does not end the search; it is its
+/// error when no synth is found.
+pub(crate) fn search(midi: &mut dyn Midi, lib: &Value, ask: Ask, port: Option<&str>) -> Result<Search, String> {
     let all = midi.outputs();
     let outs = outputs_named(all, port);
     if outs.is_empty() {
@@ -117,6 +134,7 @@ pub fn find(midi: &mut dyn Midi, lib: &Value, ask: Ask, port: Option<&str>) -> R
     let mut found: Vec<Found> = Vec::new();
     let mut firmware: HashMap<String, String> = HashMap::new();
     let mut seen: HashSet<String> = HashSet::new();
+    let mut unrecognised: Vec<(String, String)> = Vec::new();
     // A port given by the user gets every synth's messages at once.
     let rounds: &[u8] = match (port, midi.searches_everywhere()) {
         (Some(_), _) => &[0],
@@ -136,7 +154,7 @@ pub fn find(midi: &mut dyn Midi, lib: &Value, ask: Ask, port: Option<&str>) -> R
                         if !batch.contains(&m) { batch.push(m); }
                     }
                 }
-                wait = wait.max(s["detect_wait_ms"].as_u64().unwrap_or(200));
+                wait = wait.max(s["detect_wait_ms"].as_u64().unwrap_or(200).min(MAX_DETECT_WAIT_MS));
             }
             if round != 2 { batch.push(crate::recognition::IDENTITY_REQUEST.to_vec()); }
             if !batch.is_empty() {
@@ -147,7 +165,13 @@ pub fn find(midi: &mut dyn Midi, lib: &Value, ask: Ask, port: Option<&str>) -> R
             if let Some(fw) = firmware_of(&m) { firmware.insert(out.clone(), fw); }
             let reply = hex(&m);
             if !seen.insert(format!("{out}|{reply}")) || seen.len() > 40 { continue; }
-            let r = ask("recognize", &json!({ "message": reply }))?;
+            let r = match ask("recognize", &json!({ "message": reply })) {
+                Ok(r) => r,
+                Err(e) => {
+                    if !unrecognised.iter().any(|(p, _)| *p == out) { unrecognised.push((out, e)); }
+                    continue;
+                }
+            };
             for f in r["found"].as_array().into_iter().flatten() {
                 let synth = f["synth"].as_str().unwrap_or_default().to_string();
                 // One unit answering on several of its ports sends the same
@@ -166,7 +190,10 @@ pub fn find(midi: &mut dyn Midi, lib: &Value, ask: Ask, port: Option<&str>) -> R
         if !found.is_empty() { break; }
     }
     for f in &mut found { f.firmware = firmware.get(&f.port).cloned(); }
-    Ok(found)
+    match unrecognised.first() {
+        Some((_, e)) if found.is_empty() => Err(e.clone()),
+        _ => Ok(Search { found, unrecognised }),
+    }
 }
 
 /// Ask `f` for its sound: the one it is playing, or `program` (from 0).

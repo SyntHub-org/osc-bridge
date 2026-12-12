@@ -23,6 +23,7 @@
 //! without hardware.
 
 use anyhow::{anyhow, Context, Result};
+use std::io::BufRead;
 use crossbeam_channel::{unbounded, Sender};
 use serde_json::Value;
 use midir::{Ignore, MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
@@ -219,10 +220,20 @@ fn deliver(ports: &mut Ports, incoming: &Sender<(String, Vec<u8>)>, synth: &mut 
 /// The person's answers, one line each; `None` once the terminal is closed
 /// (nobody left to ask: every request is refused).
 fn answers() -> crossbeam_channel::Receiver<Option<String>> {
+    answers_from(std::io::BufReader::new(std::io::stdin()))
+}
+
+/// `answers` read from `input`. A line that is not UTF-8 is no answer: it is passed over.
+fn answers_from(input: impl BufRead + Send + 'static) -> crossbeam_channel::Receiver<Option<String>> {
     let (tx, rx) = unbounded();
     std::thread::spawn(move || {
-        for line in std::io::stdin().lines() {
-            if tx.send(line.ok()).is_err() { return; }
+        for line in input.lines() {
+            let line = match line {
+                Ok(line) => line,
+                Err(e) if e.kind() == std::io::ErrorKind::InvalidData => continue,
+                Err(_) => break,
+            };
+            if tx.send(Some(line)).is_err() { return; }
         }
         let _ = tx.send(None);
     });
@@ -275,8 +286,8 @@ pub fn run(server: &str, share: bool, test_synth: bool, private_ports: &[String]
     };
     let (code, user) = match hello {
         Some(ServerFrame::Error { error }) => return Err(anyhow!("relay: {error}")),
-        Some(ServerFrame::Hello { code, user }) => (code, user),
-        _ => ("?".to_string(), String::new()),
+        Some(ServerFrame::Hello { code, user }) if crate::synthub::online::is_user_id(&user) => (code, user),
+        _ => return Err(anyhow!("the relay's first message names no account: the door is not opened")),
     };
     let (code, user) = (code.as_str(), user.as_str());
     if let Some(f) = &file {

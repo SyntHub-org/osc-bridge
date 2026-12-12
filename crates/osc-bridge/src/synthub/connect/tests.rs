@@ -416,3 +416,33 @@ fn a_yes_to_a_question_whose_port_became_private_while_it_waited_sends_nothing()
     assert_eq!(door.on_answer(true, t0), vec![reply(1, false)]);
     assert_eq!(door.tick(after(t0, 5000)), Vec::<Effect>::new());
 }
+
+// ---- the person's terminal ---------------------------------------------------------------
+
+/// Every answer `answers_from` reads of `typed`, up to the closed terminal.
+fn read_answers(typed: &'static [u8]) -> Vec<String> {
+    let answers = answers_from(typed);
+    let mut read = Vec::new();
+    while let Some(line) = answers.recv_timeout(Duration::from_secs(20)).expect("an answer, or the terminal closed") {
+        read.push(line);
+    }
+    read
+}
+
+#[test]
+fn an_answer_typed_after_a_line_that_is_not_utf_8_is_still_read() {
+    for typed in [&b"\xff\xfe\ny\n"[..], b"caf\xe9\ny\n", b"\xff\n\xff\ny\n"] {
+        let read = read_answers(typed);
+        assert_eq!(read.last().map(String::as_str), Some("y"), "{typed:?}: {read:?}");
+    }
+}
+
+#[test]
+fn a_line_that_is_not_utf_8_accepts_nothing() {
+    for typed in [&b"y\xff\nn\n"[..], b"\xffa\nn\n", b"always\xfe\nn\n"] {
+        let read = read_answers(typed);
+        assert_eq!(read.last().map(String::as_str), Some("n"), "{typed:?}: {read:?}");
+        let accepting = read.iter().map(|l| l.trim().to_lowercase()).any(|l| matches!(l.as_str(), "y" | "yes" | "a" | "always"));
+        assert!(!accepting, "{typed:?}: {read:?}");
+    }
+}

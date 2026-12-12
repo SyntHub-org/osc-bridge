@@ -16,7 +16,7 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::online::{Account, NoSuchDevice, Online, RefusedWithoutAccount, Settings, FORWARDED_TOOLS};
+use super::online::{Absent, Account, NoSuchDevice, Online, RefusedWithoutAccount, Settings, FORWARDED_TOOLS};
 use super::service_tools;
 use super::connect::{kept_said, why_kept};
 use super::learn::{learn_shared_matches, learn_tool, share_learned, Learned, Share, Unit};
@@ -125,14 +125,21 @@ const LINKED_INSTRUCTIONS: &str = "osc-bridge with the SyntHub catalogue of MIDI
     firmware. After testing a driver on the real device, call report_result with the firmware and the device's \
     Identity Reply: it improves the driver for everyone.";
 
+/// How long the end of a session waits for the trust still being read.
+const END_WAIT: Duration = Duration::from_secs(2);
+
 /// Fetch the trust of every reported driver from the hosted server, in the
-/// background; the session waits for it when it ends, so nothing of it (the account it may
-/// have delivered) is written after the session.
-fn trust_in_background(link: std::sync::Arc<Link>) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || match link.client.trust() {
-        Ok(t) => if let Ok(mut g) = link.trust.write() { *g = t },
-        Err(e) => eprintln!("SyntHub server unreachable ({e}): only the drivers cached on this machine"),
-    })
+/// background; the channel closes once it is done.
+fn trust_in_background(link: std::sync::Arc<Link>) -> std::sync::mpsc::Receiver<()> {
+    let (done, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _done = done;
+        match link.client.trust() {
+            Ok(t) => if let Ok(mut g) = link.trust.write() { *g = t },
+            Err(e) => eprintln!("SyntHub server unreachable ({e}): only the drivers cached on this machine"),
+        }
+    });
+    ended
 }
 
 /// The driver a tool call needs on this machine, by id or OSC prefix: the one it
@@ -181,27 +188,31 @@ pub fn serve_with_midi(opts: McpOptions, base: &str, cache: Option<PathBuf>, pri
     let root = opts.devices_dir.clone().or_else(|| cache.clone()).unwrap_or_default();
     let index = RwLock::new(Arc::new(crate::mcp::build_index(&root, &opts)));
     let trust = trust_in_background(link.clone());
-    let mut fetched = std::collections::HashSet::new();
+    // The names not to ask the server for again: their driver is held whole, or definitively not to be had.
+    let mut settled = std::collections::HashSet::new();
     // Why `osd` refuses a driver the server gave: nothing of it is kept in the cache.
     let mut refused: Vec<(String, String)> = Vec::new();
 
     let session = crate::mcp::run_session(input, out, |req| {
-        // Once a session, the driver a call needs comes from the server; a
-        // device the user keeps private, by that name or by the cached driver it names, is not asked for.
+        // The driver a call needs comes from the server, asked again at each call until it is
+        // held whole or definitively refused. A device the user keeps private, by that name or by
+        // the cached driver it names, is not asked for.
         if let Some(cache) = &cache {
             for name in drivers_wanted(req) {
                 // The doubt is private: unreadable settings or a poisoned index keep the request here.
                 if super::online::read_settings().is_err() { continue; }
                 let Ok(known) = index.read().map(|g| g.clone()) else { continue };
-                if private_device(&known, &link.private, &json!({ "device": name })).is_some()
-                    || !fetched.insert(name.to_string()) { continue; }
+                if private_device(&known, &link.private, &json!({ "device": name })).is_some() || settled.contains(name) { continue; }
                 // A name the list cannot judge is looked up first: a private device's driver is not asked for.
                 let asked = match super::catalogue::designate(&link.client, name, &link.private, &known) {
-                    Ok(wanted) if wanted.private => {
-                        link.keep_private(name, &wanted.id);
-                        continue;
+                    Ok(wanted) => {
+                        if wanted.private {
+                            link.keep_private(name, &wanted.id);
+                            settled.insert(name.to_string());
+                            continue;
+                        }
+                        super::catalogue::fetch_designated(&link.client, &wanted, cache, &link.private, &known)
                     }
-                    Ok(wanted) => super::catalogue::fetch_designated(&link.client, &wanted, cache, &link.private, &known).map(drop),
                     Err(e) => {
                         // The doubt is private: a catalogue name the list cannot judge, on which the
                         // service did not answer. A name with spaces is a maker and model, judged by
@@ -213,11 +224,19 @@ pub fn serve_with_midi(opts: McpOptions, base: &str, cache: Option<PathBuf>, pri
                         Err(e)
                     }
                 };
-                if let Err(e) = asked {
-                    let why = crate::mcp::one_line(&e);
-                    eprintln!("{name}: {why}");
-                    if !e.chain().any(|cause| cause.is::<osd::Fault>()) { continue; }
-                    refused.push((name.to_string(), why));
+                match asked {
+                    Ok(fetched) => match fetched.notes_missing {
+                        Some(e) => eprintln!("{name}: {}", crate::mcp::one_line(&e)),
+                        None => { settled.insert(name.to_string()); }
+                    },
+                    Err(e) => {
+                        let why = crate::mcp::one_line(&e);
+                        eprintln!("{name}: {why}");
+                        let refusal = e.chain().any(|cause| cause.is::<osd::Fault>());
+                        if refusal || e.is::<Absent>() || e.is::<NoSuchDevice>() { settled.insert(name.to_string()); }
+                        if !refusal { continue; }
+                        refused.push((name.to_string(), why));
+                    }
                 }
                 if let Ok(mut g) = index.write() {
                     let mut built = DeviceIndex::build(cache, opts.tier_order);
@@ -239,7 +258,9 @@ pub fn serve_with_midi(opts: McpOptions, base: &str, cache: Option<PathBuf>, pri
         }
         Ok(Some(resp))
     });
-    let _ = trust.join();
+    // A service that stays silent does not hold the session; nothing is written after its end.
+    let _ = trust.recv_timeout(END_WAIT);
+    link.client.close();
     session
 }
 
@@ -269,6 +290,8 @@ fn tools_list(link: &std::sync::Arc<Link>) -> Value {
             let Some(theirs) = published.iter().find(|t| t["name"] == own["name"]) else { return own.clone() };
             let mut def = own.clone();
             for key in ["description", "inputSchema", "outputSchema"] {
+                // A tool keeps the copy's input schema when the service publishes none that is one.
+                if key == "inputSchema" && !theirs[key].is_object() { continue; }
                 match theirs.get(key) {
                     Some(v) => def[key] = v.clone(),
                     None => { if let Some(o) = def.as_object_mut() { o.remove(key); } }
@@ -672,13 +695,13 @@ fn librarian_ask(link: &Link) -> impl Fn(&str, &Value) -> Result<Value, String> 
 /// Take the sound a synth plays (or a program) through the server's
 /// librarian, saved as a .syx file for share_preset.
 fn take_sound(args: &Value, link: &Link, open: crate::midi_port::Opener) -> Result<Value, String> {
-    use super::take::{find, take, Agreed};
+    use super::take::{search, take, Agreed};
     let lib = link.client.librarian_synths().map_err(|e| format!("SyntHub's librarian could not be reached: {e}"))?;
     let ask = librarian_ask(link);
     let mut hardware = open().map_err(|e| e.to_string())?;
     let mut midi = Agreed { inner: hardware.as_mut(), confirmed: confirmed(args) };
-    let found = find(&mut midi, &lib, &ask, args["port"].as_str())?;
-    let f = match found.as_slice() {
+    let searched = search(&mut midi, &lib, &ask, args["port"].as_str())?;
+    let f = match searched.found.as_slice() {
         [] => return Err("no synth the librarian knows answered: check that it is on, plugged in, and that SysEx is \
             allowed in its MIDI settings. For another synth, back its sounds up with backup_presets.".into()),
         [f] => f,
@@ -711,7 +734,9 @@ fn take_sound(args: &Value, link: &Link, open: crate::midi_port::Opener) -> Resu
         Some(_) => "Ask the user whether they made it; if so, share_preset with device, name, file, librarian, firmware and own_sound: true.",
         None => "The catalogue has no driver for this synth yet, so it cannot be shared.",
     };
-    Ok(content_structured(&format!("Took {:?} from {} on {} ({} message(s), {bytes} bytes), saved to {}. {share}{}",
+    let unrecognised: String = searched.unrecognised.iter()
+        .map(|(port, error)| format!(" The synth on {port:?}, if any, was not recognised: {error}")).collect();
+    Ok(content_structured(&format!("Took {:?} from {} on {} ({} message(s), {bytes} bytes), saved to {}. {share}{}{unrecognised}",
         taken.name, f.name, f.port, taken.messages.len(), file.display(),
         note.as_ref().and_then(Value::as_str).map(|n| format!(" Note: {n}")).unwrap_or_default()), structured))
 }

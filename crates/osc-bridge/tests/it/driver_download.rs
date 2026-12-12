@@ -212,3 +212,56 @@ fn a_driver_id_that_could_leave_the_cache_is_refused_before_any_request() {
     }
     assert!(server.driver_requests().is_empty(), "{:?}", server.driver_requests());
 }
+
+#[test]
+fn a_fault_on_a_file_the_driver_is_built_from_writes_nothing_and_the_kept_driver_stays() {
+    let stock = device05("Box", "/box", r#","identity":{"profile":"acme","ports":["Box"]}"#);
+    let fork = format!(r#"{{"$schema":"{D05}","device":{{"name":"Box","osc_prefix":"/fork"}},"midi_of":"acme/stock"}}"#);
+    let (dir, server) = server_with(&[
+        ("acme/fork.json", &fork), ("acme/stock.json", &stock),
+        ("acme/_profile.json", &profile(r#""identity":{"family":[1]}"#)),
+    ]);
+    let cache = dir.path().join("cache");
+    let client = online_in(&server.base, dir.path());
+    client.fetch_driver("acme/fork", &cache).unwrap();
+    let snapshot = || kept(&cache).into_iter().filter(|f| !f.ends_with(".lock"))
+        .map(|f| (std::fs::read(cache.join(&f)).unwrap(), f)).collect::<Vec<_>>();
+    let before = snapshot();
+
+    let newer = format!(r#"{{"$schema":"{D05}","device":{{"name":"Box 2","osc_prefix":"/fork"}},"midi_of":"acme/stock"}}"#);
+    files(&dir.path().join("server"), &[("acme/fork.json", &newer)]);
+    for piece in ["acme/stock.json", "acme/_profile.json"] {
+        server.faults.lock().unwrap().push(crate::common::Fault::once(&format!("/api/v1/devices/{piece}")));
+        assert!(client.fetch_driver("acme/fork", &cache).is_err(), "{piece}");
+        assert_eq!(snapshot(), before, "{piece}");
+    }
+}
+
+#[test]
+fn a_fault_on_the_notes_alone_keeps_every_file_the_driver_is_built_from() {
+    let dir = temp("download-notes");
+    crate::common::catalogue(&dir.path().join("server"));
+    let server = FakeSynthHub::start(&dir.path().join("server"), None);
+    let cache = dir.path().join("cache");
+    server.faults.lock().unwrap().push(crate::common::Fault::once("/api/v1/devices/acme/box.md"));
+    let _ = online_in(&server.base, dir.path()).fetch_driver("acme/box", &cache);
+    let have = kept(&cache);
+    for f in ["acme/box.json", "acme/_profile.json"] {
+        assert!(have.iter().any(|h| h == f), "{f} is kept: {have:?}");
+    }
+    osc_bridge::device::load(cache.join("acme/box.json")).unwrap();
+}
+
+#[test]
+fn a_fault_on_the_notes_alone_leaves_the_notes_already_kept() {
+    let dir = temp("download-kept-notes");
+    crate::common::catalogue(&dir.path().join("server"));
+    let server = FakeSynthHub::start(&dir.path().join("server"), None);
+    let cache = dir.path().join("cache");
+    let client = online_in(&server.base, dir.path());
+    client.fetch_driver("acme/box", &cache).unwrap();
+    let before = std::fs::read(cache.join("acme/box.md")).unwrap();
+    server.faults.lock().unwrap().push(crate::common::Fault::once("/api/v1/devices/acme/box.md"));
+    let _ = client.fetch_driver("acme/box", &cache);
+    assert_eq!(std::fs::read(cache.join("acme/box.md")).unwrap(), before);
+}

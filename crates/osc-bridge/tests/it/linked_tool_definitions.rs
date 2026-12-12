@@ -565,3 +565,21 @@ fn a_private_trust_field_of_another_type_is_left_out() {
         assert_eq!(*structured(&reply), json!({ "device": "acme/box", "status": "confirmed", "addresses": {} }), "{field}: {value}");
     }
 }
+
+#[test]
+fn every_listed_tool_has_an_input_schema_whatever_the_service_publishes() {
+    let _home = ConfigHome::new();
+    for given in [None, Some(Value::Null)] {
+        let (server, dir) = service();
+        let published = FORWARDED_TOOLS.iter().map(|name| {
+            let mut def = json!({ "name": name, "description": format!("The service's {name}.") });
+            if let Some(schema) = &given { def["inputSchema"] = schema.clone(); }
+            def
+        }).collect();
+        *server.tools.lock().unwrap() = Some(published);
+        let replies = session(&server.base, &dir.path().join("cache"), &[], lines(&[list(1)]).as_bytes());
+        for (name, def) in defs(&replies[0]) {
+            assert!(def["inputSchema"]["type"] == "object", "{name} (published {given:?}): {def}");
+        }
+    }
+}

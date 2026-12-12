@@ -58,6 +58,98 @@ impl FakeRelay {
     }
 }
 
+/// A stand-in for the relay that says one text frame to the door, then closes.
+pub struct SpeakingRelay {
+    pub url: String,
+    serving: std::thread::JoinHandle<()>,
+}
+
+impl SpeakingRelay {
+    pub fn start(first: &str) -> Self {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}/relay", listener.local_addr().unwrap());
+        let first = first.to_string();
+        let serving = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut ws = tungstenite::accept(stream).unwrap();
+            let _ = ws.send(tungstenite::Message::Text(first.into()));
+            let _ = ws.close(None);
+            while ws.read().is_ok() {}
+        });
+        Self { url, serving }
+    }
+
+    /// Waits for the door to have left.
+    pub fn stop(self) {
+        self.serving.join().unwrap();
+    }
+}
+
+/// A stand-in for the service that stays silent on one path until it is released. It delivers
+/// accounts and gives an empty trust list; every other path is not found.
+pub struct HeldService {
+    pub base: String,
+    /// Says that a request for the held path has arrived.
+    pub arrived: Mutex<std::sync::mpsc::Receiver<()>>,
+    release: std::sync::mpsc::Sender<()>,
+}
+
+impl HeldService {
+    pub fn holding(path: &str) -> Self {
+        let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
+        let base = format!("http://{}", server.server_addr());
+        let (tell, arrived) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let held = path.to_string();
+        std::thread::spawn(move || {
+            let answer = |req: tiny_http::Request| {
+                let id = "0123456789abcdef0123456789abcdef";
+                let (status, body) = match req.url() {
+                    "/v1/access/challenge" => (200, serde_json::json!({ "challenge": "held", "algorithm": "sha256",
+                        "bits": 4, "deliver": "/v1/access/deliver" })),
+                    "/v1/access/deliver" => (200, serde_json::json!({ "id": id })),
+                    "/v1/trust" => (200, serde_json::json!({ "devices": {} })),
+                    _ => (404, serde_json::json!({})),
+                };
+                let _ = req.respond(tiny_http::Response::from_string(body.to_string()).with_status_code(status));
+            };
+            let mut waiting = Vec::new();
+            let mut open = false;
+            loop {
+                if !open && released.try_recv().is_ok() {
+                    open = true;
+                    waiting.drain(..).for_each(answer);
+                }
+                match server.recv_timeout(std::time::Duration::from_millis(5)) {
+                    Ok(Some(req)) if !open && req.url() == held => {
+                        waiting.push(req);
+                        let _ = tell.send(());
+                    }
+                    Ok(Some(req)) => answer(req),
+                    Ok(None) => {}
+                    Err(_) => return,
+                }
+            }
+        });
+        Self { base, arrived: Mutex::new(arrived), release }
+    }
+
+    /// Answer what was held, and everything from now on.
+    pub fn release(&self) {
+        let _ = self.release.send(());
+    }
+}
+
+/// The input of a session that closes once `service` holds its request.
+pub struct ClosesWhenHeld<'a>(pub &'a HeldService);
+
+impl std::io::Read for ClosesWhenHeld<'_> {
+    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+        self.0.arrived.lock().unwrap().recv_timeout(std::time::Duration::from_secs(20)).expect("the held request arrives");
+        Ok(0)
+    }
+}
+
 /// One request the fake server received.
 #[derive(Clone, Debug)]
 pub struct Seen {
@@ -98,6 +190,25 @@ pub struct FakeSynthHub {
     /// A body (answered 200) for a request path, query included (`/v1/librarian/request`,
     /// `/v1/presets/<id>/messages`), before anything else the service knows.
     pub canned: Arc<Mutex<std::collections::HashMap<String, Value>>>,
+    /// The passing faults of the service, tried before anything else it knows.
+    pub faults: Arc<Mutex<Vec<Fault>>>,
+}
+
+/// A request the service fails for a while: each request for `url` whose body holds `holding`
+/// is answered `status` with `{"error": error}`, `times` times.
+pub struct Fault {
+    pub url: String,
+    pub holding: String,
+    pub status: u16,
+    pub error: String,
+    pub times: usize,
+}
+
+impl Fault {
+    /// The next request for `url` answers HTTP 500, then the service serves it again.
+    pub fn once(url: &str) -> Self {
+        Self { url: url.into(), holding: String::new(), status: 500, error: "passing fault".into(), times: 1 }
+    }
 }
 
 impl FakeSynthHub {
@@ -123,6 +234,8 @@ impl FakeSynthHub {
         let matching = Arc::new(Mutex::new(None::<Vec<Value>>));
         let received = Arc::new(Mutex::new(Vec::new()));
         let (matched, heard) = (matching.clone(), received.clone());
+        let faults = Arc::new(Mutex::new(Vec::<Fault>::new()));
+        let failing = faults.clone();
         std::thread::spawn(move || {
             for mut req in server.incoming_requests() {
                 let url = req.url().to_string();
@@ -136,8 +249,13 @@ impl FakeSynthHub {
                 let account = req.headers().iter().find(|h| h.field.equiv("X-Synthub-Id")).map(|h| h.value.to_string());
                 let canned_body = prepared.lock().unwrap().get(&url).cloned();
                 let refused = *guarded.lock().unwrap() && account.is_none() && !url.starts_with("/v1/access/") && !url.starts_with("/u/");
+                let fault = failing.lock().unwrap().iter_mut()
+                    .find(|f| f.times > 0 && f.url == url && sent.contains(&f.holding))
+                    .map(|f| { f.times -= 1; (f.status, f.error.clone()) });
                 let (status, body, etag) = if refused {
                     (401, br#"{"error":"no account"}"#.to_vec(), None)
+                } else if let Some((status, error)) = fault {
+                    (status, serde_json::json!({ "error": error }).to_string().into_bytes(), None)
                 } else if let Some(body) = canned_body {
                     (200, body.to_string().into_bytes(), None)
                 } else if let (Some(probes), "/v1/detect") = (&probes, url.as_str()) {
@@ -223,7 +341,7 @@ impl FakeSynthHub {
                 let _ = req.respond(resp);
             }
         });
-        Self { base, requests, forwarded, tool_answer, tools, list_requests, list_delay_ms, trust, canned, matching, received, signed_only }
+        Self { base, requests, forwarded, tool_answer, tools, list_requests, list_delay_ms, trust, canned, matching, received, signed_only, faults }
     }
 
     /// The requests received so far for driver files (`/api/v1/devices/…`).
