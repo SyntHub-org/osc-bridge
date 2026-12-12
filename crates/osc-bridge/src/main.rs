@@ -102,8 +102,9 @@ enum Cmd {
     /// Find connected MIDI devices and the catalogue drivers that match them.
     /// Sends the standard MIDI Identity Request unless --no-probe.
     Detect {
-        /// Only list ports and match by name; send nothing.
-        #[arg(long)]
+        /// Only list ports and match by name; send nothing. Refused with --learn, which sends the
+        /// Identity Request.
+        #[arg(long, conflicts_with = "learn")]
         no_probe: bool,
         /// Match against the drivers of this folder instead of the SyntHub
         /// catalogue (offline: the drivers cached on this machine).

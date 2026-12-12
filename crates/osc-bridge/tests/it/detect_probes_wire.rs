@@ -57,6 +57,22 @@ fn a_request_of_the_service_that_is_not_one_short_sysex_message_is_refused_and_t
 }
 
 #[test]
+fn the_refusal_of_an_unreadable_request_of_the_service_stays_short_however_long_it_is() {
+    for len in [100, 100_000] {
+        for (why, hex) in [
+            ("a token that is not hex, after many bytes", format!("F0 {}ZZ F7", "01 ".repeat(len))),
+            ("one long token that is not hex", "Z".repeat(len)),
+            ("one long token with an odd number of digits", "0".repeat(len + 1)),
+            ("a status byte after many bytes", format!("F0 {}90 F7", "01 ".repeat(len))),
+        ] {
+            let body = json!({ "probes": [{ "request_hex": hex }] });
+            let err = format!("{:#}", try_read_back(&body).expect_err(why));
+            assert!(err.len() <= 300, "{why}, {len}: a message of {} bytes", err.len());
+        }
+    }
+}
+
+#[test]
 fn a_request_of_the_service_of_32_bytes_is_read_back() {
     let hex = format!("F0 {}F7", "01 ".repeat(30));
     let probes = read_back(&json!({ "probes": [{ "request_hex": hex }] }));

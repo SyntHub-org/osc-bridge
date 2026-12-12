@@ -498,3 +498,112 @@ fn a_service_naming_nothing_above_possible_leaves_the_learn_mode_the_local_card_
         }
     }
 }
+
+// ---- the maker's own request counts only when it went out ------------------------
+
+const ASKING_PORT: &str = "Mystery Box:Mystery Box 20:0";
+const ASK: [u8; 6] = [0xF0, 0x00, 0x21, 0x09, 0x01, 0xF7];
+const ANSWER: [u8; 6] = [0xF0, 0x00, 0x21, 0x09, 0x02, 0xF7];
+
+/// Two cards recognising the same reply: `acme/asked` names the request it answers,
+/// `acme/unasked` names none.
+fn asking_catalogue() -> tempfile::TempDir {
+    let root = temp("own-request");
+    files(root.path(), &[
+        ("acme/asked.json", &device05("Asked", "/asked",
+            r#","identity":{"request":[240,0,33,9,1,247],"reply":[240,0,33,9,2]}"#)),
+        ("acme/unasked.json", &device05("Unasked", "/unasked", r#","identity":{"reply":[240,0,33,9,2]}"#)),
+    ]);
+    root
+}
+
+/// The candidates are the two cards, the request giving neither an edge.
+fn assert_tied_without_the_request(candidates: &[Value], case: &str) {
+    assert_eq!(candidates.len(), 2, "{case}: {candidates:?}");
+    assert!(candidates.iter().all(|c| c["state"] == "tied"), "{case}: {candidates:?}");
+    assert_eq!(candidates[0]["score"], candidates[1]["score"], "{case}: {candidates:?}");
+}
+
+/// The card whose request was sent and answered is first, alone.
+fn assert_the_asked_card_leads(candidates: &[Value], case: &str) {
+    assert_eq!(candidates[0]["id"], "acme/asked", "{case}: {candidates:?}");
+    assert!(candidates[0]["score"].as_u64() > candidates[1]["score"].as_u64(), "{case}: {candidates:?}");
+    assert!(candidates.iter().all(|c| c["state"] != "tied"), "{case}: {candidates:?}");
+}
+
+/// The candidates replayed from a capture of `ports`, where `sent` went out and the answer
+/// came back on `heard_on`.
+fn replayed(ports: &[&str], sent: &[(&str, &[u8])], heard_on: &str) -> Vec<Value> {
+    let requests: Vec<Value> = sent.iter().map(|(port, bytes)| json!({ "port": port, "bytes": bytes })).collect();
+    let capture = Capture::parse(&json!({
+        "format_version": osc_bridge::capture::FORMAT_VERSION, "outputs": ports, "inputs": ports,
+        "cards": "", "usbids": [], "clients": "", "requests": requests,
+        "received": [{ "port": heard_on, "bytes": ANSWER, "ms": 5 }],
+    }).to_string()).unwrap();
+    let cards = asking_catalogue();
+    let devices = detect_capture(cards.path(), &capture).unwrap();
+    let device = devices.iter().find(|d| d["candidates"].as_array().is_some_and(|c| !c.is_empty()))
+        .unwrap_or_else(|| panic!("{devices:?}"));
+    device["candidates"].as_array().unwrap().clone()
+}
+
+/// The requests of a capture, each on the port it went out on.
+type Sent<'a> = Vec<(&'a str, &'a [u8])>;
+
+#[test]
+fn a_replayed_capture_without_the_cards_request_to_the_device_counts_no_proof_of_it() {
+    let other = "Other Thing:Other Thing 30:0";
+    let identity: &[u8] = &osc_bridge::recognition::IDENTITY_REQUEST;
+    let cases: [(&str, &[&str], Sent); 3] = [
+        ("nothing sent", &[ASKING_PORT], vec![]),
+        ("only other requests sent", &[ASKING_PORT], vec![(ASKING_PORT, identity), (ASKING_PORT, &[0xF0, 0x7D, 0x01, 0xF7])]),
+        ("the request sent to another device", &[ASKING_PORT, other], vec![(other, &ASK)]),
+    ];
+    for (case, ports, sent) in cases {
+        assert_tied_without_the_request(&replayed(ports, &sent, ASKING_PORT), case);
+    }
+}
+
+#[test]
+fn a_replayed_capture_with_the_cards_request_to_a_port_of_the_device_counts_its_proof() {
+    assert_the_asked_card_leads(&replayed(&[ASKING_PORT], &[(ASKING_PORT, &ASK)], ASKING_PORT), "same port");
+    let ports = ["Box:Box A 20:0", "Box:Box B 20:1"];
+    assert_the_asked_card_leads(&replayed(&ports, &[(ports[0], &ASK)], ports[1]), "answered on another port");
+}
+
+/// The candidates of a live detection of a device that answers `ANSWER` to `request`.
+fn detected_live(request: &[u8], consent: &[String]) -> Vec<Value> {
+    let mut hardware = crate::common::FakeHardware::with_ports(&[ASKING_PORT])
+        .with_answer(ASKING_PORT, ASKING_PORT, request, &ANSWER);
+    hardware.inputs = vec![ASKING_PORT.into()];
+    let cards = asking_catalogue();
+    let index = DeviceIndex::build(cards.path(), tier_rank);
+    let out = osc_bridge::mcp::detect_hardware(&index, None, &|_| Ok(vec![]), true, true, Duration::from_millis(100),
+        None, consent, tier_rank, &hardware.opener()).unwrap();
+    out["structuredContent"]["devices"][0]["candidates"].as_array().unwrap_or_else(|| panic!("{out:#}")).clone()
+}
+
+#[test]
+fn a_live_detection_counts_the_proof_of_a_request_only_when_it_went_out() {
+    // Without consent the maker request is held back: the same bytes come in answer to the
+    // universal request.
+    assert_tied_without_the_request(&detected_live(&osc_bridge::recognition::IDENTITY_REQUEST, &[]), "held back");
+    assert_the_asked_card_leads(&detected_live(&ASK, &["0".to_string()]), "consented");
+}
+
+#[test]
+fn the_learn_mode_never_counts_the_proof_of_a_makers_request() {
+    let cards = asking_catalogue();
+    let report = learn_on(cards.path(), &[ASKING_PORT], None, &[(ASKING_PORT, ANSWER.to_vec())], &ServiceMatches::NotLinked);
+    let driver = &report["structuredContent"]["devices"][0]["driver"];
+    assert_eq!(driver["state_label"], "several firmwares answer alike, confirm yours", "{report:#}");
+    assert_eq!(driver["equally_matching"], json!(["acme/unasked"]), "{report:#}");
+}
+
+#[test]
+fn match_port_judges_the_proof_of_a_makers_request_on_the_reply_it_receives() {
+    let cards = asking_catalogue();
+    let catalogue = osc_bridge::mcp::hardware_candidates(&DeviceIndex::build(cards.path(), tier_rank));
+    let got = match_port(&catalogue, ASKING_PORT, None, &[ANSWER.to_vec()]);
+    assert_the_asked_card_leads(&got, "match_port");
+}

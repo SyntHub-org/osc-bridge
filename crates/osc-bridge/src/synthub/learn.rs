@@ -199,22 +199,31 @@ pub fn learn(device: &Unit, wire: &mut dyn Wire, listen: Duration, observed: &st
 }
 
 /// The controls moved, by type, channel and number (no value), each once, the first 32 in
-/// arrival order: a controller, or a parameter (NRPN) once its value was sent.
+/// arrival order: a controller, or a parameter (NRPN, RPN) once its value was sent. A channel holds
+/// one selection, the last: the null parameter (127, 127) selects none.
 fn controls_heard(heard: &[Heard]) -> Vec<serde_json::Value> {
     let mut found: Vec<serde_json::Value> = Vec::new();
-    let mut selected: [(Option<u8>, Option<u8>); 16] = [(None, None); 16];
+    // Per channel, the kind of parameter selected last (`rpn` or `nrpn`), its MSB and LSB.
+    let mut selected: [(&str, Option<u8>, Option<u8>); 16] = [("", None, None); 16];
     for h in heard {
         let [status, number, value] = h.msg.as_slice() else { continue };
         if status & 0xF0 != 0xB0 { continue; }
         let ch = (status & 0x0F) as usize;
         let control = match *number {
-            99 => { selected[ch].0 = Some(*value); continue; }
-            98 => { selected[ch].1 = Some(*value); continue; }
-            6 | 38 if selected[ch].0.is_some() && selected[ch].1.is_some() => {
-                let (msb, lsb) = (selected[ch].0, selected[ch].1);
-                serde_json::json!({ "nrpn_msb": msb, "nrpn_lsb": lsb, "channel": ch })
+            98..=101 => {
+                let kind = if *number >= 100 { "rpn" } else { "nrpn" };
+                if selected[ch].0 != kind { selected[ch] = (kind, None, None); }
+                if *number % 2 == 1 { selected[ch].1 = Some(*value); } else { selected[ch].2 = Some(*value); }
+                continue;
             }
-            100 | 101 | 120..=127 => continue,
+            6 | 38 if matches!(selected[ch], (_, Some(msb), Some(lsb)) if (msb, lsb) != (127, 127)) => {
+                let (kind, msb, lsb) = selected[ch];
+                let mut parameter = serde_json::json!({ "channel": ch });
+                parameter[format!("{kind}_msb")] = msb.into();
+                parameter[format!("{kind}_lsb")] = lsb.into();
+                parameter
+            }
+            120..=127 => continue,
             cc => serde_json::json!({ "cc": cc, "channel": ch }),
         };
         if found.len() < CONTROLS_KEPT && !found.contains(&control) { found.push(control); }

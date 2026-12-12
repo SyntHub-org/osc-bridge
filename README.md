@@ -336,7 +336,7 @@ listed, and `--consent <port>` sends them to that port after you agreed), has th
 SyntHub server match the answers against the drivers' identity blocks
 (offline: the drivers cached here), with the firmware read from them, and
 prints a ready-to-run `osc-bridge run` line. `--no-probe` matches by port
-name only.
+name only, and is refused with `--learn`, which asks each device who it is.
 
 ### Back up and restore presets (SysEx librarian)
 ```

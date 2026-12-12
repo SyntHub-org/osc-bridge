@@ -621,7 +621,13 @@ fn the_bench_capture_replays_the_identities_and_the_usb_ids_the_bench_gave() {
 // ---- the command ----------------------------------------------------------------
 
 fn detect(args: &[&str]) -> std::process::Output {
-    std::process::Command::new(env!("CARGO_BIN_EXE_osc-bridge")).arg("detect").args(args).output().unwrap()
+    detect_command(args).output().unwrap()
+}
+
+fn detect_command(args: &[&str]) -> std::process::Command {
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_osc-bridge"));
+    command.arg("detect").args(args);
+    command
 }
 
 #[test]
@@ -651,6 +657,19 @@ fn detect_read_refuses_no_probe_and_write_because_a_replay_sends_nothing() {
         assert!(err.contains("--read") && (err.contains("--no-probe") || err.contains("--write")), "{args:?}: {err}");
     }
     assert!(!w.exists(), "nothing is written by a replay");
+}
+
+#[test]
+fn detect_learn_refuses_no_probe_because_the_learn_mode_sends_the_identity_request() {
+    // A home of its own and a MIDI system that refuses to open: nothing of the machine is reached.
+    let home = temp("detect-learn-no-probe");
+    let out = detect_command(&["--learn", "--no-probe"])
+        .env("XDG_CONFIG_HOME", home.path()).env("APPDATA", home.path()).env("XDG_CACHE_HOME", home.path())
+        .env(crate::common::MIDI_ENV, "failing").output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{err}");
+    assert!(err.contains("--learn") && err.contains("--no-probe"), "{err}");
+    assert!(out.stdout.is_empty(), "nothing is listened to: {}", String::from_utf8_lossy(&out.stdout));
 }
 
 #[test]

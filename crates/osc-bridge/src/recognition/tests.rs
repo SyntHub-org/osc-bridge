@@ -376,3 +376,108 @@ fn the_usb_ids_recognise_a_device_that_answers_nothing_on_a_port_named_after_not
     let r = recognise(&id, "Pad", Some((4660, 22136)), &[]).unwrap();
     assert!(r.by_usb && r.by_port);
 }
+
+/// The order of the tiers "1", "2", "3".
+fn by_number(tier: &str) -> u8 { tier.parse().unwrap() }
+
+/// A card `acme/<slug>` named "Pad", in the tier given, built on `acme/<of>` when one is given.
+fn built(slug: &str, tier: &str, of: Option<&str>) -> Candidate {
+    Candidate { midi_of: of.map(|of| format!("acme/{of}")), ..tiered(slug, tier) }
+}
+
+/// The ranking of "Pad MIDI 1" is `expected`, whatever the order of the catalogue.
+fn assert_order_from_every_catalogue_order(cat: &[Candidate], expected: &[&str]) {
+    let mut cat = cat.to_vec();
+    for turn in 0..2 {
+        for _ in 0..cat.len() {
+            let best = super::rank("Pad MIDI 1", None, &[], &cat, 10, by_number);
+            assert_eq!(slugs(&best, &cat), expected, "turn {turn}, catalogue {:?}", cat.iter().map(|c| &c.slug).collect::<Vec<_>>());
+            cat.rotate_left(1);
+        }
+        cat.reverse();
+    }
+}
+
+#[test]
+fn of_equal_scores_unrelated_cards_follow_their_source_however_deep_they_are_built() {
+    let unmatched = Candidate { name: "Other".into(), ..built("aaa", "1", None) };
+    let cat = [unmatched.clone(), built("bbb", "1", Some("aaa")), built("ccc", "2", None)];
+    assert_order_from_every_catalogue_order(&cat, &["bbb", "ccc"]);
+    let other = Candidate { name: "Other".into(), ..built("ddd", "1", None) };
+    let cat = [unmatched, other, built("eee", "1", Some("aaa")), built("fff", "2", Some("eee")),
+        built("bbb", "3", Some("ddd"))];
+    assert_order_from_every_catalogue_order(&cat, &["eee", "fff", "bbb"]);
+}
+
+#[test]
+fn a_card_built_on_a_candidate_follows_it_and_the_devices_source_is_compared_to_the_others() {
+    let cat = [built("aaa", "3", None), built("bbb", "1", Some("aaa")), built("ccc", "2", None)];
+    assert_order_from_every_catalogue_order(&cat, &["ccc", "aaa", "bbb"]);
+    let cat = [built("aaa", "1", None), built("bbb", "3", Some("aaa")), built("ccc", "2", None)];
+    assert_order_from_every_catalogue_order(&cat, &["aaa", "bbb", "ccc"]);
+    let cat = [built("aaa", "2", None), built("bbb", "3", Some("aaa")), built("ccc", "1", None), built("ddd", "1", Some("ccc"))];
+    assert_order_from_every_catalogue_order(&cat, &["ccc", "ddd", "aaa", "bbb"]);
+}
+
+#[test]
+fn an_identity_reply_never_answers_the_makers_request_even_when_the_pattern_recognises_it() {
+    let any = ident(r#"{"request":[240,125,1,247],"reply":[240]}"#);
+    let exact = ident(r#"{"request":[240,125,1,247],"reply":[240,126,{"device_id":true},6,2,65]}"#);
+    for id in [&any, &exact] {
+        let r = recognise(id, "x", None, &[ROLAND.to_vec()]).unwrap();
+        assert!(r.by_reply && !r.own_request, "{r:?}");
+    }
+    let maker = vec![0xF0, 0x7D, 0x02, 0xF7];
+    for replies in [vec![maker.clone()], vec![ROLAND.to_vec(), maker.clone()], vec![maker.clone(), ROLAND.to_vec()]] {
+        assert!(recognise(&any, "x", None, &replies).unwrap().own_request, "{replies:?}");
+    }
+    let unasked = ident(r#"{"reply":[240]}"#);
+    assert!(!recognise(&unasked, "x", None, &[maker]).unwrap().own_request, "no request of its own");
+}
+
+#[test]
+fn versions_that_differ_before_their_numbered_suffix_are_not_the_same() {
+    let cases = [
+        ("15", "FM-1_015", true),
+        ("1.2.1", "community-1.2.1", true),
+        ("1.2-on-2.0", "1.2-on-2.0", true),
+        ("2.0", "1.2-on-2.0", false),
+        ("1.2-on-2.0", "1.3-on-2.0", false),
+        ("1.2", "1.2-on-2.0", false),
+        ("1.0-beta-3", "2.0-beta-3", false),
+    ];
+    for (a, b, same) in cases {
+        assert_eq!(same_version(a, b), same, "{a} / {b}");
+        assert_eq!(same_version(b, a), same, "{b} / {a}");
+    }
+}
+
+#[test]
+fn a_card_with_no_vendor_draws_no_proof_from_the_maker_of_the_reply() {
+    let korg = Identity { manufacturer: vec![0x42], family: 0, model: 0, version: [0; 4] }.reply();
+    for vendor in ["", " - "] {
+        let cat = vec![cand("pad", "Pad", vendor, &[])];
+        let with = rank("Pad MIDI 1", None, std::slice::from_ref(&korg), &cat, 3);
+        let without = rank("Pad MIDI 1", None, &[], &cat, 3);
+        assert!(with[0].proofs.iter().all(|p| p.kind != "maker"), "{vendor:?}: {:?}", with[0].proofs);
+        assert_eq!(with[0].score, without[0].score, "{vendor:?}");
+        assert!(rank("USB MIDI Interface", None, std::slice::from_ref(&korg), &cat, 3).is_empty(), "{vendor:?}");
+    }
+}
+
+#[test]
+fn the_refusal_of_a_maker_request_stays_short_however_long_the_request_is() {
+    let body = |len: usize| std::iter::repeat_n(0x01u8, len);
+    for len in [100, 100_000] {
+        let cases = [
+            ("too long", [0xF0].into_iter().chain(body(len)).chain([0xF7]).collect::<Vec<u8>>()),
+            ("no F0", body(len).chain([0xF7]).collect()),
+            ("no F7", [0xF0].into_iter().chain(body(len)).collect()),
+            ("a status byte inside", [0xF0, 0x90].into_iter().chain(body(len)).chain([0xF7]).collect()),
+        ];
+        for (why, request) in cases {
+            let fault = maker_request_fault(&request).unwrap_or_else(|| panic!("{why} must be refused"));
+            assert!(fault.len() <= 300, "{why}, {len} bytes: a message of {} bytes", fault.len());
+        }
+    }
+}

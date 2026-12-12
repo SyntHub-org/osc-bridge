@@ -156,3 +156,20 @@ fn two_distinct_devices_matching_equally_name_each_other() {
     assert!(of(0).equally.contains(&2), "{best:?}");
     assert!(of(2).equally.contains(&0), "{best:?}");
 }
+
+#[test]
+fn a_firmware_the_reply_contradicts_does_not_pass_before_its_device() {
+    let named_and_versioned = r#"{"reply":[240,126,{"device_id":true},6,2,65,89,1,0,0],"ports":["Wonderbox Studio Community"],
+        "firmware":{"decode":"raw_bytes","at":[10,11,12,13]}}"#;
+    let usb_and_versioned = r#"{"reply":[240,126,{"device_id":true},6,2,65,89,1,0,0],"usb":[{"vendor_id":4617,"product_id":1}],
+        "firmware":{"decode":"raw_bytes","at":[10,11,12,13]}}"#;
+    // The reply says 0.3.0.0; each card is for 0.1 and holds something its device does not.
+    for (sign, id, usb) in [("name", VERSIONED, None), ("port rule", named_and_versioned, None), ("usb id", usb_and_versioned, Some(USB))] {
+        let cat = vec![
+            Candidate { name: "Wonderbox Studio".into(), ..device("box", None, VERSIONED) },
+            Candidate { name: "Wonderbox Studio Community".into(), ..fw("community", "box", Some("0.1"), id) },
+        ];
+        let best = super::super::rank("Wonderbox Studio Community", usb, &[ROLAND.to_vec()], &cat, 3, a_before_b);
+        assert_eq!(slugs(&best, &cat), ["box", "box.community"], "{sign}");
+    }
+}

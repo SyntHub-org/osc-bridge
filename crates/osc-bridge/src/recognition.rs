@@ -141,7 +141,12 @@ pub struct Probe {
 /// Why `request`, received from the service, is no maker request this copy may hold: it must be
 /// one SysEx message (F0, F7, no status byte between) of at most `MAKER_REQUEST_MAX` bytes.
 pub fn maker_request_fault(request: &[u8]) -> Option<String> {
-    let hex = request.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ");
+    // Only the first bytes are told, so the message stays short whatever was received.
+    const TOLD: usize = 2 * MAKER_REQUEST_MAX;
+    let mut hex = request.iter().take(TOLD).map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ");
+    if request.len() > TOLD {
+        hex.push_str(" …");
+    }
     if request.first() != Some(&0xF0) || request.last() != Some(&0xF7) || request.len() < 2 {
         return Some(format!("a maker request must start with F0 and end with F7: refused {hex}"));
     }
@@ -287,7 +292,8 @@ pub struct Recognised {
     pub by_port: bool,
     /// The port's USB ids are among the block's `usb`.
     pub by_usb: bool,
-    /// The reply answered a maker's own request, not the universal one.
+    /// The card names a request of its own and a reply it recognises is not the answer to the
+    /// universal one. Whether that request went out is judged where it is known (`rank_asked`).
     pub own_request: bool,
     /// The firmware version read from the reply.
     pub firmware: Option<String>,
@@ -313,9 +319,15 @@ pub fn recognise(id: &osd::Identity, port: &str, usb: Option<(u16, u16)>, replie
         by_reply: matching.is_some(),
         by_port,
         by_usb,
-        own_request: matching.is_some() && probe_of(id).ok().flatten().is_some(),
+        own_request: probe_of(id).ok().flatten().is_some()
+            && replies.iter().zip(&read).any(|(raw, r)| !is_identity_reply(raw) && reply_matches(id, r)),
         firmware: matching.and_then(|r| kept(&id.firmware).and_then(|f| decode_firmware(f, r))),
     })
+}
+
+/// A Universal Identity Reply (`F0 7E <dev> 06 02`), whole or cut.
+fn is_identity_reply(msg: &[u8]) -> bool {
+    matches!(msg, [0xF0, 0x7E, _, 0x06, 0x02, ..])
 }
 
 /// The 8-bit data of a SysEx message whose bytes between F0 and F7 are one
@@ -396,24 +408,33 @@ pub fn decode_firmware(rule: &FirmwareRule, reply: &[u8]) -> Option<String> {
 
 /// Two firmware versions name the same release: equal, or the last
 /// version number in each (`2.0`, `community-1.2.1`, `FM-1_015`) equal once
-/// trailing zeros are dropped (`2.0` and `2.0.0`, `015` and `15`).
+/// trailing zeros are dropped (`2.0` and `2.0.0`, `015` and `15`). What precedes
+/// that number is a version of its own when it holds a dotted number
+/// (`1.2-on-2.0`): it must then be the same in both.
 pub fn same_version(a: &str, b: &str) -> bool {
-    let nums = |s: &str| -> Option<Vec<u32>> {
-        let mut runs: Vec<Vec<u32>> = Vec::new();
-        let mut cur = String::new();
-        for c in s.chars().chain(std::iter::once(' ')) {
-            if c.is_ascii_digit() || (c == '.' && !cur.is_empty() && !cur.ends_with('.')) {
-                cur.push(c);
-            } else if !cur.is_empty() {
-                runs.push(cur.trim_end_matches('.').split('.').filter_map(|p| p.parse().ok()).collect());
-                cur.clear();
-            }
-        }
-        let mut v = runs.pop()?;
-        while v.len() > 1 && v.last() == Some(&0) { v.pop(); }
-        Some(v)
-    };
-    a.trim().eq_ignore_ascii_case(b.trim()) || matches!((nums(a), nums(b)), (Some(x), Some(y)) if x == y)
+    let (a, b) = (a.trim(), b.trim());
+    if a.eq_ignore_ascii_case(b) {
+        return true;
+    }
+    let (Some((before_a, x)), Some((before_b, y))) = (last_number(a), last_number(b)) else { return false };
+    let dotted = |s: &str| s.as_bytes().windows(3).any(|w| w[0].is_ascii_digit() && w[1] == b'.' && w[2].is_ascii_digit());
+    x == y && (!(dotted(before_a) || dotted(before_b)) || before_a.eq_ignore_ascii_case(before_b))
+}
+
+/// The last version number of `s`, its trailing zeros dropped, and the text before it.
+fn last_number(s: &str) -> Option<(&str, Vec<u32>)> {
+    let end = s.rfind(|c: char| c.is_ascii_digit())? + 1;
+    let mut start = end;
+    let bytes = s.as_bytes();
+    // Back over the digits, and the single dots between two of them.
+    while start > 0 && (bytes[start - 1].is_ascii_digit()
+        || (bytes[start - 1] == b'.' && start > 1 && bytes[start - 2].is_ascii_digit()))
+    {
+        start -= 1;
+    }
+    let mut v: Vec<u32> = s[start..end].split('.').filter_map(|p| p.parse().ok()).collect();
+    while v.len() > 1 && v.last() == Some(&0) { v.pop(); }
+    Some((&s[..start], v))
 }
 
 /// Words that say nothing about which device a port belongs to.
@@ -546,10 +567,10 @@ impl Ranked {
     }
 }
 
-/// Per card of the catalogue, the device it is built on, directly or through other cards, and
-/// how many cards lie between them. A card is built on the one its `midi_of` names, else on the
-/// one its identifier names it a variant of (`<device>.<firmware>`).
-fn devices(catalogue: &[Candidate]) -> Vec<(usize, usize)> {
+/// Per card of the catalogue, the cards it is built on, directly then through other cards, the
+/// device last. A card is built on the one its `midi_of` names, else on the one its identifier
+/// names it a variant of (`<device>.<firmware>`).
+fn lineages(catalogue: &[Candidate]) -> Vec<Vec<usize>> {
     let ids: HashMap<&str, usize> = catalogue.iter().enumerate().map(|(i, c)| (c.id.as_str(), i)).collect();
     let variant_of = |id: &str| {
         let slug = id.rfind('/').map_or(0, |at| at + 1);
@@ -560,16 +581,10 @@ fn devices(catalogue: &[Candidate]) -> Vec<(usize, usize)> {
         let c = &catalogue[i];
         c.midi_of.as_deref().and_then(|m| ids.get(m)).or_else(|| variant_of(&c.id)).copied()
     };
-    (0..catalogue.len()).map(|i| {
-        let (mut root, mut depth) = (i, 0);
-        // Bounded by the catalogue, so cards naming each other end.
-        while depth < catalogue.len() {
-            let Some(of) = parent(root) else { break };
-            root = of;
-            depth += 1;
-        }
-        (root, depth)
-    }).collect()
+    // Bounded by the catalogue, so cards naming each other end.
+    (0..catalogue.len())
+        .map(|i| std::iter::successors(parent(i), |&of| parent(of)).take(catalogue.len()).collect())
+        .collect()
 }
 
 /// What a card draws from a port: the points of its name found there, what its identity block
@@ -623,7 +638,8 @@ fn recognise_devices(read: &mut [Read], devices: &[(usize, usize)]) {
 }
 
 /// Weighs the cards built on a device against that device, when it is a candidate too. A card
-/// goes before it only on a proof the device does not carry, and then scores above it; the
+/// goes before it only on a proof the device does not carry, its firmware not contradicted by the
+/// version read, and then scores above it; the
 /// device takes the best score of the others, which what they share with it never puts before it.
 fn put_devices_first(scored: &mut [Ranked], devices: &[(usize, usize)], read: &[Read]) {
     let matched: HashMap<usize, usize> = scored.iter().enumerate().map(|(at, r)| (r.index, at)).collect();
@@ -639,7 +655,7 @@ fn put_devices_first(scored: &mut [Ranked], devices: &[(usize, usize)], read: &[
         let own = (scored[device].score, scored[device].evidence, read[scored[device].index].named);
         let (mut ahead, behind): (Vec<usize>, Vec<usize>) = cards.into_iter().partition(|&at| {
             let r = &scored[at];
-            r.evidence.adds_to(own.1) || read[r.index].named > own.2
+            r.evidence.version != Some(false) && (r.evidence.adds_to(own.1) || read[r.index].named > own.2)
         });
         let top = behind.iter().map(|&at| scored[at].score).fold(own.0, u32::max);
         scored[device].score = top;
@@ -665,6 +681,13 @@ fn put_devices_first(scored: &mut [Ranked], devices: &[(usize, usize)], read: &[
 /// dropped, except a device whose firmware cards share a strong proof. At most `limit` are returned, and every card of the equality of the
 /// first one (`Ranked::equally`), which the limit never cuts.
 pub fn rank(port_name: &str, usb: Option<(u16, u16)>, replies: &[Vec<u8>], catalogue: &[Candidate], limit: usize, order: TierOrder) -> Vec<Ranked> {
+    rank_asked(port_name, usb, replies, None, catalogue, limit, order)
+}
+
+/// `rank`, given the requests that went out to the device (`asked`): a card's own request proves
+/// nothing unless it is among them. None when only the replies are known: they alone are judged.
+pub(crate) fn rank_asked(port_name: &str, usb: Option<(u16, u16)>, replies: &[Vec<u8>], asked: Option<&[&[u8]]>,
+                         catalogue: &[Candidate], limit: usize, order: TierOrder) -> Vec<Ranked> {
     let port_tokens = name_tokens(port_name);
     let port_squashed = squash(port_name);
     let identity = replies.iter().find_map(|r| parse_identity_reply(r));
@@ -689,11 +712,15 @@ pub fn rank(port_name: &str, usb: Option<(u16, u16)>, replies: &[Vec<u8>], catal
         {
             score += 10 + 3 * len as u32;
         }
-        let recognised = c.identity.as_ref().and_then(|id| recognise(id, port_name, usb, replies));
+        let mut recognised = c.identity.as_ref().and_then(|id| recognise(id, port_name, usb, replies));
+        if let (Some(asked), Some(r), Some(id)) = (asked, recognised.as_mut(), c.identity.as_ref()) {
+            r.own_request = r.own_request
+                && probe_of(id).ok().flatten().is_some_and(|p| asked.contains(&p.request.as_slice()));
+        }
         let maker = identity.as_ref().map_or(0, |id| {
             if !c.manufacturer_id.is_empty() && c.manufacturer_id.starts_with(&id.manufacturer) {
                 40
-            } else if id_vendor.as_deref().is_some_and(|v| vendor_sq.contains(v) || v.contains(&vendor_sq)) {
+            } else if !vendor_sq.is_empty() && id_vendor.as_deref().is_some_and(|v| vendor_sq.contains(v) || v.contains(&vendor_sq)) {
                 20
             } else {
                 0
@@ -701,7 +728,10 @@ pub fn rank(port_name: &str, usb: Option<(u16, u16)>, replies: &[Vec<u8>], catal
         });
         Read { named: score, recognised, maker }
     }).collect();
-    let devices = devices(catalogue);
+    let lineages = lineages(catalogue);
+    // Per card, the device it is built on and how many cards lie between them.
+    let devices: Vec<(usize, usize)> = lineages.iter().enumerate()
+        .map(|(i, of)| (of.last().copied().unwrap_or(i), of.len())).collect();
     recognise_devices(&mut read, &devices);
     let mut scored: Vec<Ranked> = catalogue.iter().zip(&read).enumerate().filter_map(|(i, (c, card))| {
         let mut score = card.named;
@@ -746,13 +776,17 @@ pub fn rank(port_name: &str, usb: Option<(u16, u16)>, replies: &[Vec<u8>], catal
         }
         Some(Ranked { score, index: i, recognised, proofs, equally: vec![], tied: false, evidence })
     }).collect();
-    // Equal scores: a device before the cards built on it, then the most
-    // trustworthy source, as a slug resolves.
     put_devices_first(&mut scored, &devices, &read);
-    scored.sort_by(|a, b| b.score.cmp(&a.score)
-        .then_with(|| devices[a.index].1.cmp(&devices[b.index].1))
-        .then_with(|| order(&catalogue[a.index].tier).cmp(&order(&catalogue[b.index].tier)))
-        .then_with(|| catalogue[a.index].id.cmp(&catalogue[b.index].id)));
+    // Equal scores: the most trustworthy source, as a slug resolves; a card built on a candidate
+    // follows it, the source of that candidate standing for both.
+    let scores: HashMap<usize, u32> = scored.iter().map(|r| (r.index, r.score)).collect();
+    let source = |i: usize| (order(&catalogue[i].tier), &catalogue[i].id);
+    let place = |r: &Ranked| {
+        let followed = lineages[r.index].iter().rev().copied()
+            .find(|of| scores.get(of) == Some(&r.score)).unwrap_or(r.index);
+        (std::cmp::Reverse(r.score), source(followed), devices[r.index].1, source(r.index))
+    };
+    scored.sort_by(|a, b| place(a).cmp(&place(b)));
     let first = scored.first().map(|r| r.evidence).unwrap_or_default();
     let alike = |a: &Ranked, b: &Ranked| if first.by_reply() {
         first.ties(a.evidence) && first.ties(b.evidence)

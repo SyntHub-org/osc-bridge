@@ -269,6 +269,15 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     ring::digest::digest(&ring::digest::SHA256, bytes).as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// The start of `text`, received from the service: a refusal that repeats it stays short whatever it holds.
+fn told(text: &str) -> String {
+    const TOLD: usize = 64;
+    match text.char_indices().nth(TOLD) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_string(),
+    }
+}
+
 /// A driver id as the catalogue names it (`korg/minilogue`,
 /// `arturia/microfreak.vendor.fw-1.0`): a maker folder and a file name
 /// without `.json`, nothing that could leave the cache.
@@ -870,7 +879,8 @@ impl Online {
         if status != 200 { bail!("detect probes: HTTP {status}"); }
         v["probes"].as_array().into_iter().flatten().map(|p| {
             let hex = p["request_hex"].as_str().unwrap_or_default();
-            let request = crate::librarian::parse_hex(hex).map_err(|e| anyhow!("a detect probe of the service {hex:?}: {e}"))?;
+            let request = crate::librarian::parse_hex(hex)
+                .map_err(|e| anyhow!("a detect probe of the service {}: {}", told(&format!("{hex:?}")), told(&e.to_string())))?;
             if let Some(fault) = crate::recognition::maker_request_fault(&request) { bail!("a detect probe of the service: {fault}"); }
             let ports = p["ports"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
             // `usb` and `match_ports` are optional: a probe without them is held back without consent.

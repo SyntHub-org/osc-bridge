@@ -27,6 +27,20 @@ is tracked explicitly under each release.
 - A recognition that fails no longer loses the synths found: `take_sound` names the port and the error. With no synth
   found, the service's error is given.
 
+### Fixed — a device is recognised on the proofs that took place
+
+- The proof of a maker's own request counts only when that request went out to the device and something other than the
+  Universal Identity Reply answered it; the learn mode, which sends no maker request, never counts it. `match_port`,
+  which receives the replies alone, judges it on them.
+- Two firmware versions that differ before their last number are no longer the same (`1.2-on-2.0` and `2.0`).
+- A driver with no vendor draws no proof from the maker of an identity reply.
+- A firmware driver whose version the reply contradicts no longer comes before its device.
+- Of equal scores, unrelated drivers follow their source; a driver built on another candidate follows it.
+- The learn mode counts a data entry on the parameter selected last on its channel, RPN (`rpn_msb`, `rpn_lsb`) or
+  NRPN, and on neither after the null parameter.
+- `detect --learn --no-probe` is refused: the learn mode sends the Identity Request.
+- The refusal of a maker request from the service is a short message, however long the request.
+
 ### Fixed — the published links lead to the repository
 
 - The documentation and the package manifests name the public repository, https://gitlab.com/Roomi-Fields/osc-bridge, its work items

@@ -173,6 +173,49 @@ fn learn_controls_name_a_parameter_by_its_nrpn_selectors() {
     valid_fingerprint(&l.fingerprint);
 }
 
+/// The parameters (RPN and NRPN) a fingerprint keeps of the control changes heard, each
+/// given as its channel, controller and value.
+fn parameters_heard(changes: &[(u8, u8, u8)]) -> Vec<serde_json::Value> {
+    let heard = changes.iter().enumerate().map(|(i, &(ch, cc, value))| at(10 * i as u64 + 1, &[0xB0 | ch, cc, value])).collect();
+    let (l, _) = learn_on(heard, None);
+    valid_fingerprint(&l.fingerprint);
+    l.fingerprint["controls"].as_array().cloned().unwrap_or_default().into_iter()
+        .filter(|c| c.get("rpn_msb").is_some() || c.get("nrpn_msb").is_some()).collect()
+}
+
+#[test]
+fn learn_controls_name_a_parameter_by_its_rpn_selectors() {
+    for data in [6, 38] {
+        assert_eq!(parameters_heard(&[(2, 101, 0), (2, 100, 1), (2, data, 64)]),
+            [serde_json::json!({ "rpn_msb": 0, "rpn_lsb": 1, "channel": 2 })], "data entry {data}");
+    }
+}
+
+#[test]
+fn learn_counts_a_data_entry_on_the_parameter_selected_last_on_its_channel() {
+    let nrpn = serde_json::json!({ "nrpn_msb": 1, "nrpn_lsb": 2, "channel": 0 });
+    let rpn = serde_json::json!({ "rpn_msb": 0, "rpn_lsb": 1, "channel": 0 });
+    assert_eq!(parameters_heard(&[(0, 99, 1), (0, 98, 2), (0, 6, 5), (0, 101, 0), (0, 100, 1), (0, 6, 9)]),
+        [nrpn.clone(), rpn.clone()]);
+    assert_eq!(parameters_heard(&[(0, 101, 0), (0, 100, 1), (0, 6, 5), (0, 99, 1), (0, 98, 2), (0, 6, 9)]),
+        [rpn, nrpn.clone()]);
+    assert_eq!(parameters_heard(&[(0, 99, 1), (0, 98, 2), (1, 101, 0), (1, 100, 1), (0, 6, 5)]), [nrpn],
+        "a selection on another channel replaces nothing");
+}
+
+#[test]
+fn learn_counts_no_parameter_for_a_data_entry_after_the_null_parameter() {
+    let none: [serde_json::Value; 0] = [];
+    for (msb, lsb) in [(101, 100), (99, 98)] {
+        for selected in [[(0, 101, 0), (0, 100, 1)], [(0, 99, 1), (0, 98, 2)]] {
+            let changes = [selected[0], selected[1], (0, msb, 127), (0, lsb, 127), (0, 6, 5), (0, 38, 5)];
+            assert_eq!(parameters_heard(&changes), none, "{changes:?}");
+        }
+    }
+    assert_eq!(parameters_heard(&[(0, 101, 127), (0, 100, 127), (0, 101, 0), (0, 100, 2), (0, 6, 5)]),
+        [serde_json::json!({ "rpn_msb": 0, "rpn_lsb": 2, "channel": 0 })], "a parameter selected after the null one counts");
+}
+
 #[test]
 fn learn_controls_keep_32_distinct_in_arrival_order_and_drop_the_33rd() {
     let mut h: Vec<Heard> = (1..=33u8).map(|cc| at(cc as u64, &[0xB0, cc, 1])).collect();

@@ -1239,10 +1239,11 @@ struct LocalRanking {
 }
 
 impl LocalRanking {
-    /// Every card of `catalogue` matching one port, its evidence added to the device's.
+    /// Every card of `catalogue` matching one port, its evidence added to the device's. `asked`
+    /// are the requests sent to the device.
     fn port(&mut self, catalogue: &[crate::recognition::Candidate], port: &str, usb: Option<(u16, u16)>,
-            replies: &[Vec<u8>], order: crate::recognition::TierOrder) -> Vec<Value> {
-        crate::recognition::rank(port, usb, replies, catalogue, usize::MAX, order).iter().enumerate().map(|(at, r)| {
+            replies: &[Vec<u8>], asked: &[&[u8]], order: crate::recognition::TierOrder) -> Vec<Value> {
+        crate::recognition::rank_asked(port, usb, replies, Some(asked), catalogue, usize::MAX, order).iter().enumerate().map(|(at, r)| {
             let id = &catalogue[r.index].id;
             let seen = self.evidence.entry(id.clone()).or_default();
             *seen = seen.union(r.evidence);
@@ -1280,11 +1281,12 @@ impl LocalRanking {
 }
 
 /// The candidates of `catalogue` for one device seen on `ports`, each a label and what it
-/// heard, best first: the list the detection of a device gives with no service.
+/// heard, best first: the list the detection of a device gives with no service. For the learn
+/// mode, which sends no maker request: none counts.
 pub(crate) fn local_candidates<'a>(catalogue: &[crate::recognition::Candidate], ports: impl Iterator<Item = (&'a str, &'a [Vec<u8>])>,
                                    usb: Option<(u16, u16)>, order: crate::recognition::TierOrder) -> Vec<Value> {
     let mut ranking = LocalRanking::default();
-    let per_port = ports.map(|(port, replies)| (port, ranking.port(catalogue, port, usb, replies, order))).collect();
+    let per_port = ports.map(|(port, replies)| (port, ranking.port(catalogue, port, usb, replies, &[], order))).collect();
     merge_candidates(per_port, Some(&ranking))
 }
 
@@ -1331,6 +1333,7 @@ pub fn detect_hardware(index: &DeviceIndex, probes_of: Option<ProbesOf>, answers
     let plan = if probe { held_plan(&capture, &probes, consent)? } else { Vec::new() };
     let found = crate::detect::replay(&capture);
     let said = answers(&found)?;
+    let found = Observed { ports: found, sent: capture.requests };
     detection_report(index, &said, by_file, probe, found, faults, &plan, order)
 }
 
@@ -1345,7 +1348,7 @@ fn held_plan(capture: &crate::capture::Capture, probes: &[crate::recognition::Pr
 /// cards of one device.
 pub fn detect_capture(devices_dir: &Path, capture: &crate::capture::Capture, order: crate::recognition::TierOrder) -> Result<Vec<Value>, String> {
     let index = DeviceIndex::build(devices_dir, order);
-    let report = detection_report(&index, &[], true, false,crate::detect::replay(capture), Vec::new(), &[], order)?;
+    let report = detection_report(&index, &[], true, false,Observed::replayed(capture), Vec::new(), &[], order)?;
     Ok(report["structuredContent"]["devices"].as_array().cloned().unwrap_or_default())
 }
 
@@ -1355,7 +1358,7 @@ pub fn detect_capture_held(devices_dir: &Path, capture: &crate::capture::Capture
                            consent: &[String], order: crate::recognition::TierOrder) -> Result<Vec<Value>, String> {
     let index = DeviceIndex::build(devices_dir, order);
     let plan = held_plan(capture, probes, consent)?;
-    let report = detection_report(&index, &[], true, true,crate::detect::replay(capture), Vec::new(), &plan, order)?;
+    let report = detection_report(&index, &[], true, true,Observed::replayed(capture), Vec::new(), &plan, order)?;
     Ok(report["structuredContent"]["devices"].as_array().cloned().unwrap_or_default())
 }
 
@@ -1425,12 +1428,32 @@ pub fn software_cards_only(index: &DeviceIndex, candidates: Vec<Value>) -> Vec<V
         .and_then(|id| index.find(id)).is_some_and(|e| e.kind == "software")).collect()
 }
 
-/// The report of `detect_hardware` over the devices `found`. `answers` is what the service said of
+/// What a detection observed: its ports, and the requests that went out on them.
+struct Observed {
+    ports: Vec<crate::detect::Probed>,
+    sent: Vec<crate::capture::Request>,
+}
+
+impl Observed {
+    fn replayed(capture: &crate::capture::Capture) -> Self {
+        Self { ports: crate::detect::replay(capture), sent: capture.requests.clone() }
+    }
+}
+
+/// Ports on which nothing is known to have gone out.
+impl From<Vec<crate::detect::Probed>> for Observed {
+    fn from(ports: Vec<crate::detect::Probed>) -> Self {
+        Self { ports, sent: Vec::new() }
+    }
+}
+
+/// The report of `detect_hardware` over the devices `observed`. `answers` is what the service said of
 /// each port, one answer per port in order; without any, the ports are matched against `index`.
 #[allow(clippy::too_many_arguments)] // the caller's order of the cards is the eighth value
 fn detection_report(index: &DeviceIndex, answers: &[Value], by_file: bool, probe: bool,
-                    found: Vec<crate::detect::Probed>, faults: Vec<crate::device::DeviceFault>,
+                    observed: impl Into<Observed>, faults: Vec<crate::device::DeviceFault>,
                     plan: &[crate::recognition::PortSends], order: crate::recognition::TierOrder) -> Result<Value, String> {
+    let Observed { ports: found, sent } = observed.into();
     let offline = answers.is_empty();
     // Why a port was kept from the service: its device is judged here, as offline.
     let kept_of = |i: usize| answers.get(i).and_then(|a| a["kept_private"].as_str());
@@ -1445,9 +1468,13 @@ fn detection_report(index: &DeviceIndex, answers: &[Value], by_file: bool, probe
         let mut unlisted: Vec<Value> = Vec::new();
         let kept = group.iter().find_map(|&i| kept_of(i));
         let local = offline || kept.is_some();
+        // The requests that went out to one of the ports of this device.
+        let asked: Vec<&[u8]> = sent.iter()
+            .filter(|r| group.iter().any(|&i| found[i].out_name.as_ref() == Some(&r.port)))
+            .map(|r| r.bytes.as_slice()).collect();
         for &i in &group {
             if local {
-                matched[i] = ranking.port(&catalogue, found[i].label(), found[i].usb, &found[i].replies, order);
+                matched[i] = ranking.port(&catalogue, found[i].label(), found[i].usb, &found[i].replies, &asked, order);
             }
             let (mut candidates, mut more): (Vec<Value>, Vec<Value>) =
                 std::mem::take(&mut matched[i]).into_iter().partition(|c| c["kind"] == "candidate");
