@@ -6,9 +6,11 @@ use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 use std::time::Duration;
 
-use super::online::{Online, Settings};
+use super::connect::{kept_said, why_kept, Why};
+use super::mcp::{covers_card, covers_declared};
+use super::online::Online;
 use crate::capture::Capture;
-use crate::detect::{client_key, client_kind, observe as observe_system, usb_cards, usb_of_port, ClientKey, ClientKind};
+use crate::detect::{client_key, client_kind, observe as observe_system, usb_cards, usb_of_port, ClientKey, ClientKind, Probed};
 use crate::mcp::{content_structured, hardware_candidates, has_strong, is_possible, local_candidates, slugify, software_cards_only,
                  say_tied, state_label, unlisted_text, DeviceIndex, McpOptions, TIED_STATE};
 pub use crate::midi_port::{Heard, Unit, Wire};
@@ -316,8 +318,11 @@ pub(crate) type SharesFingerprint<'a> = &'a dyn Fn(&str, &str, &str, &str, &[(Un
 /// The sharing of the fingerprint of the port the person named, as a learn mode runs it.
 pub(crate) type SharesLearned<'a> = &'a dyn Fn(&[(Unit, Learned)]) -> Result<String, String>;
 
+/// For each device a learn mode reports, what it is told when it is kept from the service.
+pub(crate) type Kept = Vec<Option<String>>;
+
 /// What a caller gives to know what the service says of the devices a learn mode found.
-pub(crate) type MatchesOf<'a> = &'a dyn Fn(&[(Unit, Learned)]) -> ServiceMatches;
+pub(crate) type MatchesOf<'a> = &'a dyn Fn(&[(Unit, Learned)]) -> (ServiceMatches, Kept);
 
 /// The one device whose port `port` names, or the refusal that asks to name exactly one port.
 pub(crate) fn sharing_target<'a>(port: &str, learned: &'a [(Unit, Learned)]) -> Result<&'a (Unit, Learned), String> {
@@ -339,7 +344,7 @@ fn not_linked_share(port: &str, _vendor: &str, _model: &str, _firmware: &str, le
 /// local catalogue only, and a share that says it is not sent. The server receives it as its
 /// `detect_mode`.
 pub fn detect_offline(args: &Value, index: &DeviceIndex, opts: &McpOptions, open: crate::midi_port::Opener) -> Result<Value, String> {
-    learn_tool(args, index, opts, &not_linked_share, &|_| ServiceMatches::NotLinked, open)
+    learn_tool(args, index, opts, &not_linked_share, &|_| (ServiceMatches::NotLinked, Vec::new()), open)
 }
 
 /// `detect_hardware` in learn mode as the tool is called: the arguments read, the fingerprint
@@ -369,8 +374,8 @@ pub(crate) fn learn_hardware(index: &DeviceIndex, matches: MatchesOf, listen: Du
                              order: crate::recognition::TierOrder, open: crate::midi_port::Opener) -> Result<Value, String> {
     let learned = learn_all(open, listen).map_err(|e| format!("MIDI scan: {e}"))?;
     let sharing = share.map(|s| s(&learned)).transpose()?;
-    let service = matches(&learned);
-    let mut report = learn_report(&learned, index, listen, &service, order);
+    let (service, kept) = matches(&learned);
+    let mut report = report_of(&learned, index, listen, &service, &kept, order);
     if let Some(said) = sharing {
         report["structuredContent"]["sharing"] = json!(said);
         let text = format!("{}\nSharing: {said}", report["content"][0]["text"].as_str().unwrap_or_default());
@@ -506,18 +511,42 @@ pub fn refusal_in_words(said: &str, command: bool) -> String {
 /// by what was named or looked at. A port of the system is left out. Pure: no MIDI.
 pub fn learn_report(learned: &[(Unit, Learned)], catalogue: &DeviceIndex, listen: Duration,
                     service: &ServiceMatches, order: crate::recognition::TierOrder) -> Value {
+    report_of(learned, catalogue, listen, service, &[], order)
+}
+
+/// An output of a device, the input it answers on, and what that input heard.
+type Paired<'a> = (Option<&'a String>, Option<&'a String>, Vec<Vec<u8>>);
+
+/// The ports of a device as they are judged.
+fn paired<'a>(d: &'a Unit, l: &Learned) -> Vec<Paired<'a>> {
+    crate::detect::pair_ports(&d.outputs, &d.inputs).into_iter().map(|(out, input)| {
+        let input = input.map(|i| &d.inputs[i]);
+        let heard = l.sysex.iter().filter(|(p, _)| Some(p) == input).map(|(_, m)| m.clone()).collect();
+        (out.map(|o| &d.outputs[o]), input, heard)
+    }).collect()
+}
+
+/// Why the `private` list keeps each device of `devices` from the service (`connect::why_kept`),
+/// on the ports the learn mode observed of it.
+fn kept_devices(index: &DeviceIndex, private: &[String], devices: &[&(Unit, Learned)]) -> Vec<Option<Why>> {
+    let observed: Vec<Vec<Probed>> = devices.iter().map(|(d, l)| paired(d, l).into_iter().map(|(out, input, replies)| Probed {
+        out_index: None, out_name: out.cloned(), in_index: None, in_name: input.cloned(), identity: None, usb: d.usb, replies,
+        client_kind: d.client_kind,
+    }).collect()).collect();
+    why_kept(index, private, &observed.iter().map(|ports| ports.iter().collect()).collect::<Vec<_>>())
+}
+
+/// `learn_report`, each device of `kept` saying why nothing of it was sent.
+fn report_of(learned: &[(Unit, Learned)], catalogue: &DeviceIndex, listen: Duration, service: &ServiceMatches,
+             kept: &[Option<String>], order: crate::recognition::TierOrder) -> Value {
     let candidates = hardware_candidates(catalogue);
     let devices: Vec<Value> = learn_devices(learned).into_iter().enumerate().map(|(at, (d, l))| {
         // The local catalogue judges the device as the detection does: all its ports together,
         // each on what it heard itself. Only a strong proof names a driver.
         let program = d.client_kind == ClientKind::User;
         let local = if program { Vec::new() } else {
-            let ports: Vec<(&str, Vec<Vec<u8>>)> = crate::detect::pair_ports(&d.outputs, &d.inputs).into_iter().filter_map(|(out, input)| {
-                let input = input.map(|i| &d.inputs[i]);
-                let label = out.map(|o| &d.outputs[o]).or(input)?;
-                let heard = l.sysex.iter().filter(|(p, _)| Some(p) == input).map(|(_, m)| m.clone()).collect();
-                Some((label.as_str(), heard))
-            }).collect();
+            let ports: Vec<(&str, Vec<Vec<u8>>)> = paired(d, l).into_iter()
+                .filter_map(|(out, input, heard)| Some((out.or(input)?.as_str(), heard))).collect();
             local_candidates(&candidates, ports.iter().map(|(port, heard)| (*port, heard.as_slice())), d.usb, order)
         };
         let named: Vec<Value> = match service {
@@ -552,6 +581,7 @@ pub fn learn_report(learned: &[(Unit, Learned)], catalogue: &DeviceIndex, listen
             driver
         });
         let driver = remote.or(local);
+        let kept = kept.get(at).and_then(Option::as_ref);
         let mut out = json!({
             "port": d.label(),
             "inputs": d.inputs,
@@ -568,12 +598,17 @@ pub fn learn_report(learned: &[(Unit, Learned)], catalogue: &DeviceIndex, listen
             None => {
                 let proposed = l.fingerprint["identity_reply"].as_str().and_then(identity_firmware);
                 if let Some(v) = &proposed { out["proposed_firmware"] = json!(v); }
+                // Of a kept device, the service was asked nothing.
+                let looked = if kept.is_some() { &ServiceMatches::NotLinked } else { service };
                 out["next_step"] = json!(if with_card.is_empty() {
-                    next_step(service, proposed.as_deref())
+                    next_step(looked, proposed.as_deref())
                 } else {
                     possible_step(&with_card, proposed.as_deref())
                 });
             }
+        }
+        if let Some(why) = kept {
+            out["kept_private"] = json!(why);
         }
         out
     }).collect();
@@ -593,13 +628,34 @@ pub fn learn_report(learned: &[(Unit, Learned)], catalogue: &DeviceIndex, listen
 /// system ports left out). Never fails: an unreachable service is `Unreachable`.
 pub fn learn_service_matches(server: Option<&Online>, learned: &[(Unit, Learned)]) -> ServiceMatches {
     let Some(server) = server else { return ServiceMatches::NotLinked };
+    service_matches(server, &learn_devices(learned), &[])
+}
+
+/// `learn_service_matches` under the `private` list: a device it keeps is not sent, and why is
+/// given beside the matches, on the drivers of `index`.
+pub(crate) fn learn_shared_matches(server: Option<&Online>, learned: &[(Unit, Learned)], index: &DeviceIndex, private: &[String])
+    -> (ServiceMatches, Kept) {
+    let Some(server) = server else { return (ServiceMatches::NotLinked, Vec::new()) };
     let devices = learn_devices(learned);
-    if devices.is_empty() { return ServiceMatches::Answered(Vec::new()); }
-    let ports: Vec<Value> = devices.iter().map(|(d, l)| crate::mcp::detect_port(d.label(),
+    let kept: Kept = kept_devices(index, private, &devices).into_iter()
+        .map(|why| why.map(|why| kept_said(why, index, private))).collect();
+    (service_matches(server, &devices, &kept), kept)
+}
+
+/// The service asked of the devices of `devices` that `kept` does not hold back, one list per
+/// device in order, empty for a kept one.
+fn service_matches(server: &Online, devices: &[&(Unit, Learned)], kept: &[Option<String>]) -> ServiceMatches {
+    let shared: Vec<usize> = (0..devices.len()).filter(|&i| kept.get(i).is_none_or(Option::is_none)).collect();
+    let mut all = vec![Vec::new(); devices.len()];
+    if shared.is_empty() { return ServiceMatches::Answered(all); }
+    let ports: Vec<Value> = shared.iter().map(|&i| devices[i]).map(|(d, l)| crate::mcp::detect_port(d.label(),
         l.fingerprint["identity_reply"].as_str().into_iter().map(str::to_string).collect(), d.usb)).collect();
-    let alone: Vec<Vec<usize>> = (0..devices.len()).map(|i| vec![i]).collect();
+    let alone: Vec<Vec<usize>> = (0..shared.len()).map(|i| vec![i]).collect();
     match server.detect_entries(&ports, &alone) {
-        Ok(answers) => ServiceMatches::Answered((0..devices.len()).map(|i| answers.get(i).map(crate::mcp::port_answer).unwrap_or_default()).collect()),
+        Ok(answers) => {
+            for (&at, answer) in shared.iter().zip(&answers) { all[at] = crate::mcp::port_answer(answer); }
+            ServiceMatches::Answered(all)
+        }
         Err(_) => ServiceMatches::Unreachable,
     }
 }
@@ -618,15 +674,25 @@ pub(super) struct Share<'a> {
     pub(super) command: bool,
     pub(super) client: Option<&'a Online>,
     pub(super) private: &'a [String],
+    /// The drivers the device is recognised with, to judge it against the list.
+    pub(super) index: &'a DeviceIndex,
 }
 
 /// Shares the fingerprint of the one device `share.port` names, and says what happened. A
 /// failure of the service is said here and on the standard error, and the detection goes on.
 pub(super) fn share_learned(share: &Share, learned: &[(Unit, Learned)]) -> Result<String, String> {
-    let (unit, one) = sharing_target(share.port, learned)?;
+    let target = sharing_target(share.port, learned)?;
+    let (unit, one) = target;
+    // A device the list covers is not shared under any name; one in doubt is the person's to name.
+    let devices = learn_devices(learned);
+    let whys = kept_devices(share.index, share.private, &devices);
+    if devices.iter().zip(whys).any(|(d, why)| std::ptr::eq(*d, target) && why == Some(Why::Listed)) {
+        return Ok(format!("not sent: {} is kept private, the private list covers its device", unit.label()));
+    }
     let name = format!("{} {}", share.vendor, share.model);
     let id = device_id(share.vendor, share.model);
-    if Settings::covers(share.private, &id, &id) {
+    if covers_declared(share.private, &name)
+        || share.index.find(&id).is_some_and(|e| covers_card(share.index, share.private, &e.id, &e.slug)) {
         return Ok(format!("not sent: {name} is private on this machine"));
     }
     let (Some(client), Some(file)) = (share.client, super::online::settings_file()) else {
@@ -658,10 +724,11 @@ pub fn print_learning(open: crate::midi_port::Opener, listen_ms: Option<u64>, sh
     let client = super::online::linked()?.then(|| Online::new(super::online::SERVER));
     let private = super::online::read_settings()?.private;
     let (linked, kept) = (client.as_ref(), private.as_slice());
-    let share = share.map(|(port, vendor, model, firmware)| move |learned: &[(Unit, Learned)]|
-        share_learned(&Share { port, vendor, model, firmware, command: true, client: linked, private: kept }, learned));
     let catalogue = DeviceIndex::build(&super::online::cache_dir().unwrap_or_default(), order);
-    let matches = |learned: &[(Unit, Learned)]| learn_service_matches(client.as_ref(), learned);
+    let index = &catalogue;
+    let share = share.map(|(port, vendor, model, firmware)| move |learned: &[(Unit, Learned)]|
+        share_learned(&Share { port, vendor, model, firmware, command: true, client: linked, private: kept, index }, learned));
+    let matches = |learned: &[(Unit, Learned)]| learn_shared_matches(client.as_ref(), learned, index, kept);
     let report = learn_hardware(&catalogue, &matches, listen, share.as_ref().map(|s| s as SharesLearned), order, open)
         .map_err(|e| anyhow::anyhow!(e))?;
     if let Some(said) = report["structuredContent"]["sharing"].as_str() { println!("Sharing: {said}"); }
@@ -675,6 +742,7 @@ pub fn print_learning(open: crate::midi_port::Opener, listen_ms: Option<u64>, sh
         println!("{}  (out {}; in {})", d["port"].as_str().unwrap_or("?"), names("outputs"), names("inputs"));
         println!("  fingerprint: {}", serde_json::to_string_pretty(&d["fingerprint"]).unwrap_or_default().replace('\n', "\n  "));
         println!("  measured: {}", d["measured"]);
+        if let Some(why) = d["kept_private"].as_str() { println!("  kept private: {why}"); }
         if let Some(step) = d["next_step"].as_str() { println!("  next step: {step}"); }
     }
     Ok(())

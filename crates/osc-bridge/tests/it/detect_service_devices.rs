@@ -120,7 +120,7 @@ fn detect(service: &Service, ports: &[&str]) -> Vec<Value> {
     hardware.inputs = hardware.ports.clone();
     let options = McpOptions { devices_dir: None::<PathBuf>, default_target: "127.0.0.1:9000".parse().unwrap(),
         tier_order: tier_rank, detect_mode: None };
-    let answers = |found: &[Probed]| osc_bridge::synthub::mcp::detect_answers(&service.client, found);
+    let answers = |found: &[Probed]| osc_bridge::synthub::mcp::detect_answers(&service.client, found, &[], &fixtures());
     let report = detect_tool(&json!({}), &fixtures(), &options, None, &answers, &hardware.opener()).unwrap();
     report["structuredContent"]["devices"].as_array().unwrap().clone()
 }

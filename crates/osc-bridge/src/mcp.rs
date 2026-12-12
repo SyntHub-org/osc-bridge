@@ -1432,7 +1432,9 @@ fn detection_report(index: &DeviceIndex, answers: &[Value], by_file: bool, probe
                     found: Vec<crate::detect::Probed>, faults: Vec<crate::device::DeviceFault>,
                     plan: &[crate::recognition::PortSends], order: crate::recognition::TierOrder) -> Result<Value, String> {
     let offline = answers.is_empty();
-    let catalogue = if offline { hardware_candidates(index) } else { Vec::new() };
+    // Why a port was kept from the service: its device is judged here, as offline.
+    let kept_of = |i: usize| answers.get(i).and_then(|a| a["kept_private"].as_str());
+    let catalogue = if offline || (0..found.len()).any(|i| kept_of(i).is_some()) { hardware_candidates(index) } else { Vec::new() };
     let mut matched: Vec<Vec<Value>> = (0..found.len()).map(|i| answers.get(i).map(port_answer).unwrap_or_default()).collect();
     matched.resize_with(found.len(), Vec::new);
     // One answer per device: the ports of a device are judged together, a candidate keeping the
@@ -1441,8 +1443,10 @@ fn detection_report(index: &DeviceIndex, answers: &[Value], by_file: bool, probe
         let mut per_port: Vec<(&str, Vec<Value>)> = Vec::new();
         let mut ranking = LocalRanking::default();
         let mut unlisted: Vec<Value> = Vec::new();
+        let kept = group.iter().find_map(|&i| kept_of(i));
+        let local = offline || kept.is_some();
         for &i in &group {
-            if offline {
+            if local {
                 matched[i] = ranking.port(&catalogue, found[i].label(), found[i].usb, &found[i].replies, order);
             }
             let (mut candidates, mut more): (Vec<Value>, Vec<Value>) =
@@ -1454,7 +1458,7 @@ fn detection_report(index: &DeviceIndex, answers: &[Value], by_file: bool, probe
             for u in more { if !unlisted.contains(&u) { unlisted.push(u); } }
             per_port.push((found[i].label(), candidates));
         }
-        let mut candidates = merge_candidates(per_port, offline.then_some(&ranking));
+        let mut candidates = merge_candidates(per_port, local.then_some(&ranking));
         for c in candidates.iter_mut() {
             c["device"] = c["id"].clone();
             if let Some(e) = c["device"].as_str().and_then(|id| index.find(id)) {
@@ -1472,7 +1476,7 @@ fn detection_report(index: &DeviceIndex, answers: &[Value], by_file: bool, probe
         // A run command needs a strong proof and no rival holding one too: of the service's
         // devices any other, of the cards matched here one of equal score or of its equality.
         let driver = candidates.first().filter(|first| has_strong(first) && first["state"] != TIED_STATE
-            && !candidates[1..].iter().any(|o| has_strong(o) && (!offline || o["score"] == first["score"])))
+            && !candidates[1..].iter().any(|o| has_strong(o) && (!local || o["score"] == first["score"])))
             .and_then(|c| if by_file { c["file"].as_str() } else { c["device"].as_str() });
         let run_command = match (driver, d.out_index) {
             (Some(driver), Some(out)) => Some(run_command(driver, out, d.in_index, cfg!(windows))),
@@ -1502,6 +1506,9 @@ fn detection_report(index: &DeviceIndex, answers: &[Value], by_file: bool, probe
         });
         if !unlisted.is_empty() {
             device["unlisted"] = json!(unlisted);
+        }
+        if let Some(why) = kept {
+            device["kept_private"] = json!(why);
         }
         let mut held: Option<Vec<String>> = None;
         for sends in group.iter().filter_map(|&i| found[i].out_index.and_then(|o| plan.get(o))) {
@@ -1628,6 +1635,9 @@ pub fn format_detection(devices: &[Value], probe: bool) -> String {
         let id16 = |k: &str| d["usb"][k].as_u64().and_then(|n| u16::try_from(n).ok());
         if let (Some(v), Some(p)) = (id16("vendor_id"), id16("product_id")) {
             let _ = writeln!(out, "  usb: {v:04x}:{p:04x}");
+        }
+        if let Some(why) = d["kept_private"].as_str() {
+            let _ = writeln!(out, "  kept private: {why}");
         }
         if let Some(held) = d["held_back"].as_array().filter(|h| !h.is_empty()) {
             let _ = writeln!(out, "  held back (no consent, see --consent): {} maker request(s)", held.len());

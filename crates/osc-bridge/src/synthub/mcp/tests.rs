@@ -369,7 +369,7 @@ fn the_link_sends_the_usb_ids_of_a_port_that_has_them_as_numbers_and_none_otherw
         crate::detect::Probed { out_index: Some(1), out_name: Some("Virtual".into()), in_index: Some(1), in_name: Some("Virtual".into()),
             identity: None, usb: None, replies: Vec::new(), client_kind: crate::detect::ClientKind::Unknown },
     ];
-    let answers = detect_answers(&client, &found).unwrap();
+    let answers = detect_answers(&client, &found, &[], &fixtures()).unwrap();
     assert_eq!(answers.len(), 2, "one answer of the service per port");
     let sent = detects.lock().unwrap().clone();
     let ports = sent[0]["ports"].as_array().unwrap();

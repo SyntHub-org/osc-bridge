@@ -11,6 +11,13 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+### Fixed — a private device stays private in a detection
+
+- A linked `detect` or `detect_hardware`, learn mode included, no longer sends the service the port names, identity
+  replies or USB ids of a device of the `private` list, nor, when the list is not empty, of a device it does not
+  recognise. The result still lists such a device, recognised by the cached drivers, and says why it was not sent.
+- `share_fingerprint` sends nothing of a device the list covers, whatever name is declared.
+
 ### Fixed — the catalogue index and the local MCP server
 
 - A folder of the catalogue that cannot be read is named with its cause on the standard error, and the other drivers are

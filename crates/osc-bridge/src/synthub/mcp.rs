@@ -18,7 +18,8 @@ use std::time::Duration;
 
 use super::online::{Online, Settings, FORWARDED_TOOLS};
 use super::service_tools;
-use super::learn::{learn_service_matches, learn_tool, share_learned, Learned, Share, Unit};
+use super::connect::{kept_said, why_kept};
+use super::learn::{learn_shared_matches, learn_tool, share_learned, Learned, Share, Unit};
 use crate::mcp::{content_structured, device_arg, DeviceIndex, Known, McpOptions};
 
 /// Tools a private device keeps on the machine: refused before anything is
@@ -286,13 +287,13 @@ fn call_tool_with(name: &str, args: &Value, opts: &McpOptions, index: &DeviceInd
     if name == "detect_hardware" {
         if args.get("learn").and_then(Value::as_bool) == Some(true) {
             let shares = |port: &str, vendor: &str, model: &str, firmware: &str, learned: &[(Unit, Learned)]|
-                share_learned(&Share { port, vendor, model, firmware, command: false, client: Some(&link.client), private: &link.private }, learned);
-            let matches = |learned: &[(Unit, Learned)]| learn_service_matches(server.map(|l| &l.client), learned);
+                share_learned(&Share { port, vendor, model, firmware, command: false, client: Some(&link.client), private: &link.private, index }, learned);
+            let matches = |learned: &[(Unit, Learned)]| learn_shared_matches(server.map(|l| &l.client), learned, index, &link.private);
             return learn_tool(args, index, opts, &shares, &matches, open);
         }
         if let Some(server) = server {
             let probes = || service_probes(&server.client);
-            let answers = |found: &[crate::detect::Probed]| detect_answers(&server.client, found);
+            let answers = |found: &[crate::detect::Probed]| detect_answers(&server.client, found, &link.private, index);
             return crate::mcp::detect_tool(args, index, opts, Some(&probes), &answers, open);
         }
     }
@@ -332,9 +333,33 @@ fn private_trust(id: &str, entry: &Value) -> Value {
     answer
 }
 
-/// What the service says of each port of `found`, one answer per port, in order.
-pub fn detect_answers(client: &Online, found: &[crate::detect::Probed]) -> Result<Vec<Value>, String> {
-    service_answers(client, found)
+/// What the service says of each port of `found`, one answer per port, in order. A port the
+/// `private` list keeps (`connect::why_kept`, on the drivers of `index`) is not sent: its answer
+/// names no device and says why in `kept_private`.
+pub fn detect_answers(client: &Online, found: &[crate::detect::Probed], private: &[String], index: &DeviceIndex)
+    -> Result<Vec<Value>, String> {
+    let groups = crate::detect::group_probed(found);
+    let devices: Vec<Vec<&crate::detect::Probed>> = groups.iter().map(|g| g.iter().map(|&i| &found[i]).collect()).collect();
+    let mut kept: Vec<Option<String>> = vec![None; found.len()];
+    for (group, why) in groups.iter().zip(why_kept(index, private, &devices)) {
+        let said = why.map(|why| kept_said(why, index, private));
+        for &i in group { kept[i].clone_from(&said); }
+    }
+    let shared: Vec<usize> = (0..found.len()).filter(|&i| kept[i].is_none()).collect();
+    let mut said = if shared.is_empty() {
+        Vec::new()
+    } else {
+        let ports: Vec<&crate::detect::Probed> = shared.iter().map(|&i| &found[i]).collect();
+        // The devices shared, their ports by rank among those sent.
+        let entries: Vec<Vec<usize>> = groups.iter()
+            .map(|g| g.iter().filter_map(|i| shared.binary_search(i).ok()).collect::<Vec<_>>())
+            .filter(|entry| !entry.is_empty()).collect();
+        service_answers(client, &ports, &entries)?
+    }.into_iter();
+    Ok(kept.into_iter().zip(found).map(|(kept, port)| match kept {
+        Some(why) => json!({ "port": port.label(), "devices": [], "kept_private": why }),
+        None => said.next().unwrap_or_default(),
+    }).collect())
 }
 
 /// The requests the service says recognise devices.
@@ -343,18 +368,18 @@ fn service_probes(server: &Online) -> Result<Vec<crate::recognition::Probe>, Str
         requests recognise devices, and it could not be reached: {e}. Offline, the ports are matched against the drivers cached here."))
 }
 
-/// What the service says of each port of `found`, one answer per port in order; the devices
-/// of the report it groups together are each asked again alone (`Online::detect_entries`).
-fn service_answers(server: &Online, found: &[crate::detect::Probed]) -> Result<Vec<Value>, String> {
+/// The service asked of `found`, one answer per port in order; the devices of `entries` it
+/// groups together are each asked again alone (`Online::detect_entries`).
+fn service_answers(server: &Online, found: &[&crate::detect::Probed], entries: &[Vec<usize>]) -> Result<Vec<Value>, String> {
     let ports: Vec<Value> = found.iter().map(|d| crate::mcp::detect_port(d.label(),
         d.replies.iter().map(|r| crate::mcp::hex_bytes(r)).collect(), d.usb)).collect();
-    server.detect_entries(&ports, &crate::detect::group_probed(found)).map_err(|e| format!("detect_hardware asks the SyntHub server to match \
+    server.detect_entries(&ports, entries).map_err(|e| format!("detect_hardware asks the SyntHub server to match \
         the ports, and it could not be reached: {e}. Offline, the ports are matched against the drivers cached here."))
 }
 
 /// Whether `private` covers a device named « maker model » without a card: its slug is compared
 /// to the list under each cut of the words into maker and model.
-fn covers_declared(private: &[String], name: &str) -> bool {
+pub(super) fn covers_declared(private: &[String], name: &str) -> bool {
     let words: Vec<&str> = name.split_whitespace().collect();
     (1..=words.len()).any(|k| {
         let id = format!("{}/{}", crate::mcp::slugify(&words[..k].join(" "), '-'), crate::mcp::slugify(&words[k..].join(" "), '-'));
@@ -434,9 +459,13 @@ pub fn print_detection(open: crate::midi_port::Opener, devices_dir: Option<&Path
     } else {
         let index = DeviceIndex::build(&root, order);
         let server = (devices_dir.is_none() && super::online::linked()?).then(|| Online::new(super::online::SERVER));
+        let private = match &server {
+            Some(_) => super::online::read_settings()?.private,
+            None => Vec::new(),
+        };
         let probes = || service_probes(server.as_ref().expect("asked only when linked"));
         let answers = |found: &[crate::detect::Probed]| match &server {
-            Some(server) => service_answers(server, found),
+            Some(server) => detect_answers(server, found, &private, &index),
             None => Ok(Vec::new()),
         };
         let report = crate::mcp::detect_hardware(&index, server.as_ref().map(|_| &probes as &dyn Fn() -> Result<Vec<crate::recognition::Probe>, String>),

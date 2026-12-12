@@ -81,8 +81,9 @@ private = [
 - `offline = true` cuts the link: nothing is sent, and only the drivers
   already in the cache are used. For a single run: `osc-bridge mcp --offline`
   or `OSC_BRIDGE_OFFLINE=1`.
-- A private device: its reports, learned mappings, fixes, presets and trust
-  lookups stay on your machine. A device named as the list names it is not
+- A private device: its ports, reports, learned mappings, fixes, presets and trust
+  lookups stay on your machine (a detection does not send its ports either, see
+  "The hosted server and the relay" for the doubt). A device named as the list names it is not
   fetched by that name either; its driver comes from the cache (or a file of
   yours) — fetching it again means asking the server for it, without your
   account.
@@ -161,7 +162,17 @@ terminal says so. An entry of the list that covers no cached driver keeps every
 port private (the `--test-synth` synth apart) until you cache its driver with
 `osc-bridge inspect`, which asks the service for that name.
 
-The recognition has limits, and `--private-port` keeps such ports private:
+A linked detection (`osc-bridge detect`, `detect_hardware`, their learn
+mode) applies the same decision before it asks the service which devices are
+plugged in: nothing of a port kept private is sent. It recognises the devices
+on what it observed, and sends them no message more for this. The result still
+lists a kept device, recognised by the drivers cached here, and says that it was
+not sent and why. In learn mode, the fingerprint of a device the list covers is
+not sent, whatever name you give. A device that is only in doubt is not a
+private device: when you name it (vendor, model, firmware) by a name the list
+does not cover, its fingerprint is sent, and nothing else of its port.
+
+The recognition has limits, and on the relay `--private-port` keeps such ports private:
 
 - it rests on the cached drivers: with an empty cache every port stays private;
 - with `vendor/*`, a device of that maker whose driver is missing may be taken

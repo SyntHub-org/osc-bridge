@@ -13,6 +13,7 @@ mod port_rules;
 mod registry_dependencies;
 mod recognition_ties;
 mod private_devices_at_the_relay;
+mod private_devices_in_detection;
 mod preset_licence;
 mod possible_meanings;
 mod sysex_way_numbers;

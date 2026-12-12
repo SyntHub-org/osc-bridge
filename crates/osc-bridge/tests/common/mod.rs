@@ -85,6 +85,12 @@ pub struct FakeSynthHub {
     pub list_delay_ms: Arc<Mutex<u64>>,
     /// What `GET /v1/trust` answers.
     pub trust: Arc<Mutex<Value>>,
+    /// Set, the fake matches ports too: `GET /v1/detect` answers these probes, `POST /v1/detect`
+    /// names the device `service/said` for each port asked, and `POST /v1/fingerprints` is taken.
+    /// Absent, the three are not found.
+    pub matching: Arc<Mutex<Option<Vec<Value>>>>,
+    /// The method, URL and body of every request received.
+    pub received: Arc<Mutex<Vec<(String, String, String)>>>,
     /// A body (answered 200) for a request path, query included (`/v1/librarian/request`,
     /// `/v1/presets/<id>/messages`), before anything else the service knows.
     pub canned: Arc<Mutex<std::collections::HashMap<String, Value>>>,
@@ -108,15 +114,35 @@ impl FakeSynthHub {
         let trust = Arc::new(Mutex::new(serde_json::json!({ "devices": {} })));
         let canned = Arc::new(Mutex::new(std::collections::HashMap::<String, Value>::new()));
         let (listed, counted, delayed, trusted, prepared) = (tools.clone(), list_requests.clone(), list_delay_ms.clone(), trust.clone(), canned.clone());
+        let matching = Arc::new(Mutex::new(None::<Vec<Value>>));
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let (matched, heard) = (matching.clone(), received.clone());
         std::thread::spawn(move || {
             for mut req in server.incoming_requests() {
                 let url = req.url().to_string();
+                let mut bytes = Vec::new();
+                let _ = std::io::Read::read_to_end(req.as_reader(), &mut bytes);
+                let sent = String::from_utf8_lossy(&bytes).into_owned();
+                let method = req.method().to_string();
+                heard.lock().unwrap().push((method.clone(), url.clone(), sent.clone()));
+                let probes = matched.lock().unwrap().clone();
                 let if_none_match = req.headers().iter().find(|h| h.field.equiv("If-None-Match")).map(|h| h.value.to_string());
                 let canned_body = prepared.lock().unwrap().get(&url).cloned();
                 let (status, body, etag) = if let Some(body) = canned_body {
-                    let mut sent = String::new();
-                    let _ = std::io::Read::read_to_string(req.as_reader(), &mut sent);
                     (200, body.to_string().into_bytes(), None)
+                } else if let (Some(probes), "/v1/detect") = (&probes, url.as_str()) {
+                    let answer = if method == "GET" {
+                        serde_json::json!({ "probes": probes })
+                    } else {
+                        let asked: Value = serde_json::from_str(&sent).unwrap();
+                        let ports: Vec<Value> = asked["ports"].as_array().unwrap().iter().map(|p| serde_json::json!({
+                            "port": p["port"], "devices": [{ "id": "service/said", "name": "Said by the service", "probability": 0.9,
+                                "proofs": [{ "nature": "strong", "kind": "identity reply", "port": p["port"] }] }] })).collect();
+                        serde_json::json!({ "ports": ports })
+                    };
+                    (200, answer.to_string().into_bytes(), None)
+                } else if probes.is_some() && url == "/v1/fingerprints" {
+                    (200, b"{}".to_vec(), None)
                 } else if url == "/v1/access/challenge" {
                     // The service's delivery (accepts any proof: this fake does not check accounts).
                     (200, br#"{"challenge":"fake","algorithm":"sha256","bits":4,"deliver":"/v1/access/deliver"}"#.to_vec(), None)
@@ -125,8 +151,6 @@ impl FakeSynthHub {
                     (200, serde_json::json!({ "id": id, "user_id": id, "mcp_path": format!("/u/{id}/mcp"), "tier": "free" })
                         .to_string().into_bytes(), None)
                 } else if url.starts_with("/u/") && url.ends_with("/mcp") {
-                    let mut sent = String::new();
-                    std::io::Read::read_to_string(req.as_reader(), &mut sent).unwrap();
                     let rpc: Value = serde_json::from_str(&sent).unwrap();
                     if rpc["method"] == "tools/list" {
                         *counted.lock().unwrap() += 1;
@@ -143,8 +167,6 @@ impl FakeSynthHub {
                         (status, body.to_string().into_bytes(), None)
                     }
                 } else if url == "/mcp" && listed.lock().unwrap().is_some() {
-                    let mut sent = String::new();
-                    std::io::Read::read_to_string(req.as_reader(), &mut sent).unwrap();
                     let rpc: Value = serde_json::from_str(&sent).unwrap();
                     if rpc["method"] == "tools/list" {
                         let tools = listed.lock().unwrap().clone().unwrap_or_default();
@@ -191,7 +213,7 @@ impl FakeSynthHub {
                 let _ = req.respond(resp);
             }
         });
-        Self { base, requests, forwarded, tool_answer, tools, list_requests, list_delay_ms, trust, canned }
+        Self { base, requests, forwarded, tool_answer, tools, list_requests, list_delay_ms, trust, canned, matching, received }
     }
 
     /// The requests received so far for driver files (`/api/v1/devices/…`).

@@ -45,32 +45,25 @@ pub fn kept_private(private: &[String], drivers: Option<&Path>, test_synth: bool
 pub(super) fn recognise_ports(private: &[String], drivers: Option<&Path>, test_synth: bool, open: Opener) -> Result<Recognition> {
     let index = DeviceIndex::build(drivers.unwrap_or(Path::new("")), tier_rank);
     let mut kept = Kept::default();
-    // An entry no cached driver answers to may be the device of any port.
-    for entry in private {
-        let one = std::slice::from_ref(entry);
-        if !index.entries.iter().any(|e| covers_card(&index, one, &e.id, &e.slug)) {
-            kept.notices.push(format!(
-                "'{entry}' in the private list covers no driver cached here: every port is kept private. Cache its driver \
-                 (`osc-bridge inspect {entry}`, which asks the SyntHub service for that name), then restart `osc-bridge connect`."));
-        }
+    let uncached = uncached_entries(&index, private);
+    for entry in &uncached {
+        kept.notices.push(format!(
+            "'{entry}' in the private list covers no driver cached here: every port is kept private. Cache its driver \
+             (`osc-bridge inspect {entry}`, which asks the SyntHub service for that name), then restart `osc-bridge connect`."));
     }
-    let unknown_entry = !kept.notices.is_empty();
-    let capture = observe(open, !unknown_entry, LISTEN, &[], &[])?;
+    let capture = observe(open, uncached.is_empty(), LISTEN, &[], &[])?;
     let found = replay(&capture);
-    let candidates = hardware_candidates(&index);
-    // The devices as their port names, and whether the list or the doubt keeps each one.
-    let devices: Vec<(Vec<String>, Option<Why>)> = group_probed(&found).into_iter().map(|group| {
-        let ports: Vec<&Probed> = group.iter().map(|&i| &found[i]).collect();
-        let names = ports.iter().flat_map(|p| [&p.out_name, &p.in_name]).flatten().cloned().collect();
-        let why = if unknown_entry { Some(Why::Entry) } else { why_private(&index, private, &candidates, &ports) };
-        (names, why)
-    }).collect();
-    for (names, why) in &devices {
-        if why.is_some() {
-            for name in names {
+    let devices: Vec<Vec<&Probed>> = group_probed(&found).into_iter()
+        .map(|group| group.iter().map(|&i| &found[i]).collect()).collect();
+    let own = own_whys(&index, private, &devices);
+    // The ports of the devices kept for themselves first, then those they take with them.
+    for whys in [&own, &spread(&own, &devices)] {
+        for (ports, why) in devices.iter().zip(whys) {
+            if why.is_none() { continue; }
+            for name in names(ports) {
                 if !kept.ports.contains(name) {
                     kept.ports.push(name.clone());
-                    if *why == Some(Why::Doubt) {
+                    if *why == Some(Why::Doubt) && std::ptr::eq(whys, &own) {
                         kept.notices.push(format!(
                             "{name}: kept private, its device is not recognised. To share it, cache its driver \
                              (`osc-bridge inspect <device>`), then restart `osc-bridge connect`."));
@@ -79,18 +72,6 @@ pub(super) fn recognise_ports(private: &[String], drivers: Option<&Path>, test_s
             }
         }
     }
-    // Ports of one name share their fate, and so do all the ports of each of their devices.
-    loop {
-        let before = kept.ports.len();
-        for (names, _) in &devices {
-            if names.iter().any(|n| kept.ports.contains(n)) {
-                for name in names {
-                    if !kept.ports.contains(name) { kept.ports.push(name.clone()); }
-                }
-            }
-        }
-        if kept.ports.len() == before { break; }
-    }
     // The virtual synth is the known device `examples/test_synth`.
     if test_synth && covers_card(&index, private, "examples/test_synth", "test_synth") {
         kept.ports.push(TEST_SYNTH_PORT.to_string());
@@ -98,8 +79,85 @@ pub(super) fn recognise_ports(private: &[String], drivers: Option<&Path>, test_s
     Ok(Recognition { kept, seen: (capture.outputs, capture.inputs) })
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Why { Listed, Doubt, Entry }
+/// Why a device stays private, the one that prevails first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Why {
+    /// The list covers the device recognised.
+    Listed,
+    /// An entry of the list covers no cached driver: it may be any device.
+    Entry,
+    /// No strong proof says which device it is.
+    Doubt,
+}
+
+/// For each device (the ports observed of it), why the `private` list keeps it from the service;
+/// None when it is shared. The one decision of every door to the service: the relay and the
+/// detection, on the drivers of `index`. Devices holding a port of one name share their fate.
+pub(crate) fn why_kept(index: &DeviceIndex, private: &[String], devices: &[Vec<&Probed>]) -> Vec<Option<Why>> {
+    spread(&own_whys(index, private, devices), devices)
+}
+
+/// What the person is told of a device a detection keeps from the service.
+pub(crate) fn kept_said(why: Why, index: &DeviceIndex, private: &[String]) -> String {
+    const LIFT: &str = "unplug your private devices, remove the entry from the list (`osc-bridge privacy --public";
+    match why {
+        Why::Listed => "not sent to the SyntHub server: the private list covers this device".into(),
+        Why::Doubt => format!("not sent to the SyntHub server: its device is not recognised, and the private list is not empty. \
+            If you know the device, cache its driver (`osc-bridge inspect <device>`); else {LIFT} <entry>`) and run the detection again."),
+        Why::Entry => {
+            let uncached = uncached_entries(index, private);
+            let named = uncached.iter().map(|e| format!("'{e}'")).collect::<Vec<_>>().join(", ");
+            let entry = uncached.first().copied().unwrap_or("<entry>");
+            format!("not sent to the SyntHub server: {named} in the private list covers no driver cached here, so every port is \
+                kept private. If you know that device, cache its driver (`osc-bridge inspect {entry}`); else {LIFT} {entry}`) \
+                and run the detection again.")
+        }
+    }
+}
+
+/// The entries of the list no cached driver answers to.
+fn uncached_entries<'a>(index: &DeviceIndex, private: &'a [String]) -> Vec<&'a str> {
+    private.iter().filter(|entry| {
+        let one = std::slice::from_ref(*entry);
+        !index.entries.iter().any(|e| covers_card(index, one, &e.id, &e.slug))
+    }).map(String::as_str).collect()
+}
+
+/// The names of the ports of a device, inputs and outputs.
+fn names<'s, 'a: 's>(ports: &'s [&'a Probed]) -> impl Iterator<Item = &'a String> + 's {
+    ports.iter().copied().flat_map(|p| [&p.out_name, &p.in_name]).flatten()
+}
+
+/// Why each device is kept for what it is: the list covers it, or it is in doubt.
+fn own_whys(index: &DeviceIndex, private: &[String], devices: &[Vec<&Probed>]) -> Vec<Option<Why>> {
+    if private.is_empty() {
+        return vec![None; devices.len()];
+    }
+    let candidates = hardware_candidates(index);
+    let unknown_entry = !uncached_entries(index, private).is_empty();
+    devices.iter().map(|ports| match why_private(index, private, &candidates, ports) {
+        Some(Why::Listed) => Some(Why::Listed),
+        _ if unknown_entry => Some(Why::Entry),
+        why => why,
+    }).collect()
+}
+
+/// Ports of one name share their fate, and so do all the ports of each of their devices.
+fn spread(own: &[Option<Why>], devices: &[Vec<&Probed>]) -> Vec<Option<Why>> {
+    let mut whys = own.to_vec();
+    loop {
+        let before = whys.clone();
+        for (at, ports) in devices.iter().enumerate() {
+            for (other, why) in devices.iter().zip(&before) {
+                let Some(why) = *why else { continue };
+                if names(ports).any(|n| names(other).any(|o| o == n)) {
+                    whys[at] = Some(whys[at].map_or(why, |mine| mine.min(why)));
+                }
+            }
+        }
+        if whys == before { return whys; }
+    }
+}
 
 /// Why the device of `ports` stays private; None when a strong proof (identity reply, USB ids)
 /// recognises it and the list covers none of the cards that carry one.

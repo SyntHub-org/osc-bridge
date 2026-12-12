@@ -144,6 +144,7 @@ mod private;
 
 pub use crate::midi_port::TEST_SYNTH_PORT;
 pub use private::{kept_private, Kept};
+pub(crate) use private::{kept_said, why_kept, Why};
 
 /// A virtual synth for tests: answers the MIDI Identity Request as
 /// manufacturer 7D (reserved for non-commercial use), family 1, model 1,
