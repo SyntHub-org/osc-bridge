@@ -11,6 +11,11 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+### Fixed — the published links lead to the repository
+
+- The documentation and the package manifests name the public repository, https://gitlab.com/Roomi-Fields/osc-bridge, its work items
+  and its files. The CI badge of the README, whose flow no longer exists, is gone.
+
 ### Fixed — a private device stays private in a detection
 
 - A linked `detect` or `detect_hardware`, learn mode included, no longer sends the service the port names, identity

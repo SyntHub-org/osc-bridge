@@ -1,6 +1,5 @@
 # osc-bridge
 
-[![CI](https://github.com/roomi-fields/osc-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/roomi-fields/osc-bridge/actions/workflows/ci.yml)
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue.svg)](LICENSE)
 
 **Declarative OSC bridge for music hardware *and* software — and an MCP server to drive it from an LLM.**
@@ -228,7 +227,7 @@ For Linux x86-64 and Windows x86-64, download the binary of your platform from
 
 ### From source
 ```
-git clone https://github.com/roomi-fields/osc-bridge
+git clone https://gitlab.com/Roomi-Fields/osc-bridge
 cd osc-bridge
 cargo build --release
 ./target/release/osc-bridge list

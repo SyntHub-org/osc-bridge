@@ -73,7 +73,7 @@ This is the npm distribution wrapper. Source, device catalogue, schema
 reference, the 30-minute "first device" tutorial, and the interactive device
 browser all live in the main repository:
 
-**https://github.com/roomi-fields/osc-bridge**
+**https://gitlab.com/Roomi-Fields/osc-bridge**
 
 ## License
 

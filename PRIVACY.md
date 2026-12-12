@@ -214,4 +214,4 @@ What the server records — accounts, tool calls, reports, device identities —
 is described in the
 [API for agents](https://synthub.org/api/) page.
 
-**Contact:** https://github.com/roomi-fields/osc-bridge/issues
+**Contact:** https://gitlab.com/Roomi-Fields/osc-bridge/-/work_items

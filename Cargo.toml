@@ -11,7 +11,7 @@ edition = "2021"
 license = "AGPL-3.0-or-later"
 # Not published on crates.io: the application ships as release binaries and an npm wrapper.
 publish = false
-repository = "https://github.com/roomi-fields/osc-bridge"
+repository = "https://gitlab.com/Roomi-Fields/osc-bridge"
 
 [workspace.dependencies]
 midir = "0.10"

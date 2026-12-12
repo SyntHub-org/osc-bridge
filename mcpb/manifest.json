@@ -11,11 +11,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/roomi-fields/osc-bridge.git"
+    "url": "https://gitlab.com/Roomi-Fields/osc-bridge.git"
   },
   "homepage": "https://synthub.org/",
-  "documentation": "https://github.com/roomi-fields/osc-bridge/blob/main/docs/MCP.md",
-  "support": "https://github.com/roomi-fields/osc-bridge/issues",
+  "documentation": "https://gitlab.com/Roomi-Fields/osc-bridge/-/blob/main/docs/MCP.md",
+  "support": "https://gitlab.com/Roomi-Fields/osc-bridge/-/work_items",
   "icon": "icon.png",
   "keywords": [
     "mcp",

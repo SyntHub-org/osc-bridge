@@ -37,7 +37,7 @@
     "url": "git+https://gitlab.com/Roomi-Fields/osc-bridge.git"
   },
   "bugs": {
-    "url": "https://github.com/roomi-fields/osc-bridge/issues"
+    "url": "https://gitlab.com/Roomi-Fields/osc-bridge/-/work_items"
   },
   "license": "AGPL-3.0-or-later",
   "author": "roomi-fields",

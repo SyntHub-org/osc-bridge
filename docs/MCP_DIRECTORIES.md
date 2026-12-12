@@ -19,9 +19,9 @@ Legend: ✅ live · ⚠️ submitted, pending · 🔄 auto-indexing in progress 
 
 | Channel | Status | Notes |
 |---|---|---|
-| npm — `@roomi-fields/osc-bridge` | ✅ | v0.16.0 (2026-10-24), catalogue bundled up to 0.16 (later versions fetch each driver from SynthHub), README leads with the hosted endpoint; published by npm trusted publishing from `release.yml` (no token) |
+| npm — `@roomi-fields/osc-bridge` | ✅ | v0.16.0 (2026-10-24), catalogue bundled up to 0.16 (later versions fetch each driver from SynthHub), README leads with the hosted endpoint; published by npm trusted publishing from the GitLab flow (`.gitlab-ci.yml`, no token) |
 | Official MCP Registry — `org.synthub/osc-bridge` | ❌ | published by the GitLab flow from the next version tag, once the owner has made the settings of [INTERFACE.md](INTERFACE.md); the former `io.github.*` entry stays frozen |
-| GitHub repo metadata | ✅ | public; About description + homepage (Pages site) set to the 3-strata framing; topics include `mcp`, `mcp-server`, `model-context-protocol`, `midi`, `osc`, `claude`, `ableton`, `bitwig`, `reaper`, `daw`, `live-coding` (20-topic cap reached — dropped the long-tail vendor topics) |
+| GitLab repository — `Roomi-Fields/osc-bridge` | ✅ | public |
 | `roomi-fields/claude-plugins` marketplace | ✅ | entry added 2026-05-14 |
 | Site — synthub.org | ✅ | built from SynthHub since 2026-10-23: a page per device, 10 articles, JSON-LD, llms.txt; GitHub Pages is a pointer page |
 

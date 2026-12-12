@@ -20,7 +20,7 @@ Or download a binary from the [download page](https://synthub.org/downloads/osc-
 or build from source:
 
 ```bash
-git clone https://github.com/roomi-fields/osc-bridge
+git clone https://gitlab.com/Roomi-Fields/osc-bridge
 cd osc-bridge && cargo build --release      # binary in target/release/
 ```
 

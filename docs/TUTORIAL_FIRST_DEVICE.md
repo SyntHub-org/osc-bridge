@@ -19,7 +19,7 @@ example; that's the dictionary.
 ## Prerequisites (5 min)
 
 ```bash
-git clone https://github.com/roomi-fields/osc-bridge
+git clone https://gitlab.com/Roomi-Fields/osc-bridge
 cd osc-bridge
 cargo build --release
 ./target/release/osc-bridge --help
@@ -220,7 +220,7 @@ tested it on the synth, `report_result` records that it works, on which
 firmware.
 
 No MCP client at hand? Open a
-[device request](https://github.com/roomi-fields/osc-bridge/issues/new?template=new_device_request.yml)
+[device request](https://gitlab.com/Roomi-Fields/osc-bridge/-/issues/new)
 with the file attached.
 
 ---

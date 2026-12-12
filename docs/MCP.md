@@ -158,7 +158,7 @@ settings file, `<config>/osc-bridge/settings.toml`, created the first time
 osc-bridge starts: `offline = true` cuts the link, and `private = [...]` lists
 devices (an id, an OSC prefix, or `vendor/*`) about which nothing is sent.
 `osc-bridge privacy` shows the settings and the file's path. Details:
-[privacy](https://github.com/roomi-fields/osc-bridge/blob/main/PRIVACY.md).
+[privacy](https://gitlab.com/Roomi-Fields/osc-bridge/-/blob/main/PRIVACY.md).
 
 ## Typical workflow
 
