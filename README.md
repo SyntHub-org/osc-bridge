@@ -39,8 +39,8 @@ npx -y @roomi-fields/osc-bridge mcp
 As a **standalone bridge / CLI**:
 
 ```bash
-npm install -g @roomi-fields/osc-bridge      # downloads the prebuilt binary
-# or grab a binary directly from the Releases page
+npm install -g @roomi-fields/osc-bridge      # downloads the prebuilt binary (Linux x86-64, Windows x86-64)
+# or download it from https://synthub.org/downloads/osc-bridge/
 osc-bridge run --device arturia/minilab3 --out-port 4   # a driver id, or a JSON file of yours
 ```
 
@@ -99,7 +99,7 @@ These requests present the anonymous account of this machine. A JSON file on you
 - **N-to-N orchestration.** One process can drive several synths at once (`osc-bridge orchestrate --config bridge.toml`), each reachable under its own OSC prefix — so two MatrixBrutes live side-by-side as `/matrixbrute-1` and `/matrixbrute-2`.
 - **First-class reconfigurable controllers (Electra One MK2).** Upload a generated preset as one OSC call; the bridge parses the JSON, reconfigures the device over SysEx, and *dynamically* rewires its own CC↔OSC routing so each knob on the new layout is reachable by name. Self-describing over OSC: `/bridge/docs` returns the integration guide, `/electra1/routes/list` returns the authoritative address table, so clients (or LLM-driven integrators) never hardcode slugification or protocol details. See [§ Reconfigurable controllers](#reconfigurable-controllers-electra-one-mk2--the-scripts-stress-test) below.
 - **Escape hatch when JSON isn't enough.** For devices with checksums, quirky scaling, or stateful protocols, an optional per-parameter `transform` / per-command `script` runs Lua 5.4 sandboxed (1 MiB / 10 ms caps, no `os`/`io`/loaders). Used sparingly — `osc-bridge lint` warns on every script use — but it lets the declarative core stay small without giving up on edge cases. See [`docs/scripting.md`](docs/scripting.md).
-- **Runtime you can trust.** Rate-limiting per device, backpressure-aware, zero-alloc hot path, no GC. Single static binary on Windows / Linux / macOS.
+- **Runtime you can trust.** Rate-limiting per device, backpressure-aware, zero-alloc hot path, no GC. A native binary for Windows and Linux x86-64; on Linux it uses the system's ALSA library.
 
 ## Supported devices
 
@@ -224,7 +224,7 @@ the device JSON that calls `ob.register_cc_route` per control. No core changes.
 ## Install & quick start
 
 ### Prebuilt binaries
-Download the binary of your platform from
+For Linux x86-64 and Windows x86-64, download the binary of your platform from
 [synthub.org/downloads/osc-bridge/](https://synthub.org/downloads/osc-bridge/) (one folder per version, with its `SHA256SUMS`), or run `npm install -g @roomi-fields/osc-bridge`.
 
 ### From source

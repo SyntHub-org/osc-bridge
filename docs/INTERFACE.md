@@ -6,7 +6,7 @@ The repository publishes a program, an installer, a directory entry and crates. 
 
 | Published thing | Where | Who takes it |
 |---|---|---|
-| the `osc-bridge` program, one file per platform | `https://synthub.org/downloads/osc-bridge/v<version>/` with its `SHA256SUMS` (`<sha256>  <file>` per line): `osc-bridge-linux-x86_64`, `osc-bridge-windows-x86_64.exe`, `osc-bridge-macos-arm64`, `osc-bridge-macos-x86_64` | people, the npm installer |
+| the `osc-bridge` program, one file per platform | `https://synthub.org/downloads/osc-bridge/v<version>/` with its `SHA256SUMS` (`<sha256>  <file>` per line): `osc-bridge-linux-x86_64`, `osc-bridge-windows-x86_64.exe` | people, the npm installer |
 | the installer | npm, `@roomi-fields/osc-bridge` (`npx @roomi-fields/osc-bridge`) | people, agents' MCP clients |
 | the directory entry | the MCP registry (`server.json`), the Claude plugin (`.claude-plugin/plugin.json`), the bundle (`mcpb/manifest.json`) | MCP clients and directories |
 | the crates `synth-core`, `synth-io`, `synthhub-protocol`, `osc-bridge` | the git tag `v<version>` of this repository | the SyntHub service and site |
@@ -18,15 +18,15 @@ The version is written once, in `[workspace.package]` of the root `Cargo.toml`; 
 
 | Step | Done by | Result |
 |---|---|---|
-| the owner asks for a version | the owner | the version and its changelog entry on main, the version published on synthub.org and the release on GitHub |
-| build | the CI (`release`) | the four programs attached to the release |
+| the owner asks for a version | the owner | the version and its changelog entry on main |
+| build and deposit | `scripts/release.sh`, on the owner's machines | the two programs and their `SHA256SUMS` on synthub.org |
 | publish | the CI (`npm-publish`), after every build | the npm package, then the registry entry |
 
 A run started by hand republishes the npm package of an existing release, and does nothing when that version is already on npm.
 
 ## The faults
 
-- `no prebuilt binary for platform` — the installer runs on a platform no release covers; it names the four covered and points to building from source.
+- `no prebuilt binary for platform` — the installer runs on a platform no release covers; it names the two platforms covered, linux-x64 and win32-x64, and points to building from source.
 - a version mirror that differs — `sync_version.py --check` fails and names the file.
 - an old form of a published surface — an explicit error naming the current form and asking to install the current version (frame, R15).
 
@@ -45,5 +45,5 @@ A run started by hand republishes the npm package of an existing release, and do
 
 ## Risks
 
-- The installer's file names and the CI's are written in two places (`npm/scripts/postinstall.js`, `.github/workflows/release.yml`); a platform added in one and not the other fails only at install.
-- No program is built for Linux ARM or Windows ARM; a person there builds from source.
+- The installer's file names and the release's are written in two places (`npm/scripts/postinstall.js`, `scripts/release.sh`); a platform added in one and not the other fails only at install.
+- No program is built for macOS, Linux ARM or Windows ARM; a person there builds from source.

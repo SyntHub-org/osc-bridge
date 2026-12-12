@@ -3,6 +3,9 @@
 //! manifest says what the code's schemas say. Online tools (`take_sound`,
 //! `load_preset`, the server's relayed tools) have their schemas from the
 //! server and are in no local list; server.json carries no list.
+//!
+//! @lit-source: what docs/MCP.md and the two READMEs publish to a person (the tool lists and
+//! the rule of `equally_matching`) is the subject of these tests.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -88,8 +91,8 @@ fn bundle_manifest_describes_each_tool_as_the_code_does() {
     }
 }
 
-/// The input schema (`required` names, property names) of an offline tool, from the code.
-fn code_schema(tool: &str) -> (BTreeSet<String>, BTreeSet<String>) {
+/// The definition of an offline tool, as the code lists it.
+fn code_tool(tool: &str) -> Value {
     let dir = super::common::temp("tool-schemas");
     let opts = osc_bridge::mcp::McpOptions {
         devices_dir: Some(dir.path().to_path_buf()),
@@ -102,8 +105,20 @@ fn code_schema(tool: &str) -> (BTreeSet<String>, BTreeSet<String>) {
     let mut out = Vec::new();
     osc_bridge::mcp::serve_with_midi(opts, input.as_bytes(), &mut out, &crate::common::refusing("published_tool_lists")).unwrap();
     let reply: Value = serde_json::from_str(String::from_utf8(out).unwrap().lines().next().unwrap()).unwrap();
-    let t = reply["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == tool).unwrap().clone();
-    schema_names(&t)
+    reply["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == tool).unwrap().clone()
+}
+
+/// The input schema (`required` names, property names) of an offline tool, from the code.
+fn code_schema(tool: &str) -> (BTreeSet<String>, BTreeSet<String>) {
+    schema_names(&code_tool(tool))
+}
+
+fn manifest() -> Value {
+    serde_json::from_str(&root_file("mcpb/manifest.json").1).unwrap()
+}
+
+fn manifest_tool(tool: &str) -> Value {
+    manifest()["tools"].as_array().unwrap().iter().find(|t| t["name"] == tool).unwrap().clone()
 }
 
 fn schema_names(tool: &Value) -> (BTreeSet<String>, BTreeSet<String>) {
@@ -156,4 +171,56 @@ fn readme_tool_paragraphs_name_every_offline_tool_without_a_written_number() {
         assert_same_tools(&file, &backticked_names(&paragraph), &defined);
         assert!(!has_number_word(&paragraph), "{file}: the tools paragraph writes a number in letters");
     }
+}
+
+#[test]
+fn bundle_manifest_declares_only_the_platforms_a_program_is_published_for() {
+    let declared: BTreeSet<String> = manifest()["compatibility"]["platforms"].as_array().unwrap().iter()
+        .map(|p| p.as_str().unwrap().to_string()).collect();
+    assert_eq!(declared, BTreeSet::from(["linux".to_string(), "win32".to_string()]), "no program is published for macOS");
+}
+
+#[test]
+fn bundle_manifest_gives_send_the_arguments_the_code_takes() {
+    assert_eq!(manifest_tool("send")["inputSchema"], code_tool("send")["inputSchema"]);
+}
+
+#[test]
+fn bundle_manifest_marks_send_with_the_risk_hints_of_the_code() {
+    let (published, code) = (manifest_tool("send"), code_tool("send"));
+    for hint in ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"] {
+        assert!(code["annotations"][hint].is_boolean(), "the code says {hint}");
+        assert_eq!(published["annotations"][hint], code["annotations"][hint], "send: {hint}");
+    }
+}
+
+/// When a matched driver carries `equally_matching`: the reviewed wording of the rule.
+const EQUALLY_MATCHING_RULE: &str = include_str!("../fixtures/equally_matching_rule.txt");
+
+/// The description says when `equally_matching` is present in the words of the rule, and names
+/// the field nowhere else (Markdown backticks aside).
+fn assert_states_the_rule(where_: &str, description: &str) {
+    let rule = EQUALLY_MATCHING_RULE.trim();
+    let plain = description.replace('`', "");
+    assert!(plain.contains(rule), "{where_}: the description of detect_hardware lacks the rule: {rule}");
+    let outside = plain.replace(rule, "");
+    assert!(!outside.contains("equally_matching"), "{where_}: equally_matching is also described outside the rule: {outside}");
+}
+
+#[test]
+fn detect_hardware_says_when_equally_matching_is_present_in_the_program() {
+    assert_states_the_rule("program", code_tool("detect_hardware")["description"].as_str().unwrap());
+}
+
+#[test]
+fn detect_hardware_says_when_equally_matching_is_present_in_the_bundle_manifest() {
+    assert_states_the_rule("mcpb/manifest.json", manifest_tool("detect_hardware")["description"].as_str().unwrap());
+}
+
+#[test]
+fn detect_hardware_says_when_equally_matching_is_present_in_the_mcp_guide() {
+    let (file, text) = root_file("docs/MCP.md");
+    let row = text.lines().find(|l| l.starts_with("| `detect_hardware` |"))
+        .unwrap_or_else(|| panic!("{file}: no row for detect_hardware"));
+    assert_states_the_rule(&file, row);
 }

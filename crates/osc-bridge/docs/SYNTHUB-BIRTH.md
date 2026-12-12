@@ -1,5 +1,7 @@
 # The birth of the repository `synthub` — statement and plan
 
+Since the date of this statement, `release.yml` and `platforms.yml` have been removed from the repository.
+
 Statement of 2026-11-23 for ticket OB-ud1.29 (exploration: no repository is created, nothing is moved, renamed or
 published). It reads the copy at commit `046fb005`. It carries out `RENAME-SYNTHUB.md` § 4 (row R2) and `FRONTIER.md`
 § 9, whose decisions it does not reopen: the program is SyntHub, command `synthub`, in `roomi-fields/synthub`,

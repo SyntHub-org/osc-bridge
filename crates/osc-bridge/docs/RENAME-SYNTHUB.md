@@ -1,5 +1,7 @@
 # The program takes the name SyntHub — statement
 
+Since the date of this statement, `release.yml` and `platforms.yml` have been removed from the repository.
+
 Statement of 2026-11-22 for ticket OB-ud1.12 (exploration: nothing is renamed, published or sent).
 
 Decided by the owner (2026-11-22, repositories and strategy, replacing any earlier wording):

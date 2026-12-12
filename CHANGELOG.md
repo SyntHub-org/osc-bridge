@@ -11,6 +11,14 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+### Changed — the published texts say what the program does
+
+- Two programs are published per version, for Linux x86-64 and Windows x86-64, deposited on synthub.org with their
+  `SHA256SUMS`; no GitHub release is made. **No program is published for macOS**: a person there builds from source.
+- The bundle manifest declares `linux` and `win32` only, and describes `send` with `confirm_overwrite` and the risk
+  hints of the program.
+- The description of `detect_hardware` says when `equally_matching` is present.
+
 ### Changed — breaking: a port kept private never reaches the service through the relay
 
 - `osc-bridge connect --private-port <name>`: the service is no longer told of the port. Its name is in no frame,

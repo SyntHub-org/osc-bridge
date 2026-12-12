@@ -1,0 +1,1 @@
+Offline, when an identity reply recognised the first driver, only the drivers of its equality (the same proofs: several firmwares answer alike) carry equally_matching, which lists the others of the equality; otherwise a recognised driver lists in equally_matching the other recognised drivers of the same score.

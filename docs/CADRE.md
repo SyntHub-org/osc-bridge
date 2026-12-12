@@ -12,7 +12,7 @@
 
 ## Returns
 
-- **R5** A GitHub release per version, carrying the program for Linux x86-64, Windows x86-64, macOS ARM and macOS x86-64.
+- **R5** A release per version, deposited on synthub.org with its checksums, carrying the program for Linux x86-64 and Windows x86-64.
 - **R6** The npm package `@roomi-fields/osc-bridge`, which fetches the program of its own version at install, and the entry of the MCP registry that names it.
 - **R7** A git tag per version, from which another repository takes `synth-core`, `synth-io`, `synthhub-protocol` and the application as crates.
 
