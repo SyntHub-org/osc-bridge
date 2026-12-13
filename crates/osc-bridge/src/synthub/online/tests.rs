@@ -25,6 +25,32 @@ fn settings_default_to_sharing_and_round_trip() {
 }
 
 #[test]
+fn a_private_entry_holds_hyphen_underscore_and_space_as_one_separator() {
+    let covered = [
+        ("novation/bass_station_ii", "novation/bass-station-ii", "bs2"),
+        ("novation/bass-station-ii", "novation/bass_station_ii", "bs2"),
+        ("novation/bass station ii", "novation/bass_station_ii", "bs2"),
+        ("novation/bass_station_ii", "novation/bass-station-ii.fw-1", "bs2"),
+        ("bass-station-ii", "novation/bass_station_ii", "bs2"),
+        ("/bass_station", "acme/other", "bass-station"),
+        ("some_maker/*", "some-maker/box", "box"),
+        ("some-maker/*", "some_maker/box", "box"),
+    ];
+    for (entry, id, slug) in covered {
+        assert!(Settings::covers(&[entry.to_string()], id, slug), "{entry} covers {id} ({slug})");
+    }
+    let public = [
+        ("novation/bass_station_ii", "novation/bass-station", "bass-station"),
+        ("novation/bass_station_ii", "novation/summit", "summit"),
+        ("novation/bass-station-ii", "novation/bassstation-ii", "bs"),
+        ("some_maker/*", "somemaker/box", "box"),
+    ];
+    for (entry, id, slug) in public {
+        assert!(!Settings::covers(&[entry.to_string()], id, slug), "{entry} does not cover {id} ({slug})");
+    }
+}
+
+#[test]
 fn driver_ids_stay_inside_the_cache() {
     assert!(is_driver_id("korg/minilogue") && is_driver_id("arturia/microfreak.vendor.fw-freakpatch-0.3.0"));
     for bad in ["../etc/passwd", "/abs", "korg/../x", "korg//x", "a\\b", "korg", "a/b/c", "korg/.hidden", "korg/x y", ""] {

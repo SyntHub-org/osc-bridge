@@ -72,6 +72,68 @@ fn a_private_device_keeps_its_reports_on_the_machine() {
     assert!(other.contains("could not be reached"), "another device is shared: {other}");
 }
 
+/// An index of the drivers `(id, name, OSC prefix)` written in a folder of its own.
+fn cached(drivers: &[(&str, &str, &str)]) -> (tempfile::TempDir, DeviceIndex) {
+    let root = tempfile::Builder::new().prefix("osc-bridge-cached-").tempdir().unwrap();
+    for (id, name, prefix) in drivers {
+        let path = root.path().join(format!("{id}.json"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, format!(r#"{{"$schema":"https://w3id.org/osd/0.5/device.schema.json","device":{{"name":"{name}","vendor":"Acme","osc_prefix":"{prefix}"}}}}"#)).unwrap();
+    }
+    let index = DeviceIndex::build(root.path(), neutral);
+    assert_eq!(index.entries.len(), drivers.len());
+    (root, index)
+}
+
+/// What `report_result` about `device` answers on a linked copy that cannot reach the server.
+fn reported(private: &[&str], index: &DeviceIndex, device: &str) -> String {
+    let link = Link { private: private.iter().map(|p| p.to_string()).collect(), ..Link::new("http://127.0.0.1:9") };
+    call_tool("report_result", &json!({"device": device, "outcome": "works"}), &test_opts(), index, &link).unwrap_err()
+}
+
+#[test]
+fn a_private_entry_covers_the_device_written_with_hyphens_underscores_or_spaces_without_the_server() {
+    let (_root, index) = cached(&[]);
+    for entry in ["novation/bass_station_ii", "novation/bass-station-ii"] {
+        for name in ["Novation Bass Station II", "novation/bass-station-ii", "novation/bass_station_ii"] {
+            let err = reported(&[entry], &index, name);
+            assert!(err.contains("private on this machine") && err.contains("private list"), "{entry} / {name}: {err}");
+        }
+    }
+    let other = reported(&["novation/bass_station_ii"], &index, "Novation Summit");
+    assert!(!other.contains("private on this machine"), "another model is not private: {other}");
+}
+
+#[test]
+fn a_hyphenated_entry_of_a_cached_driver_covers_the_other_drivers_of_its_osc_prefix() {
+    let (_root, index) = cached(&[("acme/big_box", "Big Box", "/bigbx"), ("other/twin", "Twin", "/bigbx"),
+                                  ("other/pad", "Pad", "/pad")]);
+    for entry in ["acme/big_box", "acme/big-box"] {
+        let err = reported(&[entry], &index, "other/twin");
+        assert!(err.contains("private on this machine"), "{entry}: {err}");
+        let other = reported(&[entry], &index, "other/pad");
+        assert!(!other.contains("private on this machine"), "{entry}: {other}");
+    }
+}
+
+#[test]
+fn privacy_public_removes_the_entry_written_with_the_other_separator() {
+    let dir = tempfile::Builder::new().prefix("osc-bridge-public-").tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    let (_root, index) = cached(&[]);
+    for (listed, public) in [("novation/bass_station_ii", "novation/bass-station-ii"),
+                             ("novation/bass-station-ii", "novation/bass_station_ii")] {
+        for kept in [&[][..], &["novation/*"], &["novation/bass_station_rack"]] {
+            let private: Vec<String> = [listed].iter().chain(kept).map(|p| p.to_string()).collect();
+            Settings { private, ..Settings::default() }.save(&path).unwrap();
+            privacy(&path, &index, None, None, &[], &[public.to_string()]).unwrap();
+            let left = Settings::load(Some(&path)).unwrap().private;
+            assert_eq!(left, kept, "{listed} made public as {public}");
+            assert_eq!(Settings::covers(&left, listed, listed), kept == ["novation/*"], "{listed} with {kept:?}");
+        }
+    }
+}
+
 /// A standard MIDI file header: `MThd`, block length 6, format 1, 2 tracks, 480 ticks.
 const MIDI_HEADER: [u8; 14] = *b"MThd\0\0\0\x06\0\x01\0\x02\x01\xE0";
 const KEY: &[u8] = b"-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE KEY-----\n";

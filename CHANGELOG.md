@@ -19,6 +19,13 @@ is tracked explicitly under each release.
 - The programs are not signed by Apple. When macOS blocks a file downloaded by the browser, run
   `xattr -d com.apple.quarantine <file>` then `chmod +x <file>`, or allow it in System Settings → Privacy & Security.
 
+### Fixed — the private list holds `-`, `_` and the space as the same separator
+
+- A device listed under its catalogue id (`novation/bass_station_ii`) is private however you write its name
+  (« Novation Bass Station II », `novation/bass-station-ii`), and an entry written with `-` covers the id written with `_`.
+  Before, such a name could be shared, the fingerprint of the learn mode included.
+- `osc-bridge privacy --public` removes an entry written with the other separator.
+
 ### Fixed — a SyntHub incident no longer loses the machine's account
 
 - A 404 never replaces the account any more: the service's error is shown and the account stays.

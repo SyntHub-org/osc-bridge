@@ -16,7 +16,7 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::online::{Absent, Account, NoSuchDevice, Online, RefusedWithoutAccount, Settings, FORWARDED_TOOLS};
+use super::online::{folded, Absent, Account, NoSuchDevice, Online, RefusedWithoutAccount, Settings, FORWARDED_TOOLS};
 use super::service_tools;
 use super::connect::{kept_said, why_kept};
 use super::learn::{learn_shared_matches, learn_tool, share_learned, Learned, Share, Unit};
@@ -477,13 +477,14 @@ fn service_answers(server: &Online, found: &[&crate::detect::Probed], entries: &
         the ports, and it could not be reached: {e}. Offline, the ports are matched against the drivers cached here."))
 }
 
-/// Whether `private` covers a device named « maker model » without a card: its slug is compared
-/// to the list under each cut of the words into maker and model.
-pub(super) fn covers_declared(private: &[String], name: &str) -> bool {
+/// Whether `private` covers a device named « maker model »: its slug is compared to the list
+/// under each cut of the words into maker and model, and to the cached driver of that id.
+pub(super) fn covers_declared(index: &DeviceIndex, private: &[String], name: &str) -> bool {
     let words: Vec<&str> = name.split_whitespace().collect();
     (1..=words.len()).any(|k| {
         let id = format!("{}/{}", crate::mcp::slugify(&words[..k].join(" "), '-'), crate::mcp::slugify(&words[k..].join(" "), '-'));
         Settings::covers(private, &id, &id)
+            || index.entries.iter().any(|e| folded(&e.id) == folded(&id) && covers_card(index, private, &e.id, &e.slug))
     })
 }
 
@@ -523,11 +524,12 @@ pub fn privacy(path: &Path, index: &DeviceIndex, server: Option<&Online>, offlin
     for name in public {
         // A name the server does not know is removed as written; its refusal to answer without
         // an account is the error, unless the list holds that very name.
+        let listed = settings.private.iter().any(|p| folded(p) == folded(name));
         let id = match id_of(name) {
-            Err(e) if e.downcast_ref::<RefusedWithoutAccount>().is_some() && !settings.private.contains(name) => return Err(e),
+            Err(e) if e.downcast_ref::<RefusedWithoutAccount>().is_some() && !listed => return Err(e),
             found => found.unwrap_or_else(|_| name.clone()),
         };
-        settings.private.retain(|p| *p != id && p != name);
+        settings.private.retain(|p| folded(p) != folded(&id) && folded(p) != folded(name));
     }
     if changed { settings.save(path)?; }
     let mut out = if settings.offline {
@@ -595,7 +597,10 @@ pub fn print_detection(open: crate::midi_port::Opener, devices_dir: Option<&Path
 /// an entry that leads to a driver of the same OSC prefix covers it too.
 pub(super) fn covers_card(index: &DeviceIndex, private: &[String], id: &str, slug: &str) -> bool {
     Settings::covers(private, id, slug)
-        || private.iter().any(|p| index.find(p.trim_start_matches('/')).is_some_and(|e| e.slug == slug))
+        || private.iter().map(|p| p.trim_start_matches('/')).any(|p| {
+            index.find(p).is_some_and(|e| e.slug == slug)
+                || index.entries.iter().any(|e| e.slug == slug && folded(&e.id) == folded(p))
+        })
 }
 
 /// The driver a tool call is about, when the user keeps it private: the
@@ -608,7 +613,7 @@ pub(super) fn private_device(index: &DeviceIndex, private: &[String], args: &Val
         if covers(wanted, wanted) {
             return Some(index.find(wanted).map(|e| e.id.clone()).unwrap_or_else(|| wanted.to_string()));
         }
-        if index.find(wanted).is_none() && covers_declared(private, wanted) {
+        if index.find(wanted).is_none() && covers_declared(index, private, wanted) {
             return Some(wanted.to_string());
         }
         let entry = index.find(wanted)?;

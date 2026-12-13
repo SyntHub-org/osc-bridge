@@ -175,6 +175,7 @@ private = [
     /// Whether `private` covers a driver named by its id (`vendor/model`, or a variant
     /// `vendor/model.<variant>`) or its OSC prefix: an entry stands for the device, so it covers
     /// every name the device goes by, its variants included; `vendor/*` covers a whole maker.
+    /// Both sides are compared as `folded`.
     pub fn covers(private: &[String], id: &str, slug: &str) -> bool {
         // The device a name stands for: no leading slash, no variant.
         fn device(name: &str) -> &str {
@@ -191,11 +192,18 @@ private = [
                 || (!name.contains('/') && name == model(entry))
         }
         // An entry written as an OSC address stands for the same name without its slash.
-        private.iter().map(|p| p.trim_start_matches('/')).any(|p| match p.strip_suffix("/*") {
+        let (id, slug) = (folded(id), folded(slug));
+        private.iter().map(|p| folded(p.trim_start_matches('/'))).any(|p| match p.strip_suffix("/*") {
             Some(vendor) => id.starts_with(&format!("{vendor}/")),
-            None => p == id || p == slug || same(device(p), device(id)),
+            None => p == id || p == slug || same(device(&p), device(&id)),
         })
     }
+}
+
+/// A device name as the `private` list compares it: `-`, `_` and the space separate words
+/// alike. The ids kept, sent and shown stay as written.
+pub(super) fn folded(name: &str) -> String {
+    name.replace(['_', ' '], "-")
 }
 
 /// Where the drivers fetched from the server are kept: `$XDG_CACHE_HOME`,

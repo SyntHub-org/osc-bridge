@@ -27,6 +27,10 @@ const PAD_IDENTITY: &str = r#","identity":{"usb":[{"vendor_id":4660,"product_id"
 const ASKS_IDENTITY: &str = r#","identity":{"request":[240,125,70,76,1,247],"reply":[240,125,70,76,2]}"#;
 const ASKS_REQUEST: [u8; 6] = [0xF0, 0x7D, 0x46, 0x4C, 0x01, 0xF7];
 const ASKS_REPLY: [u8; 6] = [0xF0, 0x7D, 0x46, 0x4C, 0x02, 0xF7];
+/// The Big Box, whose catalogue id carries underscores.
+const BIG_REPLY: [u8; 17] = identity_of(11);
+const BIG_IDENTITY: &str = r#","identity":{"reply":[240,126,0,6,2,0,33,11,1,0,1,0]}"#;
+const BIG: &str = "Big:Big MIDI 1 44:0";
 
 const BOX: &str = "Box:Box MIDI 1 24:0";
 const BOX_SECOND: &str = "Box:Box MIDI 2 24:1";
@@ -43,7 +47,8 @@ const USBIDS: [(u32, &str); 2] = [(1, "1a2b:3c4d\n"), (2, "1234:5678\n")];
 fn cache() -> tempfile::TempDir {
     let root = temp("detect-private");
     for (id, name, prefix, body) in [("acme/box", "Box", "/bx", BOX_IDENTITY), ("acme/clav", "Clav", "/clav", CLAV_IDENTITY),
-                                     ("other/pad", "Pad", "/pad", PAD_IDENTITY), ("other/asks", "Asks", "/asks", ASKS_IDENTITY)] {
+                                     ("other/pad", "Pad", "/pad", PAD_IDENTITY), ("other/asks", "Asks", "/asks", ASKS_IDENTITY),
+                                     ("acme/big_box", "Big Box", "/bigbx", BIG_IDENTITY)] {
         files(root.path(), &[(&format!("{id}.json"), &device05(name, prefix, body))]);
     }
     root
@@ -61,6 +66,7 @@ fn plugged(ports: &[&str]) -> FakeHardware {
         let reply: Option<&[u8]> = match port {
             BOX => Some(&BOX_REPLY),
             CLAV => Some(&CLAV_REPLY),
+            BIG => Some(&BIG_REPLY),
             MYSTERY => Some(&UNKNOWN_REPLY),
             _ => None,
         };
@@ -167,6 +173,14 @@ fn nothing_of_a_listed_device_is_in_any_request_of_a_linked_detection() {
             assert_eq!(run.asked(), [CLAV], "listed as {entry}");
         }
     }
+}
+
+#[test]
+fn a_hyphenated_entry_keeps_the_port_of_the_cached_driver_written_with_underscores() {
+    let run = Linked::detect(&["acme/big-box"], &plugged(&[BIG, CLAV]), json!({}));
+    assert_eq!(run.asked(), [CLAV], "{:?}", run.requests);
+    assert!(run.kept(BIG).contains("private list"), "{}", run.reply);
+    run.assert_shared(CLAV);
 }
 
 #[test]
@@ -414,6 +428,21 @@ fn naming_an_unrecognised_device_outside_the_list_sends_its_fingerprint_and_noth
         assert!(run.posts("/v1/detect").is_empty(), "{private}: {:?}", run.requests);
         assert!(sharing(&run).contains("was sent"), "{}", sharing(&run));
     }
+}
+
+#[test]
+fn a_maker_and_model_written_with_spaces_are_covered_by_an_entry_written_with_underscores() {
+    let run = learn(&["novation/bass_station_ii"], &[MYSTERY], share("Mystery", "Novation", "Bass Station II"));
+    assert!(run.posts("/v1/fingerprints").is_empty(), "{:?}", run.requests);
+    assert!(sharing(&run).contains("private"), "{}", sharing(&run));
+}
+
+#[test]
+fn a_maker_and_model_written_with_spaces_are_covered_by_the_osc_prefix_of_their_cached_driver() {
+    // The prefix of the cached Big Box is not spelled by its name.
+    let run = learn(&["bigbx"], &[MYSTERY], share("Mystery", "Acme", "Big Box"));
+    assert!(run.posts("/v1/fingerprints").is_empty(), "{:?}", run.requests);
+    assert!(sharing(&run).contains("private"), "{}", sharing(&run));
 }
 
 #[test]

@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use std::time::Duration;
 
 use super::connect::{kept_said, why_kept, Why};
-use super::mcp::{covers_card, covers_declared};
+use super::mcp::covers_declared;
 use super::online::Online;
 use crate::capture::Capture;
 use crate::detect::{client_key, client_kind, observe as observe_system, usb_cards, usb_of_port, ClientKey, ClientKind, Probed};
@@ -699,9 +699,7 @@ pub(super) fn share_learned(share: &Share, learned: &[(Unit, Learned)]) -> Resul
         return Ok(format!("not sent: {} is kept private, the private list covers its device", unit.label()));
     }
     let name = format!("{} {}", share.vendor, share.model);
-    let id = device_id(share.vendor, share.model);
-    if covers_declared(share.private, &name)
-        || share.index.find(&id).is_some_and(|e| covers_card(share.index, share.private, &e.id, &e.slug)) {
+    if covers_declared(share.index, share.private, &name) {
         return Ok(format!("not sent: {name} is private on this machine"));
     }
     let (Some(client), Some(file)) = (share.client, super::online::settings_file()) else {
