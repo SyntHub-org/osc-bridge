@@ -11,6 +11,14 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+### Added — programs for macOS, to download and through npm
+
+- macOS 11 or later, Intel and Apple Silicon, beside Linux x86-64 and Windows x86-64: `osc-bridge-macos-x86_64` and
+  `osc-bridge-macos-arm64` on the download server, and `npm install` fetches the one of your Mac.
+- MIDI has not been tried on a Mac yet, and the Apple Silicon build has never been launched.
+- The programs are not signed by Apple. When macOS blocks a file downloaded by the browser, run
+  `xattr -d com.apple.quarantine <file>` then `chmod +x <file>`, or allow it in System Settings → Privacy & Security.
+
 ### Fixed — a SyntHub incident no longer loses the machine's account
 
 - A 404 never replaces the account any more: the service's error is shown and the account stays.

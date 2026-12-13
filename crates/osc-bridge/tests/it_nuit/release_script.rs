@@ -2,7 +2,9 @@
 //! Windows x86_64 binaries (gnu targets, the Windows one cross-built) and deposits them with
 //! .github/workflows/deposit-release.sh <version> <binaries folder>. Nothing is published when a
 //! build or a send fails, and a remote send checks the server's host key. The real cargo and rsync
-//! are replaced by fakes at the head of the PATH (the release script calls cargo only).
+//! are replaced by fakes at the head of the PATH (the release script calls cargo only). The two
+//! macOS programs are not built here: the release reads them from the folder
+//! scripts/build-macos.sh left (OSC_BRIDGE_MACOS_BINARIES), checks it, and deposits all four.
 //!
 //! The release script runs from a copy inside a throwaway git repository, so its version and tree
 //! checks read a tree this test controls. After a deposit it pushes the tag `v<version>` to the
@@ -11,30 +13,42 @@
 //!
 //! Environment: OSC_BRIDGE_DEPOSIT_TARGET (local folder or user@host:path), OSC_BRIDGE_DEPOSIT_KEY,
 //! OSC_BRIDGE_DEPOSIT_KNOWN_HOSTS (the file of the server's known host keys; a remote deposit
-//! without it sends nothing).
+//! without it sends nothing), OSC_BRIDGE_MACOS_BINARIES (the folder of the macOS programs).
 #![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use sha2::{Digest, Sha256};
+
 use crate::common;
 
 const LINUX: &str = "x86_64-unknown-linux-gnu";
 const WINDOWS: &str = "x86_64-pc-windows-gnu";
-const ASSETS: [&str; 2] = ["osc-bridge-linux-x86_64", "osc-bridge-windows-x86_64.exe"];
+const MACOS: [&str; 2] = ["osc-bridge-macos-arm64", "osc-bridge-macos-x86_64"];
+const ASSETS: [&str; 4] = ["osc-bridge-linux-x86_64", "osc-bridge-windows-x86_64.exe", MACOS[0], MACOS[1]];
 
-fn repo() -> PathBuf {
+pub(crate) fn sha256(path: &Path) -> String {
+    Sha256::digest(std::fs::read(path).unwrap()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The sums file of the given files of `dir`, in the format of `sha256sum`.
+fn sums_of(dir: &Path, names: &[&str]) -> String {
+    names.iter().map(|n| format!("{}  {n}\n", sha256(&dir.join(n)))).collect()
+}
+
+pub(crate) fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-const VERSION: &str = "1.2.3";
+pub(crate) const VERSION: &str = "1.2.3";
 
 /// The files of the repository the release script reads or runs, copied into the throwaway one.
 const COPIED: [&str; 3] = ["scripts/release.sh", "scripts/sync_version.py", ".github/workflows/deposit-release.sh"];
 
 /// A command that never reads the machine's git configuration nor an inherited repository.
-fn isolated(mut c: Command) -> Command {
+pub(crate) fn isolated(mut c: Command) -> Command {
     for v in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "OSC_BRIDGE_RELEASE_REMOTE"] {
         c.env_remove(v);
     }
@@ -56,18 +70,18 @@ fn deposit_script() -> PathBuf {
     repo().join(".github/workflows/deposit-release.sh")
 }
 
-fn executable(path: &Path, text: &str) {
+pub(crate) fn executable(path: &Path, text: &str) {
     std::fs::write(path, text).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 /// A work folder holding fake cargo and rsync, their logs, and the places the scripts use.
-struct Rig {
+pub(crate) struct Rig {
     work: tempfile::TempDir,
 }
 
 impl Rig {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let work = common::temp("release-script");
         let p = work.path();
         std::fs::create_dir_all(p.join("fakebin")).unwrap();
@@ -172,6 +186,10 @@ exit 0
         for rel in ["server.json", "mcpb/manifest.json"] {
             write(rel, format!("{{\n  \"version\": \"{VERSION}\"\n}}\n"));
         }
+        // The script that builds the macOS programs, run from the same tree.
+        if repo().join("scripts/build-macos.sh").is_file() {
+            std::fs::copy(repo().join("scripts/build-macos.sh"), root.join("scripts/build-macos.sh")).unwrap();
+        }
         write(".gitignore", "target/\n__pycache__/\n*.ignored\n".to_string());
         self.git(&["init", "-q", "-b", "main"]);
         self.git(&["add", "-A"]);
@@ -180,10 +198,25 @@ exit 0
             self.git(&["init", "-q", "--bare", self.path(bare).to_str().unwrap()]);
         }
         self.git(&["remote", "add", "origin", self.path("origin.git").to_str().unwrap()]);
+        self.macos_folder();
+    }
+
+    /// Writes afresh the folder of the macOS programs, as a successful build of the present commit
+    /// and version leaves it, and gives its path.
+    fn macos_folder(&self) -> PathBuf {
+        let dir = self.path("macos");
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in MACOS {
+            std::fs::write(dir.join(name), format!("mac program {name}\n")).unwrap();
+        }
+        std::fs::write(dir.join("commit"), format!("{}\n", self.git(&["rev-parse", "HEAD"]))).unwrap();
+        std::fs::write(dir.join("version"), format!("{VERSION}\n")).unwrap();
+        std::fs::write(dir.join("SHA256SUMS"), sums_of(&dir, &MACOS)).unwrap();
+        dir
     }
 
     /// Runs the real git in the throwaway repository and gives its output.
-    fn git(&self, args: &[&str]) -> String {
+    pub(crate) fn git(&self, args: &[&str]) -> String {
         let mut c = isolated(Command::new(real_git()));
         let out = c.arg("-C").arg(self.path("repo")).args(args).output().unwrap();
         assert!(out.status.success(), "git {args:?}: {}", stderr(&out));
@@ -214,14 +247,14 @@ exit 0
     }
 
     /// The release command of `version` to the local target, ready to be given more environment.
-    fn release(&self, version: &str) -> Command {
+    pub(crate) fn release(&self, version: &str) -> Command {
         let mut c = self.command(&self.release_script());
         c.arg(version).env("OSC_BRIDGE_DEPOSIT_TARGET", self.path("target"));
         c
     }
 
     /// Nothing was built, deposited, sent or pushed.
-    fn assert_nothing_happened(&self, out: &Output, case: &str) {
+    pub(crate) fn assert_nothing_happened(&self, out: &Output, case: &str) {
         assert!(!out.status.success(), "{case}: the release went through");
         assert!(self.cargo_calls().is_empty(), "{case}: {:?}", self.cargo_calls());
         assert!(listing(&self.path("target")).is_empty(), "{case}: {:?}", listing(&self.path("target")));
@@ -230,11 +263,11 @@ exit 0
         assert!(self.tags("release.git").is_empty(), "{case}");
     }
 
-    fn path(&self, rel: &str) -> PathBuf {
+    pub(crate) fn path(&self, rel: &str) -> PathBuf {
         self.work.path().join(rel)
     }
 
-    fn command(&self, script: &Path) -> Command {
+    pub(crate) fn command(&self, script: &Path) -> Command {
         let mut c = isolated(Command::new("bash"));
         let path = format!("{}:{}", self.path("fakebin").display(), std::env::var("PATH").unwrap());
         c.arg(script)
@@ -243,6 +276,7 @@ exit 0
             .env("FAKE_LOG", self.path("log"))
             .env("FAKE_REPO", self.path("repo"))
             .env("REAL_GIT", real_git())
+            .env("OSC_BRIDGE_MACOS_BINARIES", self.path("macos"))
             .env_remove("FAKE_CARGO_COMMITS")
             .env_remove("FAKE_GIT_PUSH_FAIL")
             .env("CARGO_TARGET_DIR", self.path("cargo-target"))
@@ -305,7 +339,7 @@ exit 0
     }
 
     /// The arguments of each fake cargo call, in order.
-    fn cargo_calls(&self) -> Vec<String> {
+    pub(crate) fn cargo_calls(&self) -> Vec<String> {
         std::fs::read_to_string(self.path("log/cargo"))
             .map(|t| t.lines().map(str::to_string).collect())
             .unwrap_or_default()
@@ -360,7 +394,7 @@ exit 0
     }
 }
 
-fn listing(dir: &Path) -> Vec<String> {
+pub(crate) fn listing(dir: &Path) -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(dir)
         .map(|r| r.map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect())
         .unwrap_or_default();
@@ -368,8 +402,12 @@ fn listing(dir: &Path) -> Vec<String> {
     v
 }
 
-fn stderr(out: &Output) -> String {
+pub(crate) fn stderr(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+fn all_but(missing: &str) -> Vec<&'static str> {
+    ASSETS.into_iter().filter(|a| *a != missing).collect()
 }
 
 /// The transport command of a fake rsync call: the argument that follows -e.
@@ -379,7 +417,7 @@ fn transport(call: &[String]) -> String {
 }
 
 #[test]
-fn release_builds_the_linux_and_windows_gnu_binaries_and_deposits_exactly_those_two() {
+fn release_builds_the_linux_and_windows_gnu_binaries_and_deposits_the_four_programs() {
     let rig = Rig::new();
     let out = rig.release_local("1.2.3", None);
     assert!(out.status.success(), "{}", stderr(&out));
@@ -398,10 +436,13 @@ fn release_builds_the_linux_and_windows_gnu_binaries_and_deposits_exactly_those_
     assert_eq!(listing(&dir), want);
     assert_eq!(std::fs::read_to_string(dir.join(ASSETS[0])).unwrap(), format!("built for {LINUX}\n"));
     assert_eq!(std::fs::read_to_string(dir.join(ASSETS[1])).unwrap(), format!("built for {WINDOWS}\n"));
+    for name in MACOS {
+        assert_eq!(std::fs::read(dir.join(name)).unwrap(), std::fs::read(rig.path("macos").join(name)).unwrap(), "{name}");
+    }
 }
 
 #[test]
-fn deposited_sums_file_lists_exactly_the_two_binaries() {
+fn deposited_sums_file_lists_exactly_the_four_programs() {
     let rig = Rig::new();
     assert!(rig.release_local(VERSION, None).status.success());
     let text = std::fs::read_to_string(rig.path("target/v1.2.3/SHA256SUMS")).unwrap();
@@ -411,7 +452,9 @@ fn deposited_sums_file_lists_exactly_the_two_binaries() {
         .map(|l| l[64..].trim_start_matches([' ', '*']).to_string())
         .collect();
     names.sort();
-    assert_eq!(names, ASSETS);
+    let mut want = ASSETS;
+    want.sort_unstable();
+    assert_eq!(names, want);
 }
 
 #[test]
@@ -436,25 +479,25 @@ fn a_failed_build_sends_nothing_to_a_remote_target() {
 
 #[test]
 fn a_version_missing_one_binary_is_not_deposited_locally() {
-    for kept in ASSETS {
+    for missing in ASSETS {
         let rig = Rig::new();
-        let bins = rig.bins(&[kept]);
+        let bins = rig.bins(&all_but(missing));
         let mut c = rig.command(&deposit_script());
         c.arg("1.2.3").arg(&bins).env("OSC_BRIDGE_DEPOSIT_TARGET", rig.path("target"));
         let out = c.output().unwrap();
-        assert!(!out.status.success(), "only {kept}");
-        assert!(listing(&rig.path("target")).is_empty(), "only {kept}");
+        assert!(!out.status.success(), "without {missing}");
+        assert!(listing(&rig.path("target")).is_empty(), "without {missing}");
     }
 }
 
 #[test]
 fn a_version_missing_one_binary_sends_neither_the_folder_nor_the_ready_marker() {
-    for kept in ASSETS {
+    for missing in ASSETS {
         let rig = Rig::new();
-        let bins = rig.bins(&[kept]);
+        let bins = rig.bins(&all_but(missing));
         let out = rig.deposit_remote(&bins, true, false);
-        assert!(!out.status.success(), "only {kept}");
-        assert!(rig.rsync_calls().is_empty(), "only {kept}: {:?}", rig.rsync_calls());
+        assert!(!out.status.success(), "without {missing}");
+        assert!(rig.rsync_calls().is_empty(), "without {missing}: {:?}", rig.rsync_calls());
     }
 }
 
@@ -594,6 +637,7 @@ fn a_release_whose_version_mirrors_differ_stops_before_any_build_or_deposit() {
         let text = std::fs::read_to_string(&file).unwrap().replace(VERSION, "1.2.2");
         std::fs::write(&file, text).unwrap();
         rig.git(&["commit", "-q", "-am", "a mirror drifts"]);
+        rig.macos_folder();
         let out = rig.release(VERSION).env("OSC_BRIDGE_RELEASE_REMOTE", rig.path("release.git")).output().unwrap();
         rig.assert_nothing_happened(&out, mirror);
     }
@@ -746,5 +790,70 @@ fn a_failed_deposit_pushes_no_tag() {
         assert!(!out.status.success(), "{how}");
         assert!(rig.push_log().is_empty(), "{how}: {:?}", rig.push_log());
         assert!(rig.tags("release.git").is_empty(), "{how}");
+    }
+}
+
+/// The release is refused: nothing is built, deposited, sent or pushed.
+fn assert_release_refused(rig: &Rig, mut release: Command, case: &str) {
+    let out = release.env("OSC_BRIDGE_RELEASE_REMOTE", rig.path("release.git")).output().unwrap();
+    rig.assert_nothing_happened(&out, case);
+}
+
+#[test]
+fn a_release_without_the_folder_of_the_macos_programs_stops_before_any_build_or_deposit() {
+    for case in ["unset", "empty", "no such folder", "empty folder"] {
+        let rig = Rig::new();
+        let mut release = rig.release(VERSION);
+        match case {
+            "unset" => release.env_remove("OSC_BRIDGE_MACOS_BINARIES"),
+            "empty" => release.env("OSC_BRIDGE_MACOS_BINARIES", ""),
+            "no such folder" => release.env("OSC_BRIDGE_MACOS_BINARIES", rig.path("nowhere")),
+            _ => release.env("OSC_BRIDGE_MACOS_BINARIES", rig.path("bins")),
+        };
+        assert_release_refused(&rig, release, case);
+    }
+}
+
+#[test]
+fn a_macos_folder_lacking_a_file_stops_the_release_before_any_build_or_deposit() {
+    for name in [MACOS[0], MACOS[1], "commit", "version", "SHA256SUMS"] {
+        let rig = Rig::new();
+        std::fs::remove_file(rig.path("macos").join(name)).unwrap();
+        assert_release_refused(&rig, rig.release(VERSION), name);
+    }
+}
+
+#[test]
+fn a_macos_folder_of_another_commit_or_version_stops_the_release_before_any_build_or_deposit() {
+    let other = "0123456789abcdef0123456789abcdef01234567\n";
+    for (name, text) in [("commit", other), ("commit", ""), ("version", "1.2.2\n"), ("version", "1.2.30\n"), ("version", "")] {
+        let rig = Rig::new();
+        std::fs::write(rig.path("macos").join(name), text).unwrap();
+        assert_release_refused(&rig, rig.release(VERSION), &format!("{name} = {text:?}"));
+    }
+    // The folder of the commit before this one.
+    let rig = Rig::new();
+    rig.git(&["commit", "-q", "--allow-empty", "-m", "a later commit"]);
+    assert_release_refused(&rig, rig.release(VERSION), "folder of the previous commit");
+}
+
+#[test]
+fn a_macos_sums_file_that_does_not_list_both_programs_stops_the_release_before_any_build_or_deposit() {
+    for listed in [vec![MACOS[0]], vec![MACOS[1]], vec![]] {
+        let rig = Rig::new();
+        let folder = rig.path("macos");
+        std::fs::write(folder.join("SHA256SUMS"), sums_of(&folder, &listed)).unwrap();
+        assert_release_refused(&rig, rig.release(VERSION), &format!("{listed:?}"));
+    }
+}
+
+#[test]
+fn a_macos_program_that_has_not_the_listed_sum_stops_the_release_before_any_build_or_deposit() {
+    for name in MACOS {
+        for (case, content) in [("truncated", "mac pro"), ("of another run", "another run of the build\n"), ("emptied", "")] {
+            let rig = Rig::new();
+            std::fs::write(rig.path("macos").join(name), content).unwrap();
+            assert_release_refused(&rig, rig.release(VERSION), &format!("{name} {case}"));
+        }
     }
 }

@@ -5,12 +5,12 @@
 #   OSC_BRIDGE_DEPOSIT_KEY     the ssh key for a remote target
 #   OSC_BRIDGE_DEPOSIT_KNOWN_HOSTS  the file of the server's known host keys (a remote target); the
 #                              real host key lives on the release machine, never in the repository
-# A remote target gets v<version>.tmp/ (the 2 binaries and SHA256SUMS), then an empty v<version>.pret
+# A remote target gets v<version>.tmp/ (the 4 binaries and SHA256SUMS), then an empty v<version>.pret
 # last; the server checks and publishes. A local target gets v<version>/ in one move.
 # File names are those npm/scripts/postinstall.js downloads.
 set -euo pipefail
 
-ASSETS=(osc-bridge-linux-x86_64 osc-bridge-windows-x86_64.exe)
+ASSETS=(osc-bridge-linux-x86_64 osc-bridge-windows-x86_64.exe osc-bridge-macos-arm64 osc-bridge-macos-x86_64)
 
 die() { echo "deposit-release: $*" >&2; exit 1; }
 

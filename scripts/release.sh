@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Builds the release and deposits it: scripts/release.sh <version>.
-# Two binaries: Linux x86_64 (gnu) and Windows x86_64 (gnu, cross-built). Any failed build stops the
-# script before anything is deposited. The deposit target and keys come from the environment
+# Four programs: Linux x86_64 (gnu) and Windows x86_64 (gnu, cross-built), built here, and the two
+# macOS ones, built before on a Mac by scripts/build-macos.sh, whose folder OSC_BRIDGE_MACOS_BINARIES
+# names; it must come from the same commit and version. Any failed check or build stops the script
+# before anything is deposited. The deposit target and keys come from the environment
 # (see .github/workflows/deposit-release.sh). CARGO_TARGET_DIR is honoured.
 # The version must be that of npm/package.json and of its mirrors, and the tree clean. After the
 # deposit, the tag v<version> goes on the built commit to the repository OSC_BRIDGE_RELEASE_REMOTE
@@ -12,6 +14,8 @@ die() { echo "release: $*" >&2; exit 1; }
 
 [ $# -eq 1 ] || die "usage: release.sh <version>"
 version=$1
+macos=${OSC_BRIDGE_MACOS_BINARIES:-}
+[ -z "$macos" ] || [[ "$macos" == /* ]] || macos="$PWD/$macos"
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
 tdir=${CARGO_TARGET_DIR:-$root/target}
@@ -31,6 +35,21 @@ commit=$(git rev-parse HEAD) || die "no commit to build; nothing built"
 
 bins=$(mktemp -d)
 trap 'rm -rf "$bins"' EXIT
+
+# The macOS programs are copied first and checked as copies: what is verified is what is deposited.
+[ -n "$macos" ] || die "OSC_BRIDGE_MACOS_BINARIES is not set: give the folder scripts/build-macos.sh left; nothing built"
+for f in osc-bridge-macos-arm64 osc-bridge-macos-x86_64 commit version SHA256SUMS; do
+  [ -f "$macos/$f" ] || die "$f is missing from $macos; nothing built"
+  cp "$macos/$f" "$bins/$f"
+done
+[ "$(cat "$bins/commit")" = "$commit" ] || die "the macOS programs come from another commit than $commit; nothing built"
+[ "$(cat "$bins/version")" = "$version" ] || die "the macOS programs are of another version than $version; nothing built"
+for f in osc-bridge-macos-arm64 osc-bridge-macos-x86_64; do
+  listed=$(awk -v a="$f" '$2 == a || $2 == "*" a { print $1 }' "$bins/SHA256SUMS")
+  [ -n "$listed" ] || die "the SHA256SUMS of $macos does not list $f; nothing built"
+  actual=$(sha256sum < "$bins/$f") || die "sha256sum failed; nothing built"
+  [ "$listed" = "${actual%% *}" ] || die "$f does not have the sum the SHA256SUMS of $macos lists; nothing built"
+done
 
 cargo build --release --target "$linux" -p osc-bridge || die "the Linux build failed; nothing deposited"
 cargo build --release --target "$windows" -p osc-bridge || die "the Windows build failed; nothing deposited"

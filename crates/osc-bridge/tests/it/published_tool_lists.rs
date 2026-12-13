@@ -177,7 +177,8 @@ fn readme_tool_paragraphs_name_every_offline_tool_without_a_written_number() {
 fn bundle_manifest_declares_only_the_platforms_a_program_is_published_for() {
     let declared: BTreeSet<String> = manifest()["compatibility"]["platforms"].as_array().unwrap().iter()
         .map(|p| p.as_str().unwrap().to_string()).collect();
-    assert_eq!(declared, BTreeSet::from(["linux".to_string(), "win32".to_string()]), "no program is published for macOS");
+    let published = ["darwin", "linux", "win32"].map(str::to_string);
+    assert_eq!(declared, BTreeSet::from(published), "a program is published for Linux, Windows and macOS");
 }
 
 #[test]

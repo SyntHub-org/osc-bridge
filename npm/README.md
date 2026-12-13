@@ -40,7 +40,7 @@ osc-bridge --help
 ```
 
 `npm install` downloads the prebuilt native binary for your platform
-(Linux x86-64, Windows x86-64) from the project's download server (`https://synthub.org/downloads/osc-bridge/v<version>/`) and checks it against the published `SHA256SUMS`.
+(Linux x86-64, Windows x86-64, macOS 11 or later on Intel and Apple Silicon) from the project's download server (`https://synthub.org/downloads/osc-bridge/v<version>/`) and checks it against the published `SHA256SUMS`.
 
 ## Use as a local MCP server
 

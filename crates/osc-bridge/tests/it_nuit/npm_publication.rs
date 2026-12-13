@@ -1,5 +1,5 @@
 //! Behaviour of `scripts/publish-npm.sh v<version>`: it publishes the package of `npm/`, public and
-//! with provenance, once the download server's `SHA256SUMS` of that version lists both programs.
+//! with provenance, once the download server's `SHA256SUMS` of that version lists the four programs.
 //! It waits a bounded time for a deposit not visible yet, refuses anything else, and succeeds
 //! without publishing when npm already holds the version.
 //!
@@ -18,7 +18,12 @@ use crate::common;
 
 const VERSION: &str = "1.2.3";
 const PACKAGE: &str = "@roomi-fields/osc-bridge";
-const ASSETS: [&str; 2] = ["osc-bridge-linux-x86_64", "osc-bridge-windows-x86_64.exe"];
+const ASSETS: [&str; 4] = [
+    "osc-bridge-linux-x86_64",
+    "osc-bridge-windows-x86_64.exe",
+    "osc-bridge-macos-arm64",
+    "osc-bridge-macos-x86_64",
+];
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -216,9 +221,14 @@ fn a_version_never_deposited_publishes_nothing_once_the_wait_is_over() {
 }
 
 #[test]
-fn a_deposit_that_does_not_list_both_programs_publishes_nothing() {
-    let signature = format!("{}.sig", ASSETS[1]);
-    for listed in [vec![ASSETS[0]], vec![ASSETS[1]], vec![], vec![ASSETS[0], signature.as_str()]] {
+fn a_deposit_that_does_not_list_the_four_programs_publishes_nothing() {
+    let signature = format!("{}.sig", ASSETS[3]);
+    // Each program left out in turn, nothing listed, and a signature standing in for its program.
+    let mut cases: Vec<Vec<&str>> =
+        ASSETS.iter().map(|missing| ASSETS.iter().copied().filter(|a| a != missing).collect()).collect();
+    cases.push(vec![]);
+    cases.push(vec![ASSETS[0], ASSETS[1], ASSETS[2], signature.as_str()]);
+    for listed in cases {
         let rig = Rig::new();
         let server = serve(&[VERSION], sums(&listed), 0);
         let out = rig.publish("v1.2.3", &server, 3).output().unwrap();

@@ -3,6 +3,7 @@ mod common;
 
 mod account_replaced_notice;
 mod first_driver_path;
+mod macos_build;
 mod release_deposit;
 mod release_script;
 mod npm_installer_install;

@@ -42,16 +42,6 @@ fn the_github_release_flow_is_gone_from_the_repository_and_from_the_flow_list() 
 }
 
 #[test]
-fn no_release_script_nor_installer_names_a_macos_binary() {
-    for rel in [".github/workflows/deposit-release.sh", "scripts/release.sh", "npm/scripts/postinstall.js"] {
-        let text = std::fs::read_to_string(repo().join(rel)).unwrap().to_lowercase();
-        for banned in ["osc-bridge-macos", "apple-darwin", "darwin-arm64", "darwin-x64"] {
-            assert!(!text.contains(banned), "{rel} names {banned}");
-        }
-    }
-}
-
-#[test]
 fn the_release_step_rule_flags_release_uploads_and_keeps_other_lines() {
     assert!(!github_release_step("uses: softprops/action-gh-release@abc").is_empty());
     assert!(!github_release_step("gh release create v1 a b").is_empty());

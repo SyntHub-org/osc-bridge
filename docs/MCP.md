@@ -41,7 +41,7 @@ npx -y @roomi-fields/osc-bridge mcp
 ```
 
 `npm install` downloads the prebuilt native binary for your platform
-(Linux x86-64, Windows x86-64) from synthub.org.
+(Linux x86-64, Windows x86-64, macOS 11 or later on Intel and Apple Silicon) from synthub.org.
 
 ### Claude Desktop
 

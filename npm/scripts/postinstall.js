@@ -22,6 +22,8 @@ const ALLOWED_REDIRECT_HOST = "synthub.org";
 const ASSETS = {
   "linux-x64": "osc-bridge-linux-x86_64",
   "win32-x64": "osc-bridge-windows-x86_64.exe",
+  "darwin-arm64": "osc-bridge-macos-arm64",
+  "darwin-x64": "osc-bridge-macos-x86_64",
 };
 
 const FALLBACK =
@@ -37,19 +39,12 @@ function failDownload(url, cause) {
   fail("download failed for:\n  " + url + "\ncause: " + cause + FALLBACK);
 }
 
-if (process.platform === "darwin") {
-  fail(
-    "macOS is not supported: no binary is published for it.\n" +
-      "See the downloads page: https://synthub.org/downloads/osc-bridge" + FALLBACK
-  );
-}
-
 const key = process.platform + "-" + process.arch;
 const asset = ASSETS[key];
 if (!asset) {
   fail(
     "no prebuilt binary for platform '" + key + "'.\n" +
-      "Covered: linux-x64, win32-x64." + FALLBACK
+      "Covered: linux-x64, win32-x64, darwin-x64, darwin-arm64 (macOS 11 or later)." + FALLBACK
   );
 }
 

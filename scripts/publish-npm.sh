@@ -2,13 +2,13 @@
 # Publishes the npm package of npm/ for a deposited release: scripts/publish-npm.sh v<version>.
 # .gitlab-ci.yml runs it on a version tag; npm authenticates the job by its identity token (trusted
 # publishing), so no npm token is read. The package is published only when the SHA256SUMS of that
-# version lists both programs; a version npm already holds is left as it is.
+# version lists the four programs; a version npm already holds is left as it is.
 #   OSC_BRIDGE_DOWNLOAD_BASE            base address of the downloads, as npm/scripts/postinstall.js reads it
 #   OSC_BRIDGE_PUBLISH_WAIT_SECONDS     how long to wait for a deposit not visible yet (900)
 #   OSC_BRIDGE_PUBLISH_RETRY_SECONDS    pause between two looks (15)
 set -euo pipefail
 
-ASSETS=(osc-bridge-linux-x86_64 osc-bridge-windows-x86_64.exe)
+ASSETS=(osc-bridge-linux-x86_64 osc-bridge-windows-x86_64.exe osc-bridge-macos-arm64 osc-bridge-macos-x86_64)
 
 die() { echo "publish-npm: $*" >&2; exit 1; }
 

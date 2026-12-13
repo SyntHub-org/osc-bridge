@@ -2,7 +2,8 @@
 // npm/scripts/postinstall.js into a temporary package and runs it with node against a local server.
 //! The npm installer installs a binary only after its sum is verified, leaves no file under the
 //! binary's name when the sum differs or when the install is interrupted mid-write, installs the
-//! verified binary on the next run, and stops on macOS with the downloads page. The platform the
+//! verified binary on the next run, installs the macOS program of the machine's architecture, and
+//! names the four covered platforms on any other. The platform the
 //! installer sees is set by a preload script; the server's address is OSC_BRIDGE_DOWNLOAD_BASE.
 #![cfg(unix)]
 
@@ -87,9 +88,13 @@ impl Case {
 
     /// Publishes the binary served under the platform's name, with the sums file that lists these bytes.
     fn publish(&self, served: &[u8], listed: &[u8]) {
+        self.publish_as(ASSET, served, listed);
+    }
+
+    fn publish_as(&self, asset: &str, served: &[u8], listed: &[u8]) {
         let mut files = server().files.lock().unwrap();
-        files.insert(self.url_path(ASSET), served.to_vec());
-        files.insert(self.url_path("SHA256SUMS"), format!("{}  {ASSET}\n", hex(listed)).into_bytes());
+        files.insert(self.url_path(asset), served.to_vec());
+        files.insert(self.url_path("SHA256SUMS"), format!("{}  {asset}\n", hex(listed)).into_bytes());
     }
 
     fn requests(&self) -> Vec<String> {
@@ -188,18 +193,58 @@ fn a_finished_install_leaves_only_the_binary_in_vendor() {
     assert_eq!(case.vendor_files(), ["osc-bridge"]);
 }
 
+/// The two Macs: the architecture node reports and the program published for it.
+const MACS: [(&str, &str, &str); 2] =
+    [("arm64", "osc-bridge-macos-arm64", "mac-arm"), ("x64", "osc-bridge-macos-x86_64", "mac-intel")];
+
 #[test]
-fn macos_stops_the_install_saying_it_is_not_supported_and_gives_the_downloads_page() {
-    for arch in ["arm64", "x64"] {
-        let case = Case::new(if arch == "arm64" { "macos-arm" } else { "macos-intel" });
-        case.publish(BODY, BODY);
+fn a_mac_gets_the_program_of_its_architecture_verified_and_executable() {
+    use std::os::unix::fs::PermissionsExt;
+    for (arch, asset, tag) in MACS {
+        let case = Case::new(tag);
+        case.publish_as(asset, BODY, BODY);
         let (success, text) = case.run("darwin", arch, "");
-        assert!(!success, "{arch}: {text}");
-        assert!(text.contains("macOS"), "{arch}: {text}");
-        assert!(text.to_lowercase().contains("not supported"), "{arch}: {text}");
-        assert!(text.contains("synthub.org/downloads/osc-bridge"), "{arch}: {text}");
-        assert!(!text.contains("github.com"), "{arch}: {text}");
-        assert!(case.requests().is_empty(), "{arch}: {:?}", case.requests());
-        assert!(case.vendor_files().is_empty(), "{arch}");
+        assert!(success, "{arch}: {text}");
+        assert_eq!(case.installed().as_deref(), Some(BODY), "{arch}");
+        assert_eq!(case.vendor_files(), ["osc-bridge"], "{arch}");
+        let mode = std::fs::metadata(case.dir.path().join("vendor/osc-bridge")).unwrap().permissions().mode();
+        assert_eq!(mode & 0o111, 0o111, "{arch}: {mode:o}");
+        assert!(case.requests().contains(&case.url_path(asset)), "{arch}: {:?}", case.requests());
+    }
+}
+
+#[test]
+fn a_mac_installs_nothing_when_the_sum_differs_or_is_absent() {
+    for (arch, asset, _) in MACS {
+        for (case_name, listed_as, listed) in [
+            (if arch == "arm64" { "mac-arm-differs" } else { "mac-intel-differs" }, asset, &b"other bytes"[..]),
+            (if arch == "arm64" { "mac-arm-unlisted" } else { "mac-intel-unlisted" }, ASSET, BODY),
+        ] {
+            let case = Case::new(case_name);
+            case.publish_as(listed_as, BODY, listed);
+            server().files.lock().unwrap().insert(case.url_path(asset), BODY.to_vec());
+            let (success, text) = case.run("darwin", arch, "");
+            assert!(!success, "{case_name}: {text}");
+            assert!(text.contains(asset), "{case_name}: {text}");
+            assert!(case.installed().is_none(), "{case_name}: {:?}", case.vendor_files());
+        }
+    }
+}
+
+#[test]
+fn an_uncovered_platform_is_told_the_four_covered_platforms() {
+    for (platform, arch, tag) in
+        [("linux", "arm64", "linux-arm"), ("win32", "arm64", "win-arm"), ("freebsd", "x64", "bsd"), ("darwin", "ia32", "mac-32")]
+    {
+        let case = Case::new(tag);
+        case.publish(BODY, BODY);
+        let (success, text) = case.run(platform, arch, "");
+        assert!(!success, "{platform}-{arch}: {text}");
+        for covered in ["linux-x64", "win32-x64", "darwin-x64", "darwin-arm64"] {
+            assert!(text.contains(covered), "{platform}-{arch} does not name {covered}: {text}");
+        }
+        assert!(!text.to_lowercase().contains("not supported"), "{platform}-{arch}: {text}");
+        assert!(case.requests().is_empty(), "{platform}-{arch}: {:?}", case.requests());
+        assert!(case.vendor_files().is_empty(), "{platform}-{arch}");
     }
 }

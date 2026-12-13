@@ -6,7 +6,7 @@ The repository publishes a program, an installer, a directory entry and crates. 
 
 | Published thing | Where | Who takes it |
 |---|---|---|
-| the `osc-bridge` program, one file per platform | `https://synthub.org/downloads/osc-bridge/v<version>/` with its `SHA256SUMS` (`<sha256>  <file>` per line): `osc-bridge-linux-x86_64`, `osc-bridge-windows-x86_64.exe` | people, the npm installer |
+| the `osc-bridge` program, one file per platform | `https://synthub.org/downloads/osc-bridge/v<version>/` with its `SHA256SUMS` (`<sha256>  <file>` per line): `osc-bridge-linux-x86_64`, `osc-bridge-windows-x86_64.exe`, `osc-bridge-macos-arm64`, `osc-bridge-macos-x86_64` (macOS 11 or later; not signed by Apple) | people, the npm installer |
 | the installer | npm, `@roomi-fields/osc-bridge` (`npx @roomi-fields/osc-bridge`) | people, agents' MCP clients |
 | the directory entry | the MCP registry (`server.json`, under `org.synthub/osc-bridge`), the Claude plugin (`.claude-plugin/plugin.json`), the bundle (`mcpb/manifest.json`) | MCP clients and directories |
 | the crates `synth-core`, `synth-io`, `synthhub-protocol`, `osc-bridge` | the git tag `v<version>` of this repository | the SyntHub service and site |
@@ -19,13 +19,16 @@ The version is written once, in `[workspace.package]` of the root `Cargo.toml`; 
 | Step | Done by | Result |
 |---|---|---|
 | the owner asks for a version | the owner | the version and its changelog entry on main |
-| build and deposit | `scripts/release.sh`, on the owner's machines | the two programs and their `SHA256SUMS` on synthub.org |
+| build for macOS | `scripts/build-macos.sh <folder>`, on a Mac | the two macOS programs, their `commit`, `version` and `SHA256SUMS` in the folder |
+| build and deposit | `scripts/release.sh`, on the owner's machines | the four programs and their `SHA256SUMS` on synthub.org |
 | tag | `scripts/release.sh`, after the deposit | the tag `v<version>` on the built commit, in the repository `OSC_BRIDGE_RELEASE_REMOTE` names |
 | publish | the GitLab flow `.gitlab-ci.yml`, on that tag | the npm package of the same version, with provenance, then the registry entry `org.synthub/osc-bridge` at that version |
 
-`scripts/release.sh <version>` stops before any build when `<version>` is not that of `npm/package.json`, when a version mirror differs, or when the tree has uncommitted or untracked files. Without `OSC_BRIDGE_RELEASE_REMOTE`, it pushes nothing and prints the command that pushes the tag.
+`scripts/build-macos.sh <folder>` runs on macOS only, on a clean tree, and builds both targets for macOS 11 or later. It checks each program with `lipo -archs` and starts those the machine can execute (version request and offline MCP session); it says which program it did not launch. After any failure, `release.sh` refuses the folder. The release machine reads the folder through `OSC_BRIDGE_MACOS_BINARIES`.
 
-The repository is hosted on GitLab.com (`Roomi-Fields/osc-bridge`), which npm trusts as the package's publisher: the job proves its identity with a short-lived token, and no npm token is stored. The job runs `scripts/publish-npm.sh v<version>`, which publishes `npm/` once the `SHA256SUMS` of that version lists both programs, waiting a bounded time for a deposit not visible yet. It does nothing when npm already holds the version.
+`scripts/release.sh <version>` stops before any build when `<version>` is not that of `npm/package.json`, when a version mirror differs, when the tree has uncommitted or untracked files, or when the folder of the macOS programs is not given, lacks a file, comes from another commit or version, or holds a program that does not have its listed sum. Without `OSC_BRIDGE_RELEASE_REMOTE`, it pushes nothing and prints the command that pushes the tag.
+
+The repository is hosted on GitLab.com (`Roomi-Fields/osc-bridge`), which npm trusts as the package's publisher: the job proves its identity with a short-lived token, and no npm token is stored. The job runs `scripts/publish-npm.sh v<version>`, which publishes `npm/` once the `SHA256SUMS` of that version lists the four programs, waiting a bounded time for a deposit not visible yet. It does nothing when npm already holds the version.
 
 The job `publish-registry` runs after the npm publication, as `scripts/publish-registry.sh v<version>`: it publishes `server.json` once npm serves that version, waiting a bounded time for it, with the registry's `mcp-publisher` tool, of which the version and the SHA-256 are pinned. It publishes nothing when the tag is not the version of `server.json`, and does nothing when the registry already holds the version. The former entry `io.github.roomi-fields/osc-bridge` stays frozen: withdrawing it needs a GitHub sign-in.
 
@@ -52,7 +55,7 @@ This key publishes any name `org.synthub/*`, not this one alone. To withdraw it,
 
 ## The faults
 
-- `no prebuilt binary for platform` — the installer runs on a platform no release covers; it names the two platforms covered, linux-x64 and win32-x64, and points to building from source.
+- `no prebuilt binary for platform` — the installer runs on a platform no release covers; it names the four platforms covered, linux-x64, win32-x64, darwin-x64 and darwin-arm64 (macOS 11 or later), and points to building from source.
 - a version mirror that differs — `sync_version.py --check` fails and names the file.
 - an old form of a published surface — an explicit error naming the current form and asking to install the current version (frame, R15).
 
@@ -74,4 +77,5 @@ This key publishes any name `org.synthub/*`, not this one alone. To withdraw it,
 ## Risks
 
 - The installer's file names and the release's are written in two places (`npm/scripts/postinstall.js`, `scripts/release.sh`); a platform added in one and not the other fails only at install.
-- No program is built for macOS, Linux ARM or Windows ARM; a person there builds from source.
+- MIDI has not been tried on macOS, and the Apple Silicon program has not been launched.
+- No program is built for Linux ARM or Windows ARM; a person there builds from source.
