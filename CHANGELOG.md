@@ -14,9 +14,10 @@ is tracked explicitly under each release.
 ### Fixed — a SyntHub incident no longer loses the machine's account
 
 - A 404 never replaces the account any more: the service's error is shown and the account stays.
-- A 401, on a tool call or on the tool list as on any other request, and another account named by the relay, make the
-  new account current; the one it replaces is kept in `user.previous`, beside the account file, and you are told. The
-  account file keeps its form, so an earlier version still reads it.
+- A 401 makes the new account current on a tool call, on the tool list and on the other requests made under the
+  account, the upload of a preset preview excepted; a request made without the account replaces nothing. Another
+  account named by the relay is made current too. The account replaced is kept in `user.previous`, beside the account
+  file, and you are told. The account file keeps its form, so an earlier version still reads it.
 - When the new account cannot be saved, the request goes on under it, the account file is left as it was and you are
   told.
 
