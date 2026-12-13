@@ -11,6 +11,8 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+## [0.28.0] — 2026-12-13
+
 ### Fixed — with `--devices-dir`, another name of a private device stays on the machine
 
 - A linked MCP server given a folder of drivers looks up a name the private list cannot judge alone, without the
