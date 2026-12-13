@@ -4,7 +4,7 @@
 //! the list cannot judge alone is looked up without the account. Counted on a fake service on a
 //! local port.
 
-use crate::common::{device05, files, temp, tool_call, ConfigHome, FakeHardware, FakeSynthHub, Seen, D05, P05};
+use crate::common::{device05, files, temp, tool_call, ConfigHome, FakeHardware, FakeSynthHub, Fault, Seen, D05, P05};
 use osc_bridge::mcp::{DeviceIndex, McpOptions};
 use osc_bridge::synthub::catalogue::{from_cache_or_server, tier_rank};
 use osc_bridge::synthub::online::{Online, Settings};
@@ -71,6 +71,28 @@ impl Machine {
         osc_bridge::synthub::mcp::serve_with_midi(options, &self.server.base, Some(self.cache()), &self.private, input.as_bytes(), &mut out,
             &FakeHardware::none().opener()).unwrap();
         String::from_utf8(out).unwrap()
+    }
+
+    /// The folder of drivers the person gives with `--devices-dir`.
+    fn folder(&self) -> PathBuf {
+        self.dir.path().join("mine")
+    }
+
+    /// One linked session on the person's folder, holding `list`, making `calls`: what it answers.
+    fn call_with_folder(&self, list: &[(&str, &str)], calls: &[(&str, serde_json::Value)]) -> Vec<serde_json::Value> {
+        std::fs::create_dir_all(self.folder()).unwrap();
+        files(&self.folder(), list);
+        let options = McpOptions { devices_dir: Some(self.folder()), default_target: "127.0.0.1:9".parse().unwrap(), tier_order: tier_rank, detect_mode: None };
+        let input: String = calls.iter().enumerate().map(|(n, (tool, args))| format!("{}\n", tool_call(n as u64 + 1, tool, args.clone()))).collect();
+        let mut out = Vec::new();
+        osc_bridge::synthub::mcp::serve_with_midi(options, &self.server.base, Some(self.cache()), &self.private, input.as_bytes(), &mut out,
+            &FakeHardware::none().opener()).unwrap();
+        String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
+    /// The tools the service was relayed, under an account.
+    fn relayed(&self) -> Vec<String> {
+        self.server.forwarded.lock().unwrap().iter().map(|p| p["name"].as_str().unwrap_or_default().to_string()).collect()
     }
 
     fn requests(&self) -> Vec<Seen> {
@@ -446,5 +468,119 @@ fn a_linked_mcp_server_asks_for_an_uncovered_driver_under_the_account_after_look
         let case = format!("{private} private, {name}");
         assert!(lookups.first().is_some_and(|s| s.account.is_none()), "{case}: {:?}", urls(&lookups));
         assert_with_account(&lookups, "/api/v1/devices/acme/synth.json", &case);
+    }
+}
+
+// ---- a folder of the person's own (`--devices-dir`): the names are judged all the same ----
+
+/// The calls that send something about a device to the service.
+fn sending(device: &str) -> [(&'static str, serde_json::Value); 4] {
+    [("report_result", json!({ "device": device, "outcome": "works" })),
+     ("report_mapping", json!({ "device": device, "label": "Cutoff", "cc": 74, "channel": 1 })),
+     ("submit_fix", json!({ "device": device, "content": "{}" })),
+     ("share_preset", json!({ "device": device, "name": "Warm", "own_sound": true, "hex": "F0 42 F7" }))]
+}
+
+/// A driver of the person's folder that the list of these tests does not cover.
+fn own_driver() -> (&'static str, String) {
+    ("acme/other.json", driver("Other", "/other"))
+}
+
+#[test]
+fn with_a_folder_of_ones_own_another_name_of_a_private_device_sends_nothing_and_says_it_is_private() {
+    for (private, name, path, id, slug) in UNJUDGED_AND_COVERED {
+        let machine = designating(private, path, id, slug);
+        machine.keep_account();
+        // A driver of the person's own that none of these names stands for.
+        let spare = driver("Spare", "/spare");
+        let replies = machine.call_with_folder(&[("acme/spare.json", &spare)], &sending(name));
+        let case = format!("{private} private, {name}");
+        assert_eq!(machine.relayed(), Vec::<String>::new(), "{case}");
+        assert_eq!(replies.len(), 4, "{case}");
+        for reply in &replies {
+            assert!(reply.to_string().contains("is private on this machine"), "{case}: {reply}");
+        }
+    }
+}
+
+#[test]
+fn with_a_folder_of_ones_own_the_trust_of_a_private_device_under_another_name_is_not_asked_of_the_service() {
+    let machine = designating("acme/synth", "/v1/devices/gadget", "acme/synth", "gadget");
+    let replies = machine.call_with_folder(&[], &[("get_trust", json!({ "device": "gadget" }))]);
+    assert_eq!(machine.relayed(), Vec::<String>::new());
+    assert!(replies[0].to_string().contains("acme/synth is private on this machine"), "{}", replies[0]);
+}
+
+#[test]
+fn with_a_folder_of_ones_own_a_name_the_service_cannot_judge_stays_on_the_machine() {
+    for (private, name) in [("acme/synth", "gadget"), ("gadget", "acme/synth")] {
+        let machine = Machine::new(&[private], &[]);
+        machine.keep_account();
+        machine.server.faults.lock().unwrap().push(Fault { times: usize::MAX, ..Fault::once(&format!("/v1/devices/{name}")) });
+        let replies = machine.call_with_folder(&[], &sending(name));
+        let case = format!("{private} private, {name}");
+        assert_eq!(machine.relayed(), Vec::<String>::new(), "{case}");
+        for reply in &replies {
+            assert!(reply.to_string().contains("is private on this machine"), "{case}: {reply}");
+        }
+    }
+}
+
+#[test]
+fn with_a_folder_of_ones_own_a_name_is_looked_up_without_the_account() {
+    for (private, name, path, id, slug) in UNJUDGED_AND_COVERED {
+        let machine = designating(private, path, id, slug);
+        machine.keep_account();
+        machine.call_with_folder(&[], &[("report_result", json!({ "device": name, "outcome": "works" }))]);
+        let case = format!("{private} private, {name}");
+        assert_without_account(&machine.lookups(), &case);
+        assert_eq!(urls(&machine.lookups()), [path], "{case}: the name alone is asked, no driver");
+    }
+}
+
+#[test]
+fn with_a_folder_of_ones_own_a_device_that_is_not_private_is_still_reported_and_the_folder_is_left_as_it_was() {
+    for (private, name) in UNJUDGED_AND_NOT_COVERED {
+        let machine = designating(private, &format!("/v1/devices/{name}"), "acme/synth", "synth");
+        let (file, own) = own_driver();
+        machine.call_with_folder(&[(file, &own)], &[("report_result", json!({ "device": name, "outcome": "works" }))]);
+        let case = format!("{private} private, {name}");
+        assert_eq!(machine.relayed(), ["report_result"], "{case}");
+        let drivers: Vec<Seen> = machine.lookups().into_iter().filter(|s| s.url.starts_with("/api/v1/devices/")).collect();
+        assert!(drivers.is_empty(), "{case}: a driver was asked for: {:?}", urls(&drivers));
+        assert_eq!(std::fs::read_to_string(machine.folder().join(file)).unwrap(), own, "{case}");
+        let held: Vec<_> = std::fs::read_dir(machine.folder().join("acme")).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(held, ["other.json"], "{case}");
+        assert_eq!(std::fs::read_dir(machine.folder()).unwrap().count(), 1, "{case}");
+        assert!(!machine.cache().exists(), "{case}: something was cached");
+    }
+}
+
+#[test]
+fn with_a_folder_of_ones_own_a_name_the_list_judges_alone_is_not_looked_up() {
+    // (private list, the name given): no list, a driver of the folder under its prefix or id, an id
+    // no prefix of the list could stand for.
+    for (private, name) in [(vec![], "gadget"), (vec![], "acme/synth"), (vec!["acme/synth"], "other"),
+                            (vec!["acme/synth"], "acme/other"), (vec!["acme/synth"], "acme/box")] {
+        let machine = Machine::new(&private, &[]);
+        let (file, own) = own_driver();
+        machine.call_with_folder(&[(file, &own)], &[("report_result", json!({ "device": name, "outcome": "works" }))]);
+        let case = format!("{private:?}, {name}");
+        assert_eq!(machine.relayed(), ["report_result"], "{case}");
+        assert_eq!(urls(&machine.lookups()), Vec::<&str>::new(), "{case}");
+    }
+}
+
+#[test]
+fn with_a_folder_of_ones_own_a_tool_that_stays_here_asks_the_service_nothing_about_the_name() {
+    for name in ["gadget", "other", "acme/synth"] {
+        let machine = designating("acme/synth", "/v1/devices/gadget", "acme/synth", "gadget");
+        machine.keep_account();
+        let (file, own) = own_driver();
+        let calls: Vec<(&str, serde_json::Value)> = ["list_routes", "get_device_docs", "export_device", "list_roles"]
+            .into_iter().map(|tool| (tool, json!({ "device": name }))).collect();
+        machine.call_with_folder(&[(file, &own)], &calls);
+        // The trust list, read once as every linked session does.
+        assert_eq!(urls(&machine.requests()), ["/v1/trust"], "{name}");
     }
 }

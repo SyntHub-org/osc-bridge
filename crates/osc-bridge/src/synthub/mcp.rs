@@ -177,7 +177,7 @@ pub fn serve(opts: McpOptions, base: &str, cache: Option<PathBuf>, private: &[St
 
 /// One MCP session linked to the server at `base`: a JSON-RPC message per line of `input`, each
 /// reply a line of `out`. It asks the server for the drivers it needs and keeps them in `cache`,
-/// unless the user gave `opts.devices_dir`. Nothing about the devices of `private` is sent. The
+/// unless the user gave `opts.devices_dir`: then none is asked for. Nothing about the devices of `private` is sent. The
 /// tools that reach the MIDI system take it from `open`.
 pub fn serve_with_midi(opts: McpOptions, base: &str, cache: Option<PathBuf>, private: &[String], input: impl BufRead,
                        out: impl Write, open: crate::midi_port::Opener) -> Result<()> {
@@ -194,15 +194,20 @@ pub fn serve_with_midi(opts: McpOptions, base: &str, cache: Option<PathBuf>, pri
     let mut refused: Vec<(String, String)> = Vec::new();
 
     let session = crate::mcp::run_session(input, out, |req| {
-        // The driver a call needs comes from the server, asked again at each call until it is
-        // held whole or definitively refused. A device the user keeps private, by that name or by
-        // the cached driver it names, is not asked for.
-        if let Some(cache) = &cache {
+        // Every name a call needs is judged; with a cache, its driver then comes from the server,
+        // asked again at each call until it is held whole or definitively refused. A device the
+        // user keeps private, by that name or by the driver it names here, is not asked for.
+        // Without a cache no driver is asked for, and only a call that sends something to the
+        // server has its names judged.
+        let sends = req["params"]["name"].as_str().is_some_and(|n| FORWARDED_TOOLS.contains(&n));
+        if cache.is_some() || sends {
             for name in drivers_wanted(req) {
                 // The doubt is private: unreadable settings or a poisoned index keep the request here.
                 if super::online::read_settings().is_err() { continue; }
                 let Ok(known) = index.read().map(|g| g.clone()) else { continue };
                 if private_device(&known, &link.private, &json!({ "device": name })).is_some() || settled.contains(name) { continue; }
+                // Without a driver to fetch, a name the list judges alone asks nothing.
+                if cache.is_none() && !super::catalogue::unjudged(&link.private, &known, name) { continue; }
                 // A name the list cannot judge is looked up first: a private device's driver is not asked for.
                 let asked = match super::catalogue::designate(&link.client, name, &link.private, &known) {
                     Ok(wanted) => {
@@ -211,6 +216,10 @@ pub fn serve_with_midi(opts: McpOptions, base: &str, cache: Option<PathBuf>, pri
                             settled.insert(name.to_string());
                             continue;
                         }
+                        let Some(cache) = &cache else {
+                            settled.insert(name.to_string());
+                            continue;
+                        };
                         super::catalogue::fetch_designated(&link.client, &wanted, cache, &link.private, &known)
                     }
                     Err(e) => {
@@ -238,7 +247,7 @@ pub fn serve_with_midi(opts: McpOptions, base: &str, cache: Option<PathBuf>, pri
                         refused.push((name.to_string(), why));
                     }
                 }
-                if let Ok(mut g) = index.write() {
+                if let (Some(cache), Ok(mut g)) = (&cache, index.write()) {
                     let mut built = DeviceIndex::build(cache, opts.tier_order);
                     for (name, why) in &refused { built.refuse(name, why); }
                     *g = Arc::new(built);

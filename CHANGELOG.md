@@ -11,6 +11,12 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+### Fixed — with `--devices-dir`, another name of a private device stays on the machine
+
+- A linked MCP server given a folder of drivers looks up a name the private list cannot judge alone, without the
+  account, before it relays anything about it. A report, a fix, a preset to share or a trust lookup about another name
+  of a private device is no longer sent to the service. No driver is asked for, and the folder is left as it is.
+
 ### Fixed — a faulty script or install gives an error, never a stop or a file left open
 
 - A script that returns, or gives `ob.json_encode`, a table that holds itself, is more than 128 levels deep or writes out
