@@ -156,7 +156,14 @@ Your MIDI ports and your devices' traffic never leave your machine. Sharing
 is on by default; you choose what stays on your machine in a commented
 settings file, `<config>/osc-bridge/settings.toml`, created the first time
 osc-bridge starts: `offline = true` cuts the link, and `private = [...]` lists
-devices (an id, an OSC prefix, or `vendor/*`) about which nothing is sent.
+devices (an id, an OSC prefix, or `vendor/*`) about which nothing is sent, with one
+exception that the person confirms: `find_presets`, `follow_author` (their
+`device`) and `set_profile` (its `gear`) naming such a device send nothing and
+return a tool error asking the agent to get the person's agreement, the name going
+to SyntHub under their account. Called again with `confirm_private: true` (declared
+on those three tools, for that call alone), the call is relayed, without that
+argument. `report_result`, `report_mapping`, `submit_fix`, `submit_driver` and
+`share_preset` stay refused; free texts are not read.
 `osc-bridge privacy` shows the settings and the file's path. Details:
 [privacy](https://gitlab.com/Roomi-Fields/osc-bridge/-/blob/main/PRIVACY.md).
 

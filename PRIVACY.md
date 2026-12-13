@@ -97,7 +97,17 @@ private = [
   whether it is private (a short name against `vendor/*`, for one), the name is
   looked up without your account first, and the driver is asked for under it only
   if the device it designates is not private; if it is, or if the server could not
-  say, your agent's reports, fixes and presets about that name stay on your machine. `privacy --private` and `--public`
+  say, your agent's reports, fixes and presets about that name stay on your machine.
+  One exception, which you decide: a search, a followed device or the gear of your
+  author page (`find_presets`, `follow_author`, `set_profile`) that names a private
+  device sends nothing by itself. Your agent is told that the name would go to
+  SyntHub under your account, and must ask you; only a call you confirmed
+  (`confirm_private: true`, for that call alone) is sent, and what a follow or an
+  author page holds is then kept by the server. The lookup of a name without your
+  account, above, comes before your agreement. Reports, fixes, drivers and presets
+  stay refused, confirmed or not. Free texts (a search query, a bio, a comment)
+  are sent as written and ask for nothing, even when they name a private device.
+  `privacy --private` and `--public`
   look a name up without your account too. If the server refuses a request made
   without an account, you get the error: it is not asked again under yours.
 

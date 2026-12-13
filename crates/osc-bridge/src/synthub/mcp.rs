@@ -27,6 +27,10 @@ use crate::mcp::{content_structured, device_arg, DeviceIndex, Known, McpOptions}
 /// at startup instead.
 const PRIVATE_REFUSED: [&str; 5] = ["report_result", "report_mapping", "submit_fix", "submit_driver", "share_preset"];
 
+/// Relayed tools that can name a device (`device`, or `set_profile`'s `gear`) and are relayed
+/// about a private one once the person agreed (`confirm_private: true`).
+const CONSENT_TOOLS: [&str; 3] = ["find_presets", "follow_author", "set_profile"];
+
 /// A local copy's link to the hosted server: the client, the account kept on
 /// this machine, and the trust of every reported driver, as last fetched.
 struct Link {
@@ -59,6 +63,13 @@ impl Link {
             let designated = self.designated.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             designated.get(args.get("device")?.as_str()?).cloned()
         })
+    }
+
+    /// The private device a relayed call to `name` names: its `device`, or one of the `gear` of
+    /// `set_profile`. The other texts of a call are not read.
+    fn private_named(&self, index: &DeviceIndex, name: &str, args: &Value) -> Option<String> {
+        self.kept_private(index, args)
+            .or_else(|| gear(name, args).find_map(|item| self.kept_private(index, &json!({ "device": item }))))
     }
 
     fn keep_private(&self, name: &str, id: &str) {
@@ -146,6 +157,11 @@ fn drivers_wanted(req: &Value) -> Vec<&str> {
     driver_wanted(req).into_iter().collect()
 }
 
+/// The names in the `gear` of a `set_profile` call; none for another tool.
+fn gear<'a>(tool: &str, args: &'a Value) -> impl Iterator<Item = &'a str> {
+    args["gear"].as_array().filter(|_| tool == "set_profile").into_iter().flatten().filter_map(Value::as_str)
+}
+
 /// The MCP server over stdio, linked to `online::SERVER`, its drivers kept
 /// in `online::cache_dir`; `private` are the devices the user keeps private.
 pub fn run(opts: McpOptions, private: &[String]) -> Result<()> {
@@ -181,9 +197,13 @@ pub fn serve_with_midi(opts: McpOptions, base: &str, cache: Option<PathBuf>, pri
         // user keeps private, by that name or by the driver it names here, is not asked for.
         // Without a cache no driver is asked for, and only a call that sends something to the
         // server has its names judged.
-        let sends = req["params"]["name"].as_str().is_some_and(|n| FORWARDED_TOOLS.contains(&n));
+        let tool = req["params"]["name"].as_str().unwrap_or_default();
+        let sends = FORWARDED_TOOLS.contains(&tool);
         if cache.is_some() || sends {
-            for name in drivers_wanted(req) {
+            // The names of a profile's gear are judged, and no driver is fetched for them.
+            let gear = gear(tool, &req["params"]["arguments"]).map(|name| (name, false));
+            for (name, needed) in drivers_wanted(req).into_iter().map(|name| (name, true)).chain(gear) {
+                let cache = cache.as_ref().filter(|_| needed);
                 // The doubt is private: unreadable settings or a poisoned index keep the request here.
                 if super::online::read_settings().is_err() { continue; }
                 let Ok(known) = index.read().map(|g| g.clone()) else { continue };
@@ -198,8 +218,9 @@ pub fn serve_with_midi(opts: McpOptions, base: &str, cache: Option<PathBuf>, pri
                             settled.insert(name.to_string());
                             continue;
                         }
-                        let Some(cache) = &cache else {
-                            settled.insert(name.to_string());
+                        let Some(cache) = cache else {
+                            // A gear name not fetched here may be a driver to fetch later.
+                            if needed { settled.insert(name.to_string()); }
                             continue;
                         };
                         super::catalogue::fetch_designated(&link.client, &wanted, cache, &link.private, &known)
@@ -229,7 +250,7 @@ pub fn serve_with_midi(opts: McpOptions, base: &str, cache: Option<PathBuf>, pri
                         refused.push((name.to_string(), why));
                     }
                 }
-                if let (Some(cache), Ok(mut g)) = (&cache, index.write()) {
+                if let (Some(cache), Ok(mut g)) = (cache, index.write()) {
                     let mut built = DeviceIndex::build(cache, opts.tier_order);
                     for (name, why) in &refused { built.refuse(name, why); }
                     *g = Arc::new(built);
@@ -271,8 +292,8 @@ fn linked_tool_names() -> impl Iterator<Item = &'static str> {
 }
 
 /// The tools offered: the local ones, then the link's, each relayed tool as the service publishes it
-/// when its list was read, as the copy defines it otherwise, in both cases with the file arguments
-/// the link reads (`declare_local_files`).
+/// when its list was read, as the copy defines it otherwise, in both cases with the arguments the
+/// link reads (`declare_local_files`, `declare_consent`).
 fn tools_list(link: &std::sync::Arc<Link>) -> Value {
     let mut all = crate::mcp::local_tool_schemas();
     if let (Some(tools), Some(linked)) = (all["tools"].as_array_mut(), linked_tool_schemas()["tools"].as_array()) {
@@ -289,6 +310,7 @@ fn tools_list(link: &std::sync::Arc<Link>) -> Value {
                 }
             }
             declare_local_files(&mut def);
+            declare_consent(&mut def);
             def
         }));
     }
@@ -317,10 +339,18 @@ fn call_tool_with(name: &str, args: &Value, opts: &McpOptions, index: &DeviceInd
                     To share it, remove it from the private list (osc-bridge privacy shows the settings file)."));
             }
         }
-        if WITH_LOCAL_FILES.contains(&name) {
-            return share_with_files(link, name, args);
+        // The service does not know `confirm_private`: it is read here and leaves with no call.
+        let mut args = args.clone();
+        let agreed = args.as_object_mut().and_then(|o| o.remove("confirm_private")) == Some(json!(true));
+        if !agreed {
+            if let Some(id) = link.private_named(index, name, &args) {
+                return Err(ask_agreement(name, &id, &args));
+            }
         }
-        return link.forward(name, args);
+        if WITH_LOCAL_FILES.contains(&name) {
+            return share_with_files(link, name, &args);
+        }
+        return link.forward(name, &args);
     }
     if name == "take_sound" {
         return take_sound(args, link, open);
@@ -355,6 +385,18 @@ fn call_tool_with(name: &str, args: &Value, opts: &McpOptions, index: &DeviceInd
         Some(server) if name == "list_routes" => Ok(routes_note(server, index, args, &local).unwrap_or(local)),
         _ => Ok(local),
     }
+}
+
+/// The request for the person's agreement before a call to `name` about the private device `id`.
+fn ask_agreement(name: &str, id: &str, args: &Value) -> String {
+    let what = match name {
+        "find_presets" => "this is a search on a private device",
+        "follow_author" if args["on"] == true => "this follows a private device, and the service would keep the follow under that account",
+        "set_profile" => "the gear of this profile holds a private device",
+        _ => "this call is about a private device",
+    };
+    format!("{id} is private on this machine: {what}. With {name}, its name would go to SyntHub under the person's \
+        account. Nothing was sent. Ask the user; only if they agree, call {name} again with confirm_private: true.")
 }
 
 /// The service's answer to `list_routes` for the driver `local` answers about, when that answer
@@ -658,6 +700,17 @@ fn declare_local_files(def: &mut Value) {
     }
 }
 
+/// Declares `confirm_private` in the input schema of a tool of `CONSENT_TOOLS`; the rest of the
+/// definition stays.
+fn declare_consent(def: &mut Value) {
+    if !def["name"].as_str().is_some_and(|name| CONSENT_TOOLS.contains(&name)) { return; }
+    let Some(def) = def.as_object_mut() else { return };
+    let Some(schema) = def.entry("inputSchema").or_insert_with(|| json!({ "type": "object" })).as_object_mut() else { return };
+    let Some(properties) = schema.entry("properties").or_insert_with(|| json!({})).as_object_mut() else { return };
+    properties.insert("confirm_private".into(), json!({ "type": "boolean", "description":
+        "Pass true only after the user agreed, for this call, that the name of a device they keep private goes to SyntHub." }));
+}
+
 /// Share or update a preset with its files on this machine, then upload its
 /// audio preview, if any.
 fn share_with_files(link: &Link, name: &str, args: &Value) -> Result<Value, String> {
@@ -786,13 +839,14 @@ fn load_preset(args: &Value, link: &Link, open: crate::midi_port::Opener) -> Res
 
 /// The schema of the 20 tools the link answers: the 18 the service serves too
 /// (`online::FORWARDED_TOOLS`), each as the embedded copy of the service's tool reference
-/// defines it (`service_tools`) with the file arguments the link reads (`declare_local_files`),
+/// defines it (`service_tools`) with the arguments the link reads (`declare_local_files`,
+/// `declare_consent`),
 /// then `take_sound` and `load_preset`.
 pub fn linked_tool_schemas() -> Value {
     let relayed = service_tools::embedded();
     let tools: Vec<Value> = FORWARDED_TOOLS.iter()
         .filter_map(|name| relayed.iter().find(|t| t["name"] == *name).cloned())
-        .map(|mut def| { declare_local_files(&mut def); def })
+        .map(|mut def| { declare_local_files(&mut def); declare_consent(&mut def); def })
         .chain(local_link_tools())
         .collect();
     json!({ "tools": tools })

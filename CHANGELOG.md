@@ -20,6 +20,12 @@ is tracked explicitly under each release.
 - When the new account cannot be saved, the request goes on under it, the account file is left as it was and you are
   told.
 
+### Changed — a search on a private device waits for the person's agreement
+
+- `find_presets`, `follow_author` and `set_profile` (its `gear`) naming a device of the `private` list no longer send
+  its name to SyntHub by themselves: the MCP server asks the agent to get the person's agreement, and relays the call
+  once it is made again with `confirm_private: true`. Reports, fixes, drivers and presets stay refused.
+
 ## [0.28.0] — 2026-12-13
 
 ### Fixed — with `--devices-dir`, another name of a private device stays on the machine

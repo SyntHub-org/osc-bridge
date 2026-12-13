@@ -96,7 +96,22 @@ fn unreachable_base() -> String {
     format!("http://{}", free.local_addr().unwrap())
 }
 
+/// The relayed tools that declare `confirm_private` (`private_device_consent`).
+const WITH_CONSENT: [&str; 3] = ["find_presets", "follow_author", "set_profile"];
+
+/// `def` without the `confirm_private` the link adds to the tools that name a device.
+fn without_consent(def: &Value) -> Value {
+    let mut def = def.clone();
+    if WITH_CONSENT.contains(&def["name"].as_str().unwrap()) {
+        if let Some(properties) = def["inputSchema"]["properties"].as_object_mut() {
+            properties.remove("confirm_private");
+        }
+    }
+    def
+}
+
 fn compact(def: &Value) -> Value {
+    let def = without_consent(def);
     json!({ "description": def["description"], "inputSchema": def["inputSchema"], "outputSchema": def["outputSchema"] })
 }
 
@@ -153,12 +168,12 @@ fn the_tools_of_the_copy_other_than_the_relayed_ones_keep_their_local_definition
 }
 
 /// Each relayed tool of `announced` is the one of the embedded copy, every field of it and no other
-/// than the file arguments of the link.
+/// than the file arguments of the link and `confirm_private`.
 fn assert_relayed_as_in_the_copy(announced: &BTreeMap<String, Value>, case: &str) {
     let copy = service_tools::copy();
     let gaps = service_tools::differences(
         &FORWARDED_TOOLS.iter().map(|n| completed(copy.get(*n).unwrap_or_else(|| panic!("the copy has no {n}")))).collect::<Vec<_>>(),
-        &FORWARDED_TOOLS.iter().map(|n| announced.get(*n).unwrap_or_else(|| panic!("{case}: {n} is not announced")).clone()).collect::<Vec<_>>(),
+        &FORWARDED_TOOLS.iter().map(|n| without_consent(announced.get(*n).unwrap_or_else(|| panic!("{case}: {n} is not announced")))).collect::<Vec<_>>(),
     );
     assert!(gaps.is_empty(), "{case} (the second side is what is announced):\n{}", gaps.join("\n"));
 }
