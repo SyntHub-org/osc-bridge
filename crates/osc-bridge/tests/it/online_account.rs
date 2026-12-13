@@ -18,7 +18,7 @@
 
 use crate::common;
 
-use common::{catalogue, temp};
+use common::{catalogue, initialize, mcp_session_in, temp, texts, tool_call, ConfigHome};
 use osc_bridge::synthub::online::Online;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -28,6 +28,8 @@ use std::sync::{Arc, Mutex};
 const BITS: u32 = 8;
 const CEILING_SENTENCE: &str = "Too many accounts issued from this address today: try again tomorrow.";
 const QUOTA_SENTENCE: &str = "Daily quota reached: please update osc-bridge to carry on.";
+const PUBLISHED: &str = "The definition only the service publishes.";
+const SERVICE_ERROR: &str = "No such contribution.";
 
 #[derive(Clone, Debug)]
 struct Req {
@@ -49,6 +51,17 @@ struct Knobs {
     ceiling: bool,
     /// Where `/v1/trust` redirects to, when set.
     redirect_trust: Option<String>,
+    /// `/v1/trust` answers any account: only the other paths judge it.
+    trust_open: bool,
+    /// The status every `/u/<id>/…` request is answered with, whatever its account.
+    path_status: Option<u16>,
+    /// The MCP endpoint answers a JSON-RPC error.
+    mcp_error: bool,
+    /// The service forgets every account after the next MCP request it answers.
+    forget_after_mcp: bool,
+    /// On the next refused request, another process has replaced the account meanwhile: it noted
+    /// the refused one, then kept this new one in the file given.
+    replaced_meanwhile: Option<(PathBuf, String)>,
 }
 
 struct Fake {
@@ -134,8 +147,21 @@ impl Fake {
                     let k = knobs.lock().unwrap();
                     (k.reject_all, k.quota, k.redirect_trust.clone())
                 };
+                if let (Some(status), true) = (knobs.lock().unwrap().path_status, url.starts_with("/u/")) {
+                    respond(req, status, b"{}".to_vec(), &[]);
+                    continue;
+                }
+                if url == "/v1/trust" && knobs.lock().unwrap().trust_open {
+                    respond(req, 200, br#"{"devices":{}}"#.to_vec(), &[]);
+                    continue;
+                }
                 let accepted = id.as_ref().is_some_and(|i| known.lock().unwrap().contains(i)) && !reject_all;
                 if !accepted {
+                    if let Some((account, other)) = knobs.lock().unwrap().replaced_meanwhile.take() {
+                        std::fs::write(previous(&account), format!("{}\n", id.clone().unwrap_or_default())).unwrap();
+                        std::fs::write(&account, &other).unwrap();
+                        known.lock().unwrap().push(other);
+                    }
                     counter += 1;
                     respond(req, 401, challenge_doc(counter).to_string().into_bytes(), &[]);
                     continue;
@@ -168,7 +194,19 @@ impl Fake {
                     (200, json!({ "best": format!("acme/{slug}"), "variants": [{ "id": format!("acme/{slug}"), "slug": slug }] })
                         .to_string().into_bytes(), None)
                 } else if url == "/mcp" || url.ends_with("/mcp") {
-                    (200, json!({ "jsonrpc": "2.0", "id": 1, "result": { "content": [] } }).to_string().into_bytes(), None)
+                    let mut k = knobs.lock().unwrap();
+                    if std::mem::take(&mut k.forget_after_mcp) {
+                        known.lock().unwrap().clear();
+                    }
+                    let answer = if body.contains("tools/list") {
+                        json!({ "jsonrpc": "2.0", "id": 1, "result": { "tools": [
+                            { "name": "get_contribution", "description": PUBLISHED, "inputSchema": { "type": "object" } }] } })
+                    } else if k.mcp_error {
+                        json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -32000, "message": SERVICE_ERROR } })
+                    } else {
+                        json!({ "jsonrpc": "2.0", "id": 1, "result": { "content": [] } })
+                    };
+                    (200, answer.to_string().into_bytes(), None)
                 } else {
                     (404, b"{}".to_vec(), None)
                 };
@@ -438,4 +476,346 @@ fn criterion_9_the_texts_no_longer_say_the_requests_carry_no_account() {
     let index = osc_bridge::mcp::DeviceIndex::build(dir.path(), osc_bridge::synthub::catalogue::tier_rank);
     let text = osc_bridge::synthub::mcp::privacy(&dir.path().join("settings.toml"), &index, None, None, &[], &[]).unwrap();
     assert!(!text.contains("without your account"), "{text}");
+}
+
+/// Where the accounts the machine had before are noted, beside the account file.
+fn previous(account: &Path) -> PathBuf {
+    account.with_file_name("user.previous")
+}
+
+fn noted(account: &Path) -> String {
+    std::fs::read_to_string(previous(account)).expect("user.previous is written")
+}
+
+fn seed(account: &Path, text: &str) {
+    std::fs::create_dir_all(account.parent().unwrap()).unwrap();
+    std::fs::write(account, text).unwrap();
+}
+
+fn stale() -> String {
+    "f".repeat(32)
+}
+
+fn deliveries(fake: &Fake) -> u32 {
+    fake.deliveries.load(Ordering::SeqCst)
+}
+
+/// The accounts the MCP endpoint was asked under, in order.
+fn mcp_accounts(fake: &Fake) -> Vec<String> {
+    fake.requests().iter().filter_map(|r| r.url.strip_prefix("/u/").and_then(|u| u.strip_suffix("/mcp")).map(str::to_string)).collect()
+}
+
+/// A linked MCP session under `home`: `initialize`, then `requests`; the replies to `requests`.
+fn session(fake: &Fake, home: &ConfigHome, cache: &Path, requests: &[Value]) -> Vec<Value> {
+    let mut all = vec![initialize()];
+    all.extend_from_slice(requests);
+    let mut replies = mcp_session_in(home, &fake.base, cache, &all);
+    replies.remove(0);
+    replies
+}
+
+fn contribution(id: u64) -> Value {
+    tool_call(id, "get_contribution", json!({ "id": "c1" }))
+}
+
+/// A session whose service only judges the account on the MCP endpoint, over a kept stale account.
+fn linked_with_stale_account(tag: &str) -> (tempfile::TempDir, Fake, ConfigHome) {
+    let (dir, fake) = setup(tag);
+    fake.knobs.lock().unwrap().trust_open = true;
+    let home = ConfigHome::new();
+    seed(&home.account(), &stale());
+    (dir, fake, home)
+}
+
+/// The texts of a reply that tell of a replaced account.
+fn told_of_an_account(reply: &Value) -> Vec<String> {
+    texts(reply).into_iter().filter(|t| t.to_lowercase().contains("new account")).collect()
+}
+
+#[test]
+fn a_404_on_the_mcp_endpoint_never_replaces_the_account_and_gives_the_services_error() {
+    let (dir, fake, home) = linked_with_stale_account("acct-404-mcp");
+    fake.knobs.lock().unwrap().path_status = Some(404);
+    let replies = session(&fake, &home, &dir.path().join("cache"), &[contribution(1), contribution(2)]);
+
+    assert_eq!(deliveries(&fake), 0, "{:?}", fake.requests());
+    assert_eq!(std::fs::read_to_string(home.account()).unwrap(), stale());
+    assert!(!previous(&home.account()).exists());
+    for reply in &replies {
+        assert_eq!(reply["result"]["isError"], true, "{reply}");
+        assert!(texts(reply).iter().any(|t| t.contains("404")), "the service's answer: {reply}");
+        assert!(told_of_an_account(reply).is_empty(), "{reply}");
+    }
+    assert_eq!(mcp_accounts(&fake), [stale(), stale()], "not replayed");
+}
+
+#[test]
+fn a_404_on_a_header_request_or_on_the_tool_list_keeps_the_account() {
+    let (dir, fake) = setup("acct-404-other");
+    let (online, account) = client(&fake, dir.path());
+    seed(&account, &stale());
+    fake.known.lock().unwrap().push(stale());
+    assert!(online.variants("a/b/c").is_ok());
+    fake.knobs.lock().unwrap().path_status = Some(404);
+    assert!(online.list_tools(&stale()).is_err());
+    assert!(online.fetch_driver("acme/absent", &dir.path().join("cache")).is_err());
+
+    assert_eq!(deliveries(&fake), 0, "{:?}", fake.requests());
+    assert_eq!(std::fs::read_to_string(&account).unwrap(), stale());
+    assert!(!previous(&account).exists());
+}
+
+#[test]
+fn a_refused_account_is_noted_in_user_previous_and_the_account_file_keeps_its_form() {
+    let (dir, fake) = setup("acct-noted");
+    let (online, account) = client(&fake, dir.path());
+    seed(&account, &stale());
+    online.trust().unwrap();
+
+    let fresh = fake.known.lock().unwrap()[0].clone();
+    assert_eq!(std::fs::read_to_string(&account).unwrap().trim(), fresh, "one id and nothing else");
+    assert_eq!(noted(&account), format!("{}\n", stale()));
+}
+
+#[test]
+fn successive_replacements_note_every_account_oldest_first_after_those_already_noted() {
+    let (dir, fake) = setup("acct-successive");
+    let (online, account) = client(&fake, dir.path());
+    let older = "e".repeat(32);
+    seed(&account, &stale());
+    std::fs::write(previous(&account), format!("{older}\n")).unwrap();
+
+    online.trust().unwrap();
+    let first = kept(&account);
+    fake.known.lock().unwrap().clear();
+    online.trust().unwrap();
+    let second = kept(&account);
+    fake.known.lock().unwrap().clear();
+    // Another run of the program carries on in the same files.
+    let (again, _) = client(&fake, dir.path());
+    again.trust().unwrap();
+
+    assert_eq!(noted(&account), format!("{older}\n{}\n{first}\n{second}\n", stale()));
+    assert_eq!(std::fs::read_to_string(&account).unwrap().trim(), kept(&account));
+    assert_ne!(kept(&account), second);
+}
+
+#[test]
+fn a_first_account_and_a_known_account_note_nothing() {
+    let (dir, fake) = setup("acct-nothing-noted");
+    let (online, account) = client(&fake, dir.path());
+    online.trust().unwrap();
+    assert!(!previous(&account).exists(), "no previous account on a first delivery");
+    online.trust().unwrap();
+    assert!(!previous(&account).exists());
+}
+
+#[test]
+fn an_account_file_of_an_earlier_version_is_read_as_before() {
+    let (dir, fake) = setup("acct-earlier-form");
+    let (online, account) = client(&fake, dir.path());
+    let id = "abcdef0123456789abcdef0123456789";
+    fake.known.lock().unwrap().push(id.to_string());
+    seed(&account, &format!("{}\n", id.to_uppercase()));
+    online.trust().unwrap();
+
+    assert_eq!(fake.requests()[0].id.as_deref(), Some(id));
+    assert_eq!(deliveries(&fake), 0);
+    assert!(!previous(&account).exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn user_previous_has_the_access_rights_of_the_account_file() {
+    use std::os::unix::fs::PermissionsExt;
+    for mode in [0o600, 0o640] {
+        let (dir, fake) = setup("acct-rights");
+        let (online, account) = client(&fake, dir.path());
+        seed(&account, &stale());
+        std::fs::set_permissions(&account, std::fs::Permissions::from_mode(mode)).unwrap();
+        online.trust().unwrap();
+
+        let of = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(of(&previous(&account)), mode);
+        assert_eq!(of(&account), mode);
+    }
+}
+
+#[test]
+fn no_noted_account_is_ever_presented() {
+    let (dir, fake) = setup("acct-only-current");
+    let (online, account) = client(&fake, dir.path());
+    let older = "e".repeat(32);
+    seed(&account, &stale());
+    std::fs::write(previous(&account), format!("{older}\n")).unwrap();
+    // The service would accept the old account: the client has no reason to try it.
+    fake.known.lock().unwrap().push(older.clone());
+    online.trust().unwrap();
+    let fresh = kept(&account);
+    fake.forget();
+    online.trust().unwrap();
+    online.variants("synth").unwrap();
+
+    for r in fake.requests() {
+        assert_eq!(r.id.as_deref(), Some(fresh.as_str()), "{r:?}");
+        assert!(!r.url.contains(&older) && !r.url.contains(&stale()), "{r:?}");
+    }
+    assert_eq!(noted(&account), format!("{older}\n{}\n", stale()));
+}
+
+#[test]
+fn an_upload_refused_for_its_account_replaces_nothing() {
+    let (dir, fake) = setup("acct-upload");
+    let (online, account) = client(&fake, dir.path());
+    seed(&account, &stale());
+    assert!(online.upload(&stale(), "p1", "audio", b"x").is_err());
+    assert_eq!(deliveries(&fake), 0);
+    assert_eq!(std::fs::read_to_string(&account).unwrap(), stale());
+}
+
+#[test]
+fn a_tool_call_refused_for_its_account_is_replayed_once_and_the_session_carries_on_under_the_new_one() {
+    let (dir, fake, home) = linked_with_stale_account("acct-mcp-call");
+    let replies = session(&fake, &home, &dir.path().join("cache"), &[contribution(1), contribution(2)]);
+
+    let fresh = kept(&home.account());
+    assert_ne!(fresh, stale());
+    assert_eq!(deliveries(&fake), 1);
+    assert_eq!(mcp_accounts(&fake), [stale(), fresh.clone(), fresh], "{:?}", fake.requests());
+    assert_eq!(noted(&home.account()), format!("{}\n", stale()));
+    assert!(replies.iter().all(|r| r["result"]["isError"] != true), "{replies:?}");
+}
+
+#[test]
+fn a_tool_list_refused_for_its_account_is_replayed_once_and_the_session_carries_on_under_the_new_one() {
+    let (dir, fake, home) = linked_with_stale_account("acct-mcp-list");
+    let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+    let replies = session(&fake, &home, &dir.path().join("cache"), &[list, contribution(2)]);
+
+    let fresh = kept(&home.account());
+    assert_eq!(mcp_accounts(&fake), [stale(), fresh.clone(), fresh], "{:?}", fake.requests());
+    assert_eq!(deliveries(&fake), 1);
+    assert_eq!(noted(&home.account()), format!("{}\n", stale()));
+    let tools = replies[0]["result"]["tools"].as_array().unwrap();
+    assert!(tools.iter().any(|t| t["description"].as_str().is_some_and(|d| d.contains(PUBLISHED))),
+        "the replayed list is the one served: {}", replies[0]);
+}
+
+#[test]
+fn an_account_already_replaced_by_another_process_is_taken_up_without_a_new_one() {
+    let (dir, fake, home) = linked_with_stale_account("acct-mcp-meanwhile");
+    let other = "a".repeat(32);
+    fake.knobs.lock().unwrap().replaced_meanwhile = Some((home.account(), other.clone()));
+    let replies = session(&fake, &home, &dir.path().join("cache"), &[contribution(1), contribution(2)]);
+
+    assert_eq!(deliveries(&fake), 0, "{:?}", fake.requests());
+    assert_eq!(mcp_accounts(&fake), [stale(), other.clone(), other.clone()]);
+    assert_eq!(std::fs::read_to_string(home.account()).unwrap(), other);
+    assert_eq!(noted(&home.account()), format!("{}\n", stale()), "noted once");
+    assert!(replies.iter().all(|r| r["result"]["isError"] != true), "{replies:?}");
+}
+
+#[test]
+fn two_processes_refused_at_the_same_moment_take_one_new_account_and_note_the_old_one_once() {
+    let (dir, fake) = setup("acct-two-processes");
+    let account = dir.path().join("config/user");
+    seed(&account, &stale());
+    let start = Arc::new(std::sync::Barrier::new(3));
+    let handles: Vec<_> = (0..3).map(|_| {
+        let (online, _) = client(&fake, dir.path());
+        let start = start.clone();
+        std::thread::spawn(move || {
+            start.wait();
+            online.trust().map(drop)
+        })
+    }).collect();
+    for h in handles { h.join().unwrap().unwrap(); }
+
+    assert_eq!(deliveries(&fake), 1, "{:?}", fake.requests());
+    assert_eq!(kept(&account), fake.known.lock().unwrap()[0]);
+    assert_eq!(noted(&account), format!("{}\n", stale()));
+}
+
+#[test]
+fn the_next_tool_result_tells_once_of_the_new_account_and_where_the_old_one_is_kept() {
+    let (dir, fake, home) = linked_with_stale_account("acct-told");
+    let replies = session(&fake, &home, &dir.path().join("cache"), &[contribution(1), contribution(2)]);
+
+    let told = told_of_an_account(&replies[0]);
+    assert_eq!(told.len(), 1, "{}", replies[0]);
+    assert!(told[0].contains("SyntHub"), "{}", told[0]);
+    assert!(told[0].contains(&previous(&home.account()).display().to_string()), "{}", told[0]);
+    let fresh = kept(&home.account());
+    assert!(!told[0].contains(&stale()) && !told[0].contains(&fresh), "no id is shown: {}", told[0]);
+    assert!(told_of_an_account(&replies[1]).is_empty(), "once: {}", replies[1]);
+}
+
+#[test]
+fn a_tool_result_in_error_tells_of_the_new_account_too() {
+    let (dir, fake, home) = linked_with_stale_account("acct-told-error");
+    fake.knobs.lock().unwrap().mcp_error = true;
+    let replies = session(&fake, &home, &dir.path().join("cache"), &[contribution(1)]);
+
+    assert_eq!(replies[0]["result"]["isError"], true, "{}", replies[0]);
+    assert!(texts(&replies[0]).iter().any(|t| t.contains(SERVICE_ERROR)), "{}", replies[0]);
+    assert_eq!(told_of_an_account(&replies[0]).len(), 1, "{}", replies[0]);
+}
+
+#[test]
+fn a_first_account_is_delivered_without_a_word() {
+    let (dir, fake) = setup("acct-first-silent");
+    let home = ConfigHome::new();
+    let replies = session(&fake, &home, &dir.path().join("cache"), &[contribution(1)]);
+
+    assert_eq!(deliveries(&fake), 1);
+    assert!(told_of_an_account(&replies[0]).is_empty(), "{}", replies[0]);
+    assert!(!previous(&home.account()).exists());
+}
+
+/// What the person reads when the files of the account could not take the new one.
+fn assert_told_not_saved(reply: &Value, fresh: &str) {
+    assert_ne!(reply["result"]["isError"], true, "replayed under the new account: {reply}");
+    let told = told_of_an_account(reply);
+    assert_eq!(told.len(), 1, "{reply}");
+    let said = told[0].to_lowercase();
+    assert!(["could not", "couldn't", "cannot", "not saved", "not be saved"].iter().any(|w| said.contains(w)), "{said}");
+    assert!(!said.contains(&stale()) && !said.contains(fresh), "no id is shown: {said}");
+}
+
+#[test]
+fn when_a_file_of_the_account_cannot_be_written_the_account_file_stays_and_the_person_is_told() {
+    // A folder stands where the file, or the temporary file it is written through, would go.
+    for blocked in ["user.previous", "user.tmp"] {
+        let (dir, fake, home) = linked_with_stale_account("acct-not-saved");
+        std::fs::create_dir(home.account().with_file_name(blocked)).unwrap();
+        let replies = session(&fake, &home, &dir.path().join("cache"), &[contribution(1)]);
+
+        let fresh = fake.known.lock().unwrap()[0].clone();
+        assert_eq!(mcp_accounts(&fake), [stale(), fresh.clone()], "{blocked}");
+        assert_eq!(std::fs::read_to_string(home.account()).unwrap(), stale(), "{blocked}");
+        assert_told_not_saved(&replies[0], &fresh);
+        if blocked == "user.previous" {
+            assert!(previous(&home.account()).is_dir());
+        }
+    }
+}
+
+#[test]
+fn without_a_configuration_folder_the_new_account_is_told_without_naming_a_file() {
+    let (dir, fake) = setup("acct-no-folder");
+    fake.knobs.lock().unwrap().trust_open = true;
+    fake.knobs.lock().unwrap().forget_after_mcp = true;
+    let home = ConfigHome::new();
+    let before: Vec<_> = ["HOME", "XDG_CONFIG_HOME", "APPDATA"].map(|k| (k, std::env::var_os(k))).into_iter().collect();
+    for (k, _) in &before { std::env::remove_var(k); }
+    let replies = session(&fake, &home, &dir.path().join("cache"), &[contribution(1), contribution(2)]);
+    for (k, v) in before {
+        if let Some(v) = v { std::env::set_var(k, v); }
+    }
+
+    assert_eq!(deliveries(&fake), 2, "{:?}", fake.requests());
+    assert!(told_of_an_account(&replies[0]).is_empty(), "{}", replies[0]);
+    let told = told_of_an_account(&replies[1]);
+    assert_eq!(told.len(), 1, "{}", replies[1]);
+    assert!(!told[0].contains("user.previous") && !told[0].contains("osc-bridge/"), "{}", told[0]);
 }

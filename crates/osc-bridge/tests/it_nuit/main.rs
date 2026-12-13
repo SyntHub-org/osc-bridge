@@ -1,6 +1,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod account_replaced_notice;
 mod first_driver_path;
 mod release_deposit;
 mod release_script;

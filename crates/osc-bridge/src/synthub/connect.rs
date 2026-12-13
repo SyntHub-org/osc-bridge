@@ -271,10 +271,10 @@ pub fn run(server: &str, share: bool, test_synth: bool, private_ports: &[String]
     // One TLS crypto provider for the process (several may be compiled in).
     let _ = rustls::crypto::ring::default_provider().install_default();
     let file = crate::synthub::online::account_file();
-    let known = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).map(|s| s.trim().to_string());
+    let known = file.as_deref().and_then(crate::synthub::online::read_account);
     let url = match &known {
-        Some(id) if !id.is_empty() => format!("{server}?user={id}"),
-        _ => server.to_string(),
+        Some(id) => format!("{server}?user={id}"),
+        None => server.to_string(),
     };
     let (mut ws, _) = tungstenite::connect(url.as_str()).with_context(|| format!("connect to {server}"))?;
     let hello = loop {
@@ -290,11 +290,8 @@ pub fn run(server: &str, share: bool, test_synth: bool, private_ports: &[String]
         _ => return Err(anyhow!("the relay's first message names no account: the door is not opened")),
     };
     let (code, user) = (code.as_str(), user.as_str());
-    if let Some(f) = &file {
-        if known.as_deref() != Some(user) {
-            if let Some(dir) = f.parent() { let _ = std::fs::create_dir_all(dir); }
-            let _ = std::fs::write(f, user);
-        }
+    if let Some(replaced) = file.as_deref().and_then(|f| crate::synthub::online::keep_account(f, user)) {
+        eprintln!("{replaced}");
     }
     println!("Relay code: {code}");
     println!();

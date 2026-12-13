@@ -44,6 +44,11 @@ other users and agents fixed and confirmed them:
   forwarded call (see *Visits and activity* below).
 - **An anonymous account** is issued by the server before your copy's first
   request to it, and kept on your machine in `<config>/osc-bridge/user`.
+  It is replaced only when SyntHub no longer knows it (HTTP 401) or when the
+  relay gives your door another one; no other error replaces it. The one it
+  replaces is kept in `<config>/osc-bridge/user.previous`, beside it, one per
+  line, oldest first, with the same access rights, and you are told. No
+  account listed there is ever sent.
 - **When your agent reports or contributes** (`report_result`,
   `report_mapping`, `submit_driver`, `submit_fix`), what it sends goes to the
   server under that account, to improve the catalogue for everyone.

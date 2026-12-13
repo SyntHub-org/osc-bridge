@@ -147,3 +147,34 @@ fn a_private_entry_covers_every_name_its_device_goes_by() {
     let vendor = list(&["synthstrom/*"]);
     assert!(Settings::covers(&vendor, "synthstrom/deluge.vendor.fw-1", "deluge") && !Settings::covers(&vendor, "korg/deluge", "deluge"));
 }
+
+#[test]
+fn another_account_kept_in_place_of_one_is_told_with_where_the_old_one_is_noted() {
+    let dir = kept_dir();
+    let path = dir.path().join("osc-bridge/user");
+    let (old, new) = ("f".repeat(32), "0123456789abcdef0123456789abcdef".to_string());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, &old).unwrap();
+
+    let told = keep_account(&path, &new).expect("the person is told");
+    let previous = path.with_file_name("user.previous").display().to_string();
+    assert!(told.contains("SyntHub") && told.contains("new account") && told.contains(&previous), "{told}");
+    assert!(!told.contains(&old) && !told.contains(&new), "no id is shown: {told}");
+    assert_eq!(keep_account(&path, &new), None, "the same account says nothing");
+    assert_eq!(keep_account(&dir.path().join("first/user"), &new), None, "a first account says nothing");
+}
+
+#[test]
+fn another_account_that_cannot_be_kept_is_told_without_saying_the_old_one_is_noted() {
+    let dir = kept_dir();
+    let path = dir.path().join("user");
+    let old = "f".repeat(32);
+    std::fs::write(&path, &old).unwrap();
+    // A folder stands where the old account would be noted.
+    std::fs::create_dir(path.with_file_name("user.previous")).unwrap();
+
+    let told = keep_account(&path, &"a".repeat(32)).expect("the person is told");
+    assert!(told.contains("new account") && told.contains("could not be saved"), "{told}");
+    assert!(!told.contains("is kept in"), "{told}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+}

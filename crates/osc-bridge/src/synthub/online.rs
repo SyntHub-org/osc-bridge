@@ -21,7 +21,10 @@
 //! `Online::send_as`, which presents the account in `X-Synthub-Id` (a request to
 //! `/u/<id>/…` carries it in its path), only to the base address. A machine
 //! without one has it delivered first (`GET /v1/access/challenge`, a proof of
-//! work, `POST` of the answer); a 401 gets a new account and one replay; a 429
+//! work, `POST` of the answer); a 401 gets a new account and one replay (the header
+//! requests and `/u/<id>/mcp` alike), and no other status replaces the account. A replaced
+//! account is noted in `user.previous`, beside the account file, before the file takes the new
+//! one, both under the lock `user.lock`, and the person is told (`account_notice_once`). A 429
 //! sentence of the server is the error shown to the person. The requests for a
 //! private device (`Account::Withheld`) are the exception: they present no
 //! account, have none delivered, and a 401 is their error.
@@ -38,6 +41,7 @@
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
@@ -336,12 +340,87 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 }
 
 /// Write `text` to `path` whole: to a temporary file beside it, then renamed
-/// into place, as Cargo's registry cache does.
-fn write_whole(path: &Path, text: &str) -> Result<()> {
+/// into place, as Cargo's registry cache does. `rights`, when given, are set
+/// on the file before its text is written.
+fn write_whole(path: &Path, text: &str, rights: Option<std::fs::Permissions>) -> Result<()> {
     let tmp = with_suffix(path, ".tmp");
-    let written = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, path));
+    let written = std::fs::File::create(&tmp).and_then(|mut file| {
+        if let Some(rights) = rights { file.set_permissions(rights)?; }
+        file.write_all(text.as_bytes())
+    }).and_then(|()| std::fs::rename(&tmp, path));
     if written.is_err() { let _ = std::fs::remove_file(&tmp); }
     written.with_context(|| format!("write {}", path.display()))
+}
+
+/// The exclusive lock on `<file>.lock`, held by every process that writes `file`,
+/// until the handle is dropped. The folder is made first.
+fn lock_beside(file: &Path) -> Result<std::fs::File> {
+    if let Some(dir) = file.parent() { std::fs::create_dir_all(dir)?; }
+    let path = with_suffix(file, ".lock");
+    let lock = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(&path)
+        .with_context(|| format!("open {}", path.display()))?;
+    lock.lock().with_context(|| format!("lock {}", path.display()))?;
+    Ok(lock)
+}
+
+/// The account the file at `path` holds, when it holds one.
+pub(crate) fn read_account(path: &Path) -> Option<String> {
+    std::fs::read_to_string(path).ok().map(|s| s.trim().to_ascii_lowercase()).filter(|id| is_user_id(id))
+}
+
+/// Where the accounts the machine had before are noted, one per line, oldest first.
+fn previous_accounts_file(account: &Path) -> PathBuf {
+    account.with_file_name("user.previous")
+}
+
+/// Replace the account kept in `path` by `id`, under `lock_beside(path)`. The account the file
+/// holds, and `refused` when it is another, are noted in `previous_accounts_file` first, with
+/// the access rights of the account file. When a write fails the account file is left as it was.
+fn replace_account(path: &Path, id: &str, refused: Option<&str>) -> Result<()> {
+    let read = |file: &Path| match std::fs::read_to_string(file) {
+        Ok(text) => Ok(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(e).with_context(|| format!("read {}", file.display())),
+    };
+    let held = read(path)?.trim().to_ascii_lowercase();
+    let rights = std::fs::metadata(path).ok().map(|m| m.permissions());
+    let old: Vec<&str> = [Some(held.as_str()).filter(|h| is_user_id(h)), refused].into_iter().flatten()
+        .filter(|old| *old != id).collect();
+    if !old.is_empty() {
+        let previous = previous_accounts_file(path);
+        let mut noted = read(&previous)?;
+        if !noted.is_empty() && !noted.ends_with('\n') { noted.push('\n'); }
+        for old in old {
+            if noted.lines().last() != Some(old) {
+                noted.push_str(old);
+                noted.push('\n');
+            }
+        }
+        write_whole(&previous, &noted, rights.clone())?;
+    }
+    write_whole(path, id, rights)
+}
+
+/// What the person reads when the account of the machine is replaced: `path` is the account file,
+/// `failure` why it could not take the new one. No account id is shown.
+fn account_replaced(path: Option<&Path>, failure: Option<anyhow::Error>) -> String {
+    let said = "SyntHub no longer knows the account of this machine: a new account was created";
+    match (path, failure) {
+        (None, _) => format!("{said}, but it could not be saved: this machine has no configuration folder."),
+        (Some(_), Some(e)) => format!("{said}, but it could not be saved: {e:#}."),
+        (Some(path), None) => format!("{said}. The previous one is kept in {}.", previous_accounts_file(path).display()),
+    }
+}
+
+/// Keep `id`, the account the relay names, in the account file at `path`. What to tell the person
+/// when it replaces another account; nothing for a first account or the same one.
+pub(crate) fn keep_account(path: &Path, id: &str) -> Option<String> {
+    let _shared = lock_beside(path).ok();
+    let id = id.to_ascii_lowercase();
+    let before = read_account(path);
+    if before.as_deref() == Some(id.as_str()) { return None; }
+    let failure = replace_account(path, &id, None).err();
+    before.map(|_| account_replaced(Some(path), failure))
 }
 
 /// Write a kept file and its ETag, under an exclusive lock on
@@ -350,14 +429,10 @@ fn write_whole(path: &Path, text: &str) -> Result<()> {
 /// new file.
 fn keep(file: &Path, text: &str, etag: Option<&str>) -> Result<()> {
     let etag_file = etag_path(file);
-    std::fs::create_dir_all(file.parent().expect("a maker folder"))?;
-    let lock_path = with_suffix(file, ".lock");
-    let lock = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(&lock_path)
-        .with_context(|| format!("open {}", lock_path.display()))?;
-    lock.lock().with_context(|| format!("lock {}", lock_path.display()))?;
+    let _lock = lock_beside(file)?;
     let _ = std::fs::remove_file(&etag_file);
-    write_whole(file, text)?;
-    if let Some(etag) = etag { write_whole(&etag_file, etag)?; }
+    write_whole(file, text, None)?;
+    if let Some(etag) = etag { write_whole(&etag_file, etag, None)?; }
     Ok(())
 }
 
@@ -486,8 +561,11 @@ pub struct Online {
     /// Held while the account is read or delivered, so that simultaneous
     /// requests on a machine without one deliver a single account.
     delivering: std::sync::Mutex<()>,
-    /// The account this client delivered, for when the file cannot be kept.
-    delivered: std::sync::Mutex<Option<String>>,
+    /// The account this client delivered, for when the file cannot be kept, after the account
+    /// the file still holds because it could not take the new one.
+    delivered: std::sync::Mutex<Option<(Option<String>, String)>>,
+    /// A replacement of the account not yet told in a tool result.
+    replaced: std::sync::Mutex<Option<String>>,
     /// Set by `close`: the account file is no longer written.
     closed: std::sync::Mutex<bool>,
 }
@@ -522,7 +600,8 @@ impl Online {
             .build()
             .new_agent();
         Self { base: base.trim_end_matches('/').to_string(), agent, account_path, delivering: std::sync::Mutex::new(()),
-            delivered: std::sync::Mutex::new(None), closed: std::sync::Mutex::new(false) }
+            delivered: std::sync::Mutex::new(None), replaced: std::sync::Mutex::new(None),
+            closed: std::sync::Mutex::new(false) }
     }
 
     pub fn base(&self) -> &str {
@@ -581,26 +660,36 @@ impl Online {
     /// machine's account (obtained first when there is none), replays the
     /// request once with a new account when the service answers 401, and
     /// turns the service's 429 sentence into the error. Requests to
-    /// `/u/<id>/…` carry the account in their path instead. With the account
+    /// `/u/<id>/…` carry the account in their path instead; of those, only the
+    /// MCP endpoint (`/u/<id>/mcp`) is replayed under a new one. With the account
     /// withheld, none is presented or delivered, and a 401 is the error.
     fn send_as(&self, account: Account, method: &str, path: &str, headers: &[(&str, &str)], body: Option<&[u8]>)
         -> Result<ureq::http::Response<ureq::Body>> {
         let presents = account == Account::Presented && !path.starts_with("/u/");
+        let in_path = path.strip_prefix("/u/").and_then(|p| p.strip_suffix("/mcp"));
+        let mut path = path.to_string();
         // An account delivered for this very request is not delivered again on a 401: the request is replayed with it.
         let delivered_now = presents && self.kept_account().is_none();
-        let mut id = if presents { Some(self.account(false)?) } else { None };
+        let mut id = if presents { Some(self.account()?) } else { None };
         let mut replayed = false;
         loop {
-            let (mut resp, same) = self.exchange(method, path, id.as_deref(), headers, body)?;
+            let (mut resp, same) = self.exchange(method, &path, id.as_deref(), headers, body)?;
             note_deprecation(resp.headers());
             let status = resp.status().as_u16();
             if status == 401 && same && account == Account::Withheld {
                 return Err(RefusedWithoutAccount(format!("{method} {path}")).into());
             }
-            if status == 401 && same && presents && !replayed {
-                replayed = true;
-                if !delivered_now { id = Some(self.renew(id.as_deref())?); }
-                continue;
+            if status == 401 && same && !replayed {
+                if presents {
+                    replayed = true;
+                    if !delivered_now { id = Some(self.renew(id.as_deref())?); }
+                    continue;
+                }
+                if let Some(user) = in_path {
+                    replayed = true;
+                    path = format!("/u/{}/mcp", self.renew(Some(user))?);
+                    continue;
+                }
             }
             if status == 426 {
                 let text = resp.body_mut().with_config().limit(1 << 16).read_to_string().unwrap_or_default();
@@ -669,34 +758,47 @@ impl Online {
     }
 
     fn kept_account(&self) -> Option<String> {
-        let on_disk = self.account_path.as_ref().and_then(|f| std::fs::read_to_string(f).ok())
-            .map(|s| s.trim().to_ascii_lowercase()).filter(|id| is_user_id(id));
-        on_disk.or_else(|| self.delivered.lock().ok().and_then(|g| g.clone()))
+        let on_disk = self.account_path.as_deref().and_then(read_account);
+        let delivered = self.delivered.lock().ok().and_then(|g| g.clone());
+        match (on_disk, delivered) {
+            (Some(held), Some((Some(unreplaced), id))) if held == unreplaced => Some(id),
+            (on_disk, delivered) => on_disk.or(delivered.map(|(_, id)| id)),
+        }
     }
 
     /// The account kept on this machine, or a new one the service delivers
-    /// (then kept). `forget` drops a kept id the service no longer knows.
-    pub fn account(&self, forget: bool) -> Result<String> {
+    /// (then kept).
+    pub fn account(&self) -> Result<String> {
         let _held = self.delivering.lock().map_err(|_| anyhow!("account unavailable"))?;
-        if !forget {
-            if let Some(id) = self.kept_account() { return Ok(id); }
+        if let Some(id) = self.kept_account() { return Ok(id); }
+        let _shared = self.account_path.as_deref().and_then(|f| lock_beside(f).ok());
+        match self.kept_account() {
+            Some(id) => Ok(id),
+            None => self.deliver(None),
         }
-        self.deliver()
     }
 
     /// A new account after the service refused `stale`; the one another
-    /// request already delivered meanwhile, when there is one.
+    /// request, of this process or another, already kept meanwhile, when there is one.
     fn renew(&self, stale: Option<&str>) -> Result<String> {
         let _held = self.delivering.lock().map_err(|_| anyhow!("account unavailable"))?;
+        let _shared = self.account_path.as_deref().and_then(|f| lock_beside(f).ok());
         match self.kept_account() {
             Some(id) if Some(id.as_str()) != stale => Ok(id),
-            _ => self.deliver(),
+            _ => self.deliver(stale),
         }
     }
 
+    /// The notice that the account was replaced, for the next MCP tool result: once per
+    /// replacement.
+    pub(crate) fn account_notice_once(&self) -> Option<String> {
+        self.replaced.lock().ok()?.take()
+    }
+
     /// The service's delivery: `GET /v1/access/challenge`, the proof of work,
-    /// `POST <deliver>`; the id it gives is kept.
-    fn deliver(&self) -> Result<String> {
+    /// `POST <deliver>`; the id it gives is kept. `refused` is the account it replaces: the
+    /// replacement is told on standard error and by `account_notice_once`.
+    fn deliver(&self, refused: Option<&str>) -> Result<String> {
         let failed = |why: String| anyhow!("account delivery failed: {why}");
         let (resp, _) = self.exchange("GET", "/v1/access/challenge", None, &[], None).map_err(|e| failed(format!("{e:#}")))?;
         let (status, text) = self.read_text(resp).map_err(|e| failed(format!("{e:#}")))?;
@@ -716,11 +818,16 @@ impl Online {
         let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
         let id = v["id"].as_str().map(str::to_ascii_lowercase).filter(|id| status == 200 && is_user_id(id))
             .ok_or_else(|| failed(format!("HTTP {status}")))?;
-        if let Ok(mut g) = self.delivered.lock() { *g = Some(id.clone()); }
         let closed = self.closed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let (Some(f), false) = (&self.account_path, *closed) {
-            if let Some(dir) = f.parent() { let _ = std::fs::create_dir_all(dir); }
-            let _ = std::fs::write(f, &id);
+        let path = self.account_path.as_deref();
+        let before = path.and_then(read_account);
+        let saved = path.filter(|_| !*closed).map(|f| replace_account(f, &id, refused));
+        let unreplaced = before.filter(|_| matches!(saved, Some(Err(_))));
+        if let Ok(mut g) = self.delivered.lock() { *g = Some((unreplaced, id.clone())); }
+        if refused.is_some() && (path.is_none() || saved.is_some()) {
+            let notice = account_replaced(path, saved.and_then(Result::err));
+            eprintln!("{notice}");
+            if let Ok(mut g) = self.replaced.lock() { *g = Some(notice); }
         }
         Ok(id)
     }
@@ -730,12 +837,9 @@ impl Online {
     pub fn call_tool(&self, user: &str, name: &str, args: &Value) -> Result<Value> {
         let rpc = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } });
         let (status, v) = self.post(&format!("/u/{user}/mcp"), &rpc)?;
-        if status == 404 || status == 401 {
-            bail!("unknown account");
-        }
         match (v.get("result"), v.get("error")) {
             (Some(r), _) => Ok(r.clone()),
-            (None, Some(e)) => bail!("{}", e["message"].as_str().unwrap_or("error")),
+            (None, Some(e)) => bail!("{}", e["message"].as_str().or_else(|| e.as_str()).unwrap_or("error")),
             _ => bail!("the server answered HTTP {status}"),
         }
     }

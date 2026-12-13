@@ -61,6 +61,8 @@ impl FakeRelay {
 /// A stand-in for the relay that says one text frame to the door, then closes.
 pub struct SpeakingRelay {
     pub url: String,
+    /// The path and query the door was opened with, once it has.
+    pub asked: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     serving: std::thread::JoinHandle<()>,
 }
 
@@ -69,14 +71,20 @@ impl SpeakingRelay {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("ws://{}/relay", listener.local_addr().unwrap());
         let first = first.to_string();
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let heard = asked.clone();
         let serving = std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
-            let mut ws = tungstenite::accept(stream).unwrap();
+            #[allow(clippy::result_large_err)]
+            let mut ws = tungstenite::accept_hdr(stream, |request: &tungstenite::handshake::server::Request, response| {
+                *heard.lock().unwrap() = Some(request.uri().to_string());
+                Ok(response)
+            }).unwrap();
             let _ = ws.send(tungstenite::Message::Text(first.into()));
             let _ = ws.close(None);
             while ws.read().is_ok() {}
         });
-        Self { url, serving }
+        Self { url, asked, serving }
     }
 
     /// Waits for the door to have left.

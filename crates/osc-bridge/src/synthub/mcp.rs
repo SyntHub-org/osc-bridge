@@ -31,7 +31,6 @@ const PRIVATE_REFUSED: [&str; 5] = ["report_result", "report_mapping", "submit_f
 /// this machine, and the trust of every reported driver, as last fetched.
 struct Link {
     client: Online,
-    user: std::sync::Mutex<Option<String>>,
     trust: std::sync::RwLock<Value>,
     /// Devices the user keeps private on this machine (ids, slugs or `vendor/*`, see
     /// `Settings`): nothing about them is sent.
@@ -49,7 +48,7 @@ const LIST_WAIT: Duration = Duration::from_secs(3);
 
 impl Link {
     fn new(base: &str) -> Self {
-        Self { client: Online::new(base), user: std::sync::Mutex::new(None), trust: std::sync::RwLock::new(Value::Null),
+        Self { client: Online::new(base), trust: std::sync::RwLock::new(Value::Null),
                private: Vec::new(), designated: Default::default(), published: std::sync::OnceLock::new() }
     }
 
@@ -74,7 +73,8 @@ impl Link {
             let (send, receive) = std::sync::mpsc::channel();
             let link = self.clone();
             std::thread::spawn(move || {
-                let read = link.user(false).and_then(|user| link.client.list_tools(&user).map_err(|e| e.to_string()));
+                let read = link.client.account()
+                    .and_then(|user| link.client.list_tools(&user)).map_err(|e| e.to_string());
                 let _ = send.send(read);
             });
             match receive.recv_timeout(LIST_WAIT) {
@@ -85,28 +85,10 @@ impl Link {
         })
     }
 
-    /// The account, issued by the server on first use; `forget` replaces one
-    /// the server no longer knows.
-    fn user(&self, forget: bool) -> Result<String, String> {
-        let mut g = self.user.lock().map_err(|_| "account unavailable")?;
-        if let (Some(id), false) = (g.as_ref(), forget) {
-            return Ok(id.clone());
-        }
-        let id = self.client.account(forget).map_err(|e| e.to_string())?;
-        *g = Some(id.clone());
-        Ok(id)
-    }
-
     fn forward(&self, name: &str, args: &Value) -> Result<Value, String> {
         let unreachable = |e: anyhow::Error| format!("{name} goes to the SyntHub server, which could not be reached: {e}");
-        let user = self.user(false).map_err(|e| unreachable(anyhow::anyhow!(e)))?;
-        match self.client.call_tool(&user, name, args) {
-            Err(e) if e.to_string() == "unknown account" => {
-                let user = self.user(true).map_err(|e| unreachable(anyhow::anyhow!(e)))?;
-                self.client.call_tool(&user, name, args).map_err(unreachable)
-            }
-            r => r.map_err(unreachable),
-        }
+        let user = self.client.account().map_err(unreachable)?;
+        self.client.call_tool(&user, name, args).map_err(unreachable)
     }
 
     /// A driver's trust status, once trust has been fetched.
@@ -259,9 +241,9 @@ pub fn serve_with_midi(opts: McpOptions, base: &str, cache: Option<PathBuf>, pri
         if let (true, Some(result)) = (req["method"] == "initialize", resp.get_mut("result")) {
             result["instructions"] = json!(LINKED_INSTRUCTIONS);
         }
-        // A newer osc-bridge the server announced is told once, in the next tool result.
+        // A replaced account and a newer osc-bridge the server announced are each told once, in the next tool result.
         if let (true, Some(content)) = (req["method"] == "tools/call", resp.pointer_mut("/result/content").and_then(Value::as_array_mut)) {
-            if let Some(notice) = super::online::newer_notice_once() {
+            for notice in [link.client.account_notice_once(), super::online::newer_notice_once()].into_iter().flatten() {
                 content.push(json!({ "type": "text", "text": notice }));
             }
         }
@@ -683,7 +665,7 @@ fn share_with_files(link: &Link, name: &str, args: &Value) -> Result<Value, Stri
     let mut result = link.forward(name, &sent)?;
     if let Some(bytes) = audio {
         let id = result["structuredContent"]["id"].as_str().or(args["id"].as_str()).unwrap_or_default().to_string();
-        let user = link.user(false).map_err(|e| e.to_string())?;
+        let user = link.client.account().map_err(|e| e.to_string())?;
         let note = match link.client.upload(&user, &id, "audio", &bytes) {
             Ok(()) => "Audio preview attached.".to_string(),
             Err(e) => format!("The audio preview was not attached: {e}"),

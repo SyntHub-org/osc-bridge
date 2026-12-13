@@ -324,7 +324,7 @@ fn a_local_copy_fetches_the_drivers_it_needs_and_forwards_reports() {
     assert_eq!(link.client.probes().unwrap(), crate::mcp::detect_probes(&DeviceIndex::build(Path::new(FIXTURES), neutral)));
 
     // Reports go out under the account kept on this machine.
-    let user = link.user(false).unwrap();
+    let user = link.client.account().unwrap();
     assert_eq!(std::fs::read_to_string(tmp.join("user")).unwrap(), user, "the account is kept");
     let reported = call_tool("report_result", &json!({"device": "korg/minilogue", "outcome": "works", "firmware": "2.10"}),
         &opts, &index, &link).unwrap();
