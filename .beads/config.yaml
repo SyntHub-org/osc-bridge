@@ -68,3 +68,5 @@ external_projects:
     open-synth-descriptors: ../open-synth-descriptors
     synthhub: ../synthhub
     synthub-server: ../synthub-server
+dolt.shared-server: "true"
+dolt.auto-start: false
