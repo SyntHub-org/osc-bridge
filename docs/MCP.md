@@ -16,7 +16,7 @@ It is both:
 
 The MCP server is one consumption mode of osc-bridge — the same bridge is also
 usable from OSC clients, the CLI, and the multi-device orchestrator. See the
-[main README](../README.md) for the whole picture.
+[main README](https://gitlab.com/Roomi-Fields/osc-bridge/-/blob/main/README.md) for the whole picture.
 
 ## Hosted, nothing to install
 
@@ -199,5 +199,5 @@ DrivenByMoss, Reaper's OSC control surface, etc.
 
 - [Open Synth Descriptors](https://gitlab.com/Roomi-Fields/open-synth-descriptors) — how device drivers are written.
 - [`TUTORIAL_FIRST_DEVICE.md`](TUTORIAL_FIRST_DEVICE.md) — write your first driver in 30 minutes.
-- [Main README](../README.md) — osc-bridge as a standalone bridge, the orchestrator, the device catalogue.
+- [Main README](https://gitlab.com/Roomi-Fields/osc-bridge/-/blob/main/README.md) — osc-bridge as a standalone bridge, the orchestrator, the device catalogue.
 - Interactive device browser: <https://synthub.org/>

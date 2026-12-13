@@ -247,4 +247,4 @@ you'll need it:
 
 All of it is in [Open Synth Descriptors](https://gitlab.com/Roomi-Fields/open-synth-descriptors). And the
 contributor checklist — folder conventions, the no-silent-fusion rule, how to
-promote a driver to ✅ — is in [`../CONTRIBUTING.md`](../CONTRIBUTING.md).
+promote a driver to ✅ — is in [`CONTRIBUTING.md`](https://gitlab.com/Roomi-Fields/osc-bridge/-/blob/main/CONTRIBUTING.md).
