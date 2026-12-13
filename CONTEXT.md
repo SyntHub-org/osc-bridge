@@ -1,6 +1,6 @@
 # osc-bridge — glossary
 
-The words of the engine: how it runs a device and how a hosted service reaches a person's devices. The words of device descriptions (driver, maker profile, shared MIDI, capability, fingerprint, sound, program) are defined by the OSD format's glossary: https://github.com/roomi-fields/open-synth-descriptors/blob/main/CONTEXT.md.
+The words of the engine: how it runs a device and how a hosted service reaches a person's devices. The words of device descriptions (driver, maker profile, shared MIDI, capability, fingerprint, sound, program) are defined by the OSD format's glossary: https://gitlab.com/Roomi-Fields/open-synth-descriptors/-/blob/main/CONTEXT.md.
 
 ## Running a device
 

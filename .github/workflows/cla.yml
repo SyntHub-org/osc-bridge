@@ -29,12 +29,12 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           path-to-signatures: signatures/v1/cla.json
-          path-to-document: https://github.com/roomi-fields/osc-bridge/blob/main/CLA.md
+          path-to-document: https://gitlab.com/Roomi-Fields/osc-bridge/-/blob/main/CLA.md
           branch: cla-signatures
           allowlist: roomi-fields,dependabot[bot],github-actions[bot]
           custom-notsigned-prcomment: >-
             Thanks for your contribution! Before it can be merged, please sign our
-            [Contributor License Agreement](https://github.com/roomi-fields/osc-bridge/blob/main/CLA.md)
+            [Contributor License Agreement](https://gitlab.com/Roomi-Fields/osc-bridge/-/blob/main/CLA.md)
             — once, it covers all your future contributions. In short: you keep your
             copyright, and the maintainer may also use your contribution in other
             programs and services built on osc-bridge. To sign, post the comment below.

@@ -58,6 +58,8 @@ is tracked explicitly under each release.
 
 - The documentation and the package manifests name the public repository, https://gitlab.com/Roomi-Fields/osc-bridge, its work items
   and its files. The CI badge of the README, whose flow no longer exists, is gone.
+- The links to the account, to the OSD format, to vcv-osc and, in the CLA check of pull requests, to the CLA lead to
+  https://gitlab.com/Roomi-Fields.
 
 ### Fixed — a private device stays private in a detection
 

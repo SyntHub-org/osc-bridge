@@ -27,7 +27,7 @@ Code changes follow the usual workflow: fork → branch → commit → PR.
 
 New to this? Start with [`docs/TUTORIAL_FIRST_DEVICE.md`](docs/TUTORIAL_FIRST_DEVICE.md)
 — a 30-minute hands-on walkthrough that builds a working CC driver end to end.
-The reference is the [Open Synth Descriptors](https://github.com/roomi-fields/open-synth-descriptors) (OSD) format, which osc-bridge reads through the `osd` crate.
+The reference is the [Open Synth Descriptors](https://gitlab.com/Roomi-Fields/open-synth-descriptors) (OSD) format, which osc-bridge reads through the `osd` crate.
 
 - **Cite a source.** In decreasing order of preference: the vendor's programmer's reference / MIDI implementation; a canonical community table (e.g. [pencilresearch/midi](https://github.com/pencilresearch/midi)); your own reverse-engineering, with the captures. It goes in `sources[]`.
 - **One source, one file — no silent fusion.** A MIDI implementation changes between firmware versions, and community sources are often tied to a firmware they don't record. Fusing two sources into one JSON hides contradictions: two sources make two files. Pin the firmware in `sources[].firmware` (`"unknown"` explicitly rather than omitting it).
