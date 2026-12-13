@@ -1454,7 +1454,7 @@
       "openWorldHint": true,
       "destructiveHint": false
     },
-    "description": "Claim presets imported from the user's page: get a code, then verify."
+    "description": "Claim presets imported from a GitHub user: get a code for .synthub-claim.txt in <user>/<user>, then verify."
   },
   {
     "name": "validate_fix",
