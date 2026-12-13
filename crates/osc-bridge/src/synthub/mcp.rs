@@ -65,11 +65,16 @@ impl Link {
         })
     }
 
-    /// The private device a relayed call to `name` names: its `device`, or one of the `gear` of
-    /// `set_profile`. The other texts of a call are not read.
-    fn private_named(&self, index: &DeviceIndex, name: &str, args: &Value) -> Option<String> {
-        self.kept_private(index, args)
-            .or_else(|| gear(name, args).find_map(|item| self.kept_private(index, &json!({ "device": item }))))
+    /// The private devices a relayed call to `name` names, each as the call writes it: its
+    /// `device`, and the `gear` of `set_profile`. The other texts of a call are not read.
+    fn private_named(&self, index: &DeviceIndex, name: &str, args: &Value) -> Vec<String> {
+        // A call that names its device without `device` (a submitted driver) is named by its id.
+        let device = self.kept_private(index, args)
+            .map(|id| args["device"].as_str().map_or(id, str::to_string));
+        let listed = gear(name, args)
+            .filter(|item| self.kept_private(index, &json!({ "device": item })).is_some())
+            .map(str::to_string);
+        device.into_iter().chain(listed).collect()
     }
 
     fn keep_private(&self, name: &str, id: &str) {
@@ -343,8 +348,9 @@ fn call_tool_with(name: &str, args: &Value, opts: &McpOptions, index: &DeviceInd
         let mut args = args.clone();
         let agreed = args.as_object_mut().and_then(|o| o.remove("confirm_private")) == Some(json!(true));
         if !agreed {
-            if let Some(id) = link.private_named(index, name, &args) {
-                return Err(ask_agreement(name, &id, &args));
+            let named = link.private_named(index, name, &args);
+            if !named.is_empty() {
+                return Err(ask_agreement(name, &named, &args));
             }
         }
         if WITH_LOCAL_FILES.contains(&name) {
@@ -387,15 +393,17 @@ fn call_tool_with(name: &str, args: &Value, opts: &McpOptions, index: &DeviceInd
     }
 }
 
-/// The request for the person's agreement before a call to `name` about the private device `id`.
-fn ask_agreement(name: &str, id: &str, args: &Value) -> String {
+/// The request for the person's agreement before a call to `name` about the private devices `named`.
+fn ask_agreement(name: &str, named: &[String], args: &Value) -> String {
     let what = match name {
         "find_presets" => "this is a search on a private device",
         "follow_author" if args["on"] == true => "this follows a private device, and the service would keep the follow under that account",
         "set_profile" => "the gear of this profile holds a private device",
         _ => "this call is about a private device",
     };
-    format!("{id} is private on this machine: {what}. With {name}, its name would go to SyntHub under the person's \
+    let (is, its_names) = if named.len() == 1 { ("is", "its name") } else { ("are", "their names") };
+    let named = named.join(", ");
+    format!("{named} {is} private on this machine: {what}. With {name}, {its_names} would go to SyntHub under the person's \
         account. Nothing was sent. Ask the user; only if they agree, call {name} again with confirm_private: true.")
 }
 

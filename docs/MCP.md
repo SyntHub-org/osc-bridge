@@ -159,7 +159,8 @@ osc-bridge starts: `offline = true` cuts the link, and `private = [...]` lists
 devices (an id, an OSC prefix, or `vendor/*`) about which nothing is sent, with one
 exception that the person confirms: `find_presets`, `follow_author` (their
 `device`) and `set_profile` (its `gear`) naming such a device send nothing and
-return a tool error asking the agent to get the person's agreement, the name going
+return a tool error asking the agent to get the person's agreement, which names
+each private device of the call as the call writes it, those names going
 to SyntHub under their account. Called again with `confirm_private: true` (declared
 on those three tools, for that call alone), the call is relayed, without that
 argument. `report_result`, `report_mapping`, `submit_fix`, `submit_driver` and

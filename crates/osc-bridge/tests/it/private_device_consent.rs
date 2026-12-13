@@ -3,7 +3,7 @@
 //! is sent and the reply asks for the agreement; with it the call goes, the argument removed.
 //! Counted on a fake service on a local port.
 
-use crate::common::{catalogue, temp, tool_call, ConfigHome, FakeSynthHub, Seen};
+use crate::common::{catalogue, temp, tool_call, ConfigHome, Fault, FakeSynthHub, Seen};
 use osc_bridge::mcp::McpOptions;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -217,6 +217,77 @@ fn a_gear_only_the_service_can_place_in_a_private_vendor_asks_then_goes_whole_on
     assert_asks_for_agreement(&reply, "set_profile", "gear synth");
     assert!(service.requests().iter().any(|s| s.url == "/v1/devices/synth" && s.account.is_none()), "{:?}", service.requests());
     service.assert_nothing_under_the_account("gear synth");
+    let reply = service.call(&["acme/*"], "set_profile", with_consent(&args, json!(true)));
+    assert_eq!(service.relayed(), vec![params("set_profile", args)], "{reply}");
+}
+
+/// The reply to `set_profile` with `gear` in a new session of `service`, once it is checked to be the
+/// request for agreement with nothing sent under the account.
+fn asked_about_gear(service: &Service, private: &[&str], gear: &[&str]) -> String {
+    let case = format!("{private:?} private, gear {gear:?}");
+    let reply = service.call(private, "set_profile", json!({ "name": "Ada", "gear": gear }));
+    assert_asks_for_agreement(&reply, "set_profile", &case);
+    service.assert_nothing_under_the_account(&case);
+    text(&reply)
+}
+
+/// Whether `said` holds the short name `name` on its own, not only inside the id `acme/<name>`.
+fn names_as_written(said: &str, name: &str) -> bool {
+    said.replace(&format!("acme/{name}"), "").contains(name)
+}
+
+#[test]
+fn the_request_for_agreement_names_every_private_device_of_the_gear() {
+    let cases: [(&[&str], &[&str]); 4] = [
+        (&["acme/*"], &["acme/synth", "acme/box"]),
+        (&["acme/*"], &["acme/box", "acme/synth"]),
+        (&["acme/synth", "acme/box"], &["Moog Sub 37", "acme/synth", "acme/box"]),
+        (&["acme/*"], &["Acme Box", "Acme Synth"]),
+    ];
+    for (private, gear) in cases {
+        let said = asked_about_gear(&Service::new(), private, gear);
+        for name in gear.iter().filter(|name| **name != "Moog Sub 37") {
+            assert!(said.contains(name), "gear {gear:?}: « {name} » is not named: {said}");
+        }
+    }
+}
+
+#[test]
+fn the_request_for_agreement_names_each_private_device_as_written_and_no_other() {
+    let said = asked_about_gear(&Service::new(), &["acme/*"], &["acme/synth", "Acme Synth", "Moog Sub 37"]);
+    assert!(said.contains("acme/synth") && said.contains("Acme Synth"), "{said}");
+    assert!(!said.contains("Moog Sub 37"), "a device that is not private is named: {said}");
+
+    let said = asked_about_gear(&Service::new(), &["acme/box"], &["korg/minilogue", "Acme Box", "acme/synth"]);
+    assert!(said.contains("Acme Box"), "{said}");
+    assert!(!said.contains("minilogue") && !said.contains("acme/synth"), "a device that is not private is named: {said}");
+}
+
+#[test]
+fn a_private_device_only_the_unsigned_lookup_recognises_is_named_with_the_others() {
+    for gear in [["acme/box", "synth"], ["synth", "acme/box"]] {
+        let service = Service::new();
+        let said = asked_about_gear(&service, &["acme/*"], &gear);
+        assert!(said.contains("acme/box"), "gear {gear:?}: {said}");
+        assert!(names_as_written(&said, "synth"), "gear {gear:?}: « synth » is not named as written: {said}");
+        assert!(service.requests().iter().any(|s| s.url == "/v1/devices/synth" && s.account.is_none()), "{:?}", service.requests());
+    }
+}
+
+#[test]
+fn a_gear_name_the_service_could_not_judge_is_named_with_the_other_private_devices() {
+    for gear in [["acme/synth", "mystery"], ["mystery", "acme/synth"]] {
+        let service = Service::new();
+        service.server.faults.lock().unwrap().push(Fault { times: usize::MAX, ..Fault::once("/v1/devices/mystery") });
+        let said = asked_about_gear(&service, &["acme/*"], &gear);
+        assert!(said.contains("acme/synth") && said.contains("mystery"), "gear {gear:?}: {said}");
+    }
+}
+
+#[test]
+fn a_confirmed_gear_of_several_private_devices_goes_whole() {
+    let service = Service::new();
+    let args = json!({ "name": "Ada", "gear": ["acme/synth", "Acme Box", "synth", "Moog Sub 37"] });
     let reply = service.call(&["acme/*"], "set_profile", with_consent(&args, json!(true)));
     assert_eq!(service.relayed(), vec![params("set_profile", args)], "{reply}");
 }

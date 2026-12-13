@@ -21,6 +21,11 @@ is tracked explicitly under each release.
 - When the new account cannot be saved, the request goes on under it, the account file is left as it was and you are
   told.
 
+### Fixed — the request for agreement names every private device of the call
+
+- `set_profile` with several private devices in its `gear` named only the first one, and the agreement sent them all.
+  The request now names each private device of the call, as the call writes it.
+
 ### Changed — a search on a private device waits for the person's agreement
 
 - `find_presets`, `follow_author` and `set_profile` (its `gear`) naming a device of the `private` list no longer send

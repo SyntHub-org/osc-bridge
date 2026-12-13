@@ -100,8 +100,9 @@ private = [
   say, your agent's reports, fixes and presets about that name stay on your machine.
   One exception, which you decide: a search, a followed device or the gear of your
   author page (`find_presets`, `follow_author`, `set_profile`) that names a private
-  device sends nothing by itself. Your agent is told that the name would go to
-  SyntHub under your account, and must ask you; only a call you confirmed
+  device sends nothing by itself. Your agent is told that the name of each private
+  device of the call, as the call writes it, would go to SyntHub under your
+  account, and must ask you; only a call you confirmed
   (`confirm_private: true`, for that call alone) is sent, and what a follow or an
   author page holds is then kept by the server. The lookup of a name without your
   account, above, comes before your agreement. Reports, fixes, drivers and presets
