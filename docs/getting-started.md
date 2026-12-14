@@ -24,11 +24,6 @@ git clone https://gitlab.com/Roomi-Fields/osc-bridge
 cd osc-bridge && cargo build --release      # binary in target/release/
 ```
 
-!!! note "Newest features from source"
-    Hardware detection, preset backup, drum sounds by name and WebSocket
-    clients arrived in v0.13.0. Until the next release is published, build
-    from source to get them.
-
 ## 2. Find your device and its ports
 
 ```bash
