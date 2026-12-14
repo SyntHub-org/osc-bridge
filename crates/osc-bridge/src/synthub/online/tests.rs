@@ -35,6 +35,12 @@ fn a_private_entry_holds_hyphen_underscore_and_space_as_one_separator() {
         ("/bass_station", "acme/other", "bass-station"),
         ("some_maker/*", "some-maker/box", "box"),
         ("some-maker/*", "some_maker/box", "box"),
+        ("acme/synth", "Acme/Synth", "Acme/Synth"),
+        ("acme/synth", "ACME/synth", "ACME/synth"),
+        ("Acme/SYNTH", "acme/synth", "synth"),
+        ("ACME/*", "acme/synth", "synth"),
+        ("Bass_Station_II", "novation/bass-station-ii", "bs2"),
+        ("novation/bass_station_ii", "Novation/Bass_Station_II.FW-1", "bs2"),
     ];
     for (entry, id, slug) in covered {
         assert!(Settings::covers(&[entry.to_string()], id, slug), "{entry} covers {id} ({slug})");
@@ -44,6 +50,7 @@ fn a_private_entry_holds_hyphen_underscore_and_space_as_one_separator() {
         ("novation/bass_station_ii", "novation/summit", "summit"),
         ("novation/bass-station-ii", "novation/bassstation-ii", "bs"),
         ("some_maker/*", "somemaker/box", "box"),
+        ("acme/synth", "Acme/Box", "Acme/Box"),
     ];
     for (entry, id, slug) in public {
         assert!(!Settings::covers(&[entry.to_string()], id, slug), "{entry} does not cover {id} ({slug})");

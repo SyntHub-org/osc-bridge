@@ -100,6 +100,10 @@ fn a_private_entry_covers_the_device_written_with_hyphens_underscores_or_spaces_
             assert!(err.contains("private on this machine") && err.contains("private list"), "{entry} / {name}: {err}");
         }
     }
+    for name in ["Novation/Bass_Station_II", "NOVATION/bass-station-ii"] {
+        let err = reported(&["novation/bass_station_ii"], &index, name);
+        assert!(err.contains("private on this machine"), "{name}: {err}");
+    }
     let other = reported(&["novation/bass_station_ii"], &index, "Novation Summit");
     assert!(!other.contains("private on this machine"), "another model is not private: {other}");
 }
@@ -114,6 +118,12 @@ fn a_hyphenated_entry_of_a_cached_driver_covers_the_other_drivers_of_its_osc_pre
         let other = reported(&[entry], &index, "other/pad");
         assert!(!other.contains("private on this machine"), "{entry}: {other}");
     }
+    // Capitals in the call: the cached driver is still found, by its id or its OSC prefix.
+    for (entry, name) in [("bigbx", "Acme/Big_Box"), ("acme/big_box", "BigBx"), ("Acme/Big_Box", "other/twin"),
+                          ("acme/*", "bigbx"), ("acme/*", "BigBx"), ("other/*", "bigbx"), ("Other/*", "BigBx")] {
+        let err = reported(&[entry], &index, name);
+        assert!(err.contains("private on this machine"), "{entry} / {name}: {err}");
+    }
 }
 
 #[test]
@@ -122,7 +132,8 @@ fn privacy_public_removes_the_entry_written_with_the_other_separator() {
     let path = dir.path().join("settings.toml");
     let (_root, index) = cached(&[]);
     for (listed, public) in [("novation/bass_station_ii", "novation/bass-station-ii"),
-                             ("novation/bass-station-ii", "novation/bass_station_ii")] {
+                             ("novation/bass-station-ii", "novation/bass_station_ii"),
+                             ("novation/bass_station_ii", "Novation/Bass_Station_II")] {
         for kept in [&[][..], &["novation/*"], &["novation/bass_station_rack"]] {
             let private: Vec<String> = [listed].iter().chain(kept).map(|p| p.to_string()).collect();
             Settings { private, ..Settings::default() }.save(&path).unwrap();

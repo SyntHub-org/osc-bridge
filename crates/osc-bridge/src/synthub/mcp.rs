@@ -519,7 +519,7 @@ pub fn privacy(path: &Path, index: &DeviceIndex, server: Option<&Online>, offlin
     if let Some(o) = offline { settings.offline = o; }
     for name in private {
         let id = id_of(name)?;
-        if !settings.private.contains(&id) { settings.private.push(id); }
+        if !settings.private.iter().any(|p| folded(p) == folded(&id)) { settings.private.push(id); }
     }
     for name in public {
         // A name the server does not know is removed as written; its refusal to answer without
@@ -598,8 +598,8 @@ pub fn print_detection(open: crate::midi_port::Opener, devices_dir: Option<&Path
 pub(super) fn covers_card(index: &DeviceIndex, private: &[String], id: &str, slug: &str) -> bool {
     Settings::covers(private, id, slug)
         || private.iter().map(|p| p.trim_start_matches('/')).any(|p| {
-            index.find(p).is_some_and(|e| e.slug == slug)
-                || index.entries.iter().any(|e| e.slug == slug && folded(&e.id) == folded(p))
+            index.find(p).is_some_and(|e| folded(&e.slug) == folded(slug))
+                || index.entries.iter().any(|e| folded(&e.slug) == folded(slug) && folded(&e.id) == folded(p))
         })
 }
 
@@ -616,8 +616,11 @@ pub(super) fn private_device(index: &DeviceIndex, private: &[String], args: &Val
         if index.find(wanted).is_none() && covers_declared(index, private, wanted) {
             return Some(wanted.to_string());
         }
-        let entry = index.find(wanted)?;
-        return covers(&entry.id, &entry.slug).then(|| entry.id.clone());
+        // The cached drivers the name designates, by id or OSC prefix, in any spelling the list
+        // accepts: several share a prefix, and any covered one makes the call private.
+        let named = folded(wanted);
+        let also = index.entries.iter().filter(|e| folded(&e.id) == named || folded(&e.slug) == named);
+        return index.find(wanted).into_iter().chain(also).find(|e| covers(&e.id, &e.slug)).map(|e| e.id.clone());
     }
     let dev = args.get("driver")?.get("device")?;
     let (vendor, name) = (dev.get("vendor")?.as_str()?, dev.get("name")?.as_str()?);

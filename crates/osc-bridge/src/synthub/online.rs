@@ -201,9 +201,9 @@ private = [
 }
 
 /// A device name as the `private` list compares it: `-`, `_` and the space separate words
-/// alike. The ids kept, sent and shown stay as written.
+/// alike, and capitals do not count. The ids kept, sent and shown stay as written.
 pub(super) fn folded(name: &str) -> String {
-    name.replace(['_', ' '], "-")
+    name.to_lowercase().replace(['_', ' '], "-")
 }
 
 /// Where the drivers fetched from the server are kept: `$XDG_CACHE_HOME`,

@@ -106,6 +106,19 @@ fn a_search_on_a_private_device_sends_nothing_and_asks_for_the_persons_agreement
     let said = text(&reply);
     assert!(said.contains("acme/synth") && said.to_lowercase().contains("search"), "{said}");
     service.assert_nothing_under_the_account("find_presets");
+
+    // One service at a time: each holds the configuration folder of the process.
+    drop(service);
+    // Capitals do not make it another device, in the call or in the list.
+    for (entry, name) in [("acme/synth", "Acme/Synth"), ("acme/synth", "ACME/synth"), ("acme/synth", "acme/Synth"),
+                          ("Acme/SYNTH", "acme/synth"), ("ACME/*", "acme/synth")] {
+        let service = Service::new();
+        let reply = service.call(&[entry], "find_presets", json!({ "device": name }));
+        assert_asks_for_agreement(&reply, "find_presets", name);
+        service.assert_nothing_under_the_account(name);
+    }
+    let said = asked_about_gear(&Service::new(), &["acme/synth"], &["Moog Sub 37", "Acme/Synth"]);
+    assert!(said.contains("Acme/Synth"), "{said}");
 }
 
 #[test]
