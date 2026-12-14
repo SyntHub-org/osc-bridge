@@ -1500,6 +1500,14 @@
       "properties": {
         "device": {
           "type": "string"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
         }
       }
     },
@@ -1535,6 +1543,14 @@
             "name",
             "date"
           ]
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
         }
       }
     },
