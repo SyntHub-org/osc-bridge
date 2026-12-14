@@ -11,6 +11,8 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+## [0.29.0] — 2026-12-14
+
 ### Added — programs for macOS, to download and through npm
 
 - macOS 11 or later, Intel and Apple Silicon, beside Linux x86-64 and Windows x86-64: `osc-bridge-macos-x86_64` and
