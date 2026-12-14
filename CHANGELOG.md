@@ -714,7 +714,7 @@ A fresh copy reaches the API, the MCP server and the relay at `mcp.synthub.org` 
   `identity.firmware`, `programs` frames) are still refused by the engine,
   naming the defect.
 - `docs/DEVICE_JSON_SCHEMA.md` is removed: the format is the OSD's
-  (<https://github.com/roomi-fields/open-synth-descriptors>); the documents
+  (<https://gitlab.com/Roomi-Fields/open-synth-descriptors>); the documents
   that cited it point there. The test drivers are the converter's 0.5 output.
 - A driver's `identity.sends` and `identity.usb` are read and kept as written;
   they are signs of recognition, never messages the engine sends, and
@@ -1136,9 +1136,7 @@ from web pages, which cannot speak UDP.
   client drops frames past a 256-message backlog instead of stalling the
   bridge; disconnected clients are pruned silently.
 - First consumer: browser-based Web Audio instruments driven by hardware
-  controllers through the bridge ([#1]).
-
-[#1]: https://github.com/roomi-fields/osc-bridge/issues/1
+  controllers through the bridge (#1).
 
 ### Compatibility
 - Device JSONs: unchanged — every `0.11.x` driver loads and emits
