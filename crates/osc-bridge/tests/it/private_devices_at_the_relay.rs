@@ -108,14 +108,16 @@ fn a_port_kept_private_by_doubt_is_named_with_what_to_do_to_share_it() {
     let hardware = FakeHardware::device(BOX, &BOX_REPLY).with_device(OTHER, &[0xF0, 0x7E, 0x00, 0x06, 0x02, 0x41, 0x05, 0x00, 0x05, 0x00, 0x01, 0x00, 0x00, 0x00, 0xF7]);
     let found = kept(&["other/pad"], &box_and_pad(), &hardware);
     assert_eq!(set(&found.ports), BTreeSet::from([OTHER]), "the recognised Box is shared");
-    assert!(says(&found, &[OTHER, "osc-bridge inspect", "connect"]), "{:?}", found.notices);
+    assert!(says(&found, &[OTHER, "osc-bridge privacy --public", "connect"]), "{:?}", found.notices);
+    assert!(!says(&found, &["inspect"]), "a driver read by `inspect` carries no signs: {:?}", found.notices);
 }
 
 #[test]
 fn an_entry_that_covers_no_cached_driver_keeps_every_port_private_and_is_named() {
     let found = kept(&["other/pad", "zeta/unknown"], &box_and_pad(), &FakeHardware::device(BOX, &BOX_REPLY));
     assert_eq!(set(&found.ports), BTreeSet::from([BOX]), "{:?}", found.notices);
-    assert!(says(&found, &["zeta/unknown", "osc-bridge inspect", "service"]), "{:?}", found.notices);
+    assert!(says(&found, &["zeta/unknown", "osc-bridge privacy --public"]), "{:?}", found.notices);
+    assert!(!says(&found, &["inspect"]), "a driver read by `inspect` carries no signs: {:?}", found.notices);
 }
 
 #[test]

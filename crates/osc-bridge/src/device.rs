@@ -126,6 +126,23 @@ pub fn load<P: AsRef<Path>>(path: P) -> Result<Device> {
     Ok(resolved.device)
 }
 
+/// Whether `text`, as the driver `id` of the catalogue folder `root`, is a driver the engine can
+/// use: `osd` resolves it and its blocks meet the engine's rules.
+pub(crate) fn check_text(id: &str, text: &str, root: &Path) -> Result<()> {
+    struct WithText<'a> {
+        id: &'a str,
+        text: &'a str,
+        folder: Folder,
+    }
+    impl osd::Files for WithText<'_> {
+        fn get(&self, id: &str) -> Option<String> {
+            if id == self.id { Some(self.text.to_string()) } else { self.folder.get(id) }
+        }
+    }
+    let resolved = resolve(id, &WithText { id, text, folder: Folder(root.to_path_buf()) })?;
+    check_blocks(&resolved.device).map_err(|e| anyhow!("{id}: {e}"))
+}
+
 /// The driver file at `path` converted to `VERSION`, none of its links followed:
 /// what the file says of itself. It fails with `osd`'s fault when `osd` does not
 /// read it as a driver.

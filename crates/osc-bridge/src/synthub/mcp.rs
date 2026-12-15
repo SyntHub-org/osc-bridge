@@ -18,7 +18,6 @@ use std::time::Duration;
 
 use super::online::{folded, Absent, Account, NoSuchDevice, Online, RefusedWithoutAccount, Settings, FORWARDED_TOOLS};
 use super::service_tools;
-use super::connect::{kept_said, why_kept};
 use super::learn::{learn_shared_matches, learn_tool, share_learned, Learned, Share, Unit};
 use crate::mcp::{content_structured, device_arg, DeviceIndex, Known, McpOptions};
 
@@ -45,6 +44,8 @@ struct Link {
     /// What the service publishes for the relayed tools, read once per session at the first
     /// `tools/list`; empty when it could not be read in time.
     published: std::sync::OnceLock<Vec<Value>>,
+    /// Where the sheets of the devices the service recognises are kept; none keeps none.
+    cache: Option<PathBuf>,
 }
 
 /// How long a `tools/list` waits for the service's list before it serves the copy's own.
@@ -53,7 +54,7 @@ const LIST_WAIT: Duration = Duration::from_secs(3);
 impl Link {
     fn new(base: &str) -> Self {
         Self { client: Online::new(base), trust: std::sync::RwLock::new(Value::Null),
-               private: Vec::new(), designated: Default::default(), published: std::sync::OnceLock::new() }
+               private: Vec::new(), designated: Default::default(), published: std::sync::OnceLock::new(), cache: None }
     }
 
     /// The device a call is about, when it stays on this machine: the list says so
@@ -185,9 +186,9 @@ pub fn serve(opts: McpOptions, base: &str, cache: Option<PathBuf>, private: &[St
 pub fn serve_with_midi(opts: McpOptions, base: &str, cache: Option<PathBuf>, private: &[String], input: impl BufRead,
                        out: impl Write, open: crate::midi_port::Opener) -> Result<()> {
     use std::sync::{Arc, RwLock};
-    let link = Arc::new(Link { private: private.to_vec(), ..Link::new(base) });
     // Drivers from the server are kept in the cache; a folder the user gave is theirs.
     let cache = if opts.devices_dir.is_some() { None } else { cache };
+    let link = Arc::new(Link { private: private.to_vec(), cache: cache.clone(), ..Link::new(base) });
     let root = opts.devices_dir.clone().or_else(|| cache.clone()).unwrap_or_default();
     let index = RwLock::new(Arc::new(crate::mcp::build_index(&root, &opts)));
     let trust = trust_in_background(link.clone());
@@ -264,6 +265,12 @@ pub fn serve_with_midi(opts: McpOptions, base: &str, cache: Option<PathBuf>, pri
         }
         let current = index.read().map(|g| g.clone()).map_err(|_| anyhow::anyhow!("catalogue index poisoned"))?;
         let Some(mut resp) = handle_request_with(req, &opts, &current, &link, open) else { return Ok(None) };
+        // A detection may have kept sheets: they are drivers of the cache from now on.
+        if let (Some(cache), "detect_hardware", Ok(mut g)) = (&cache, tool, index.write()) {
+            let mut built = DeviceIndex::build(cache, opts.tier_order);
+            for (name, why) in &refused { built.refuse(name, why); }
+            *g = Arc::new(built);
+        }
         if let (true, Some(result)) = (req["method"] == "initialize", resp.get_mut("result")) {
             result["instructions"] = json!(LINKED_INSTRUCTIONS);
         }
@@ -374,13 +381,12 @@ fn call_tool_with(name: &str, args: &Value, opts: &McpOptions, index: &DeviceInd
         if args.get("learn").and_then(Value::as_bool) == Some(true) {
             let shares = |port: &str, vendor: &str, model: &str, firmware: &str, learned: &[(Unit, Learned)]|
                 share_learned(&Share { port, vendor, model, firmware, command: false, client: Some(&link.client), private: &link.private, index }, learned);
-            let matches = |learned: &[(Unit, Learned)]| learn_shared_matches(server.map(|l| &l.client), learned, index, &link.private);
+            let matches = |learned: &[(Unit, Learned)]| learn_shared_matches(server.map(|l| &l.client), learned, index, &link.private, link.cache.as_deref());
             return learn_tool(args, index, opts, &shares, &matches, open);
         }
         if let Some(server) = server {
-            let probes = || service_probes(&server.client);
-            let answers = |found: &[crate::detect::Probed]| detect_answers(&server.client, found, &link.private, index);
-            return crate::mcp::detect_tool(args, index, opts, Some(&probes), &answers, open);
+            let (probe, wait, consent) = crate::mcp::detect_args(args)?;
+            return linked_detection(open, &server.client, index, server.cache.as_deref(), &server.private, probe, wait, None, &consent, opts.tier_order);
         }
     }
     let status = |id: &str| link.status(id);
@@ -433,48 +439,35 @@ fn private_trust(id: &str, entry: &Value) -> Value {
     answer
 }
 
-/// What the service says of each port of `found`, one answer per port, in order. A port the
-/// `private` list keeps (`connect::why_kept`, on the drivers of `index`) is not sent: its answer
-/// names no device and says why in `kept_private`.
-pub fn detect_answers(client: &Online, found: &[crate::detect::Probed], private: &[String], index: &DeviceIndex)
-    -> Result<Vec<Value>, String> {
-    let groups = crate::detect::group_probed(found);
-    let devices: Vec<Vec<&crate::detect::Probed>> = groups.iter().map(|g| g.iter().map(|&i| &found[i]).collect()).collect();
-    let mut kept: Vec<Option<String>> = vec![None; found.len()];
-    for (group, why) in groups.iter().zip(why_kept(index, private, &devices)) {
-        let said = why.map(|why| kept_said(why, index, private));
-        for &i in group { kept[i].clone_from(&said); }
+/// `detect_hardware` of a linked copy: the ports observed, then the recognition dialogue with the
+/// service over them (`dialogue`). The capture, every request and reply of the dialogue included,
+/// is written to `write` whatever the dialogue ends on.
+#[allow(clippy::too_many_arguments)] // the caller's order of the cards is the ninth value
+fn linked_detection(open: crate::midi_port::Opener, client: &Online, index: &DeviceIndex, cache: Option<&Path>, private: &[String],
+                    probe: bool, wait: Duration, write: Option<&Path>, consent: &[String], order: crate::recognition::TierOrder) -> Result<Value, String> {
+    let mut capture = crate::detect::observe(open, probe, wait, &[], consent).map_err(|e| format!("MIDI scan: {e}"))?;
+    let ended = dialogue::Dialogue { client, index, private, cache, probe, wait, consent, open }.run(&mut capture);
+    if let Some(path) = write {
+        capture.write(path).map_err(|e| e.to_string())?;
     }
-    let shared: Vec<usize> = (0..found.len()).filter(|&i| kept[i].is_none()).collect();
-    let mut said = if shared.is_empty() {
-        Vec::new()
-    } else {
-        let ports: Vec<&crate::detect::Probed> = shared.iter().map(|&i| &found[i]).collect();
-        // The devices shared, their ports by rank among those sent.
-        let entries: Vec<Vec<usize>> = groups.iter()
-            .map(|g| g.iter().filter_map(|i| shared.binary_search(i).ok()).collect::<Vec<_>>())
-            .filter(|entry| !entry.is_empty()).collect();
-        service_answers(client, &ports, &entries)?
-    }.into_iter();
-    Ok(kept.into_iter().zip(found).map(|(kept, port)| match kept {
-        Some(why) => json!({ "port": port.label(), "devices": [], "kept_private": why }),
-        None => said.next().unwrap_or_default(),
-    }).collect())
+    let outcome = ended?;
+    crate::mcp::dialogue_report(index, &outcome.answers, probe, &capture, &outcome.plan, outcome.notes, order)
 }
 
-/// The requests the service says recognise devices.
-fn service_probes(server: &Online) -> Result<Vec<crate::recognition::Probe>, String> {
-    server.probes().map_err(|e| format!("detect_hardware asks the SyntHub server which \
-        requests recognise devices, and it could not be reached: {e}. Offline, the ports are matched against the drivers cached here."))
-}
-
-/// The service asked of `found`, one answer per port in order; the devices of `entries` it
-/// groups together are each asked again alone (`Online::detect_entries`).
-fn service_answers(server: &Online, found: &[&crate::detect::Probed], entries: &[Vec<usize>]) -> Result<Vec<Value>, String> {
-    let ports: Vec<Value> = found.iter().map(|d| crate::mcp::detect_port(d.label(),
-        d.replies.iter().map(|r| crate::mcp::hex_bytes(r)).collect(), d.usb)).collect();
-    server.detect_entries(&ports, entries).map_err(|e| format!("detect_hardware asks the SyntHub server to match \
-        the ports, and it could not be reached: {e}. Offline, the ports are matched against the drivers cached here."))
+/// The linked detection of `osc-bridge detect`, as the text the command prints: the drivers and
+/// the sheets of `cache`, the service of `client`.
+#[allow(clippy::too_many_arguments)] // the caller's order of the cards is the eighth value
+pub(crate) fn detection_text(open: crate::midi_port::Opener, client: &Online, cache: &Path, private: &[String], probe: bool,
+                             write: Option<&Path>, consent: &[String], order: crate::recognition::TierOrder) -> Result<String> {
+    let index = DeviceIndex::build(cache, order);
+    let report = linked_detection(open, client, &index, Some(cache), private, probe, Duration::from_millis(800), write, consent, order)
+        .map_err(|e| anyhow::anyhow!(e))?;
+    let devices = report["structuredContent"]["devices"].as_array().cloned().unwrap_or_default();
+    let mut text = crate::mcp::format_detection(&devices, probe);
+    for note in report["content"].as_array().into_iter().flatten().skip(1).filter_map(|b| b["text"].as_str()) {
+        text.push_str(&format!("{note}\n"));
+    }
+    Ok(text)
 }
 
 /// Whether `private` covers a device named « maker model »: its slug is compared to the list
@@ -566,6 +559,11 @@ pub fn privacy(path: &Path, index: &DeviceIndex, server: Option<&Online>, offlin
 pub fn print_detection(open: crate::midi_port::Opener, devices_dir: Option<&Path>, probe: bool, write: Option<&Path>, read: Option<&Path>, consent: &[String],
                        order: crate::recognition::TierOrder) -> Result<()> {
     let root = devices_dir.map(Path::to_path_buf).or_else(super::online::cache_dir).unwrap_or_default();
+    if read.is_none() && devices_dir.is_none() && super::online::linked()? {
+        let private = super::online::read_settings()?.private;
+        print!("{}", detection_text(open, &Online::new(super::online::SERVER), &root, &private, probe, write, consent, order)?);
+        return Ok(());
+    }
     let devices = if let Some(read) = read {
         if !probe { anyhow::bail!("--read cannot be used with --no-probe: a replay sends nothing"); }
         if write.is_some() { anyhow::bail!("--read cannot be used with --write: a replay writes no capture"); }
@@ -574,18 +572,8 @@ pub fn print_detection(open: crate::midi_port::Opener, devices_dir: Option<&Path
         crate::mcp::detect_capture(&root, &capture, order).map_err(|e| anyhow::anyhow!(e))?
     } else {
         let index = DeviceIndex::build(&root, order);
-        let server = (devices_dir.is_none() && super::online::linked()?).then(|| Online::new(super::online::SERVER));
-        let private = match &server {
-            Some(_) => super::online::read_settings()?.private,
-            None => Vec::new(),
-        };
-        let probes = || service_probes(server.as_ref().expect("asked only when linked"));
-        let answers = |found: &[crate::detect::Probed]| match &server {
-            Some(server) => detect_answers(server, found, &private, &index),
-            None => Ok(Vec::new()),
-        };
-        let report = crate::mcp::detect_hardware(&index, server.as_ref().map(|_| &probes as &dyn Fn() -> Result<Vec<crate::recognition::Probe>, String>),
-            &answers, devices_dir.is_some(), probe, std::time::Duration::from_millis(800), write, consent, order, open)
+        let answers = |_: &[crate::detect::Probed]| Ok(Vec::new());
+        let report = crate::mcp::detect_hardware(&index, None, &answers, devices_dir.is_some(), probe, std::time::Duration::from_millis(800), write, consent, order, open)
             .map_err(|e| anyhow::anyhow!(e))?;
         report["structuredContent"]["devices"].as_array().cloned().unwrap_or_default()
     };
@@ -921,5 +909,8 @@ fn local_link_tools() -> [Value; 2] {
     ]
 }
 
+mod dialogue;
+pub(super) use dialogue::keep_sheets as keep_learned_sheets;
 #[cfg(test)]
 mod tests;
+

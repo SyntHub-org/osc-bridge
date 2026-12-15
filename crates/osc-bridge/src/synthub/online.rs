@@ -281,15 +281,6 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     ring::digest::digest(&ring::digest::SHA256, bytes).as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The start of `text`, received from the service: a refusal that repeats it stays short whatever it holds.
-fn told(text: &str) -> String {
-    const TOLD: usize = 64;
-    match text.char_indices().nth(TOLD) {
-        Some((end, _)) => format!("{}…", &text[..end]),
-        None => text.to_string(),
-    }
-}
-
 /// A driver id as the catalogue names it (`korg/minilogue`,
 /// `arturia/microfreak.vendor.fw-1.0`): a maker folder and a file name
 /// without `.json`, nothing that could leave the cache.
@@ -456,6 +447,62 @@ impl std::fmt::Display for Absent {
 
 impl std::error::Error for Absent {}
 
+/// The service's 429: its body, or a sentence for an empty one.
+#[derive(Debug)]
+pub(crate) struct TooMany(String);
+
+impl std::fmt::Display for TooMany {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for TooMany {}
+
+/// A refusal of the service that no other request cures (400, 426), in its words.
+#[derive(Debug)]
+struct Refusal(String);
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+/// How a step of the recognition dialogue can fail.
+pub(crate) enum DetectFailure {
+    /// The service refused the request (400, 426): its sentence.
+    Refused(String),
+    /// The service could not be reached, or answers 429 or another failure: why.
+    Unavailable(String),
+}
+
+/// Keeps the `sheet` of the device `id` the service recognised, as the driver of that id in
+/// `cache`. A sheet `osd` refuses, or an id that is not `<maker>/<name>`, keeps nothing.
+pub(crate) fn keep_sheet(cache: &Path, id: &str, sheet: &Value) -> Result<()> {
+    if !is_driver_id(id) { bail!("{id:?} is not a driver id (<maker>/<name>)"); }
+    let text = serde_json::to_string_pretty(sheet)?;
+    crate::device::check_text(id, &text, cache)?;
+    keep(&driver_path(cache, id), &text, None)
+}
+
+/// `text`, the driver the service gives for the file kept at `file`, with the `identity` block
+/// the kept file holds when it has none: the service no longer publishes the signs that recognise
+/// a device, and those received in a sheet stay.
+fn with_kept_identity(file: &Path, text: &str) -> String {
+    let kept = std::fs::read_to_string(file).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    let Some(identity) = kept.and_then(|k| k.get("identity").cloned()) else { return text.to_string() };
+    match serde_json::from_str::<Value>(text) {
+        Ok(mut given) if given.is_object() && given.get("identity").is_none() => {
+            given["identity"] = identity;
+            serde_json::to_string_pretty(&given).unwrap_or_else(|_| text.to_string())
+        }
+        _ => text.to_string(),
+    }
+}
+
 /// `s` as one segment of a URL path: every byte but the unreserved ones (RFC 3986 §2.3) is
 /// percent-encoded, and so are the dots of a dot segment.
 fn path_segment(s: &str) -> String {
@@ -579,16 +626,27 @@ pub struct Online {
 }
 
 /// The sentence the person reads when the service answers 426: its own message (the `error` of a
-/// JSON body, or a plain text), or, when the body is empty or unreadable, the request to install the current version.
-fn retired_message(body: &str) -> String {
+/// JSON body, or a plain text), or, when the body is empty or unreadable, the request to install
+/// the current version. An `install` link relative to the service at `base` is given whole.
+fn retired_message(body: &str, base: &str) -> String {
     let body = body.trim();
+    let mut install = None;
     let message = match serde_json::from_str::<Value>(body) {
-        Ok(v) => v["error"].as_str().or_else(|| v["message"].as_str()).map(|s| s.trim().to_string()),
+        Ok(v) => {
+            install = v["install"].as_str().filter(|p| p.starts_with('/') && !p.starts_with("//")).map(str::to_string);
+            v["error"].as_str().or_else(|| v["message"].as_str()).map(|s| s.trim().to_string())
+        }
         Err(_) if !body.is_empty() && !body.chars().any(|c| c.is_control() && !c.is_whitespace()) => Some(body.to_string()),
         Err(_) => None,
     };
     match message.filter(|m| !m.is_empty()) {
-        Some(m) => m,
+        Some(m) => match install {
+            Some(path) => {
+                let link = format!("{base}{path}");
+                if m.contains(&path) { m.replace(&path, &link) } else { format!("{m} {link}") }
+            }
+            None => m,
+        },
         None => "this copy of osc-bridge is too old for the service (HTTP 426): install the current version".to_string(),
     }
 }
@@ -625,7 +683,7 @@ impl Online {
     fn read_text(&self, mut resp: ureq::http::Response<ureq::Body>) -> Result<(u16, String)> {
         let status = resp.status().as_u16();
         let text = resp.body_mut().with_config().limit(64 << 20).read_to_string()?;
-        if status == 426 { bail!(retired_message(&text)); }
+        if status == 426 { return Err(Refusal(retired_message(&text, &self.base)).into()); }
         Ok((status, text))
     }
 
@@ -701,12 +759,12 @@ impl Online {
             }
             if status == 426 {
                 let text = resp.body_mut().with_config().limit(1 << 16).read_to_string().unwrap_or_default();
-                bail!(retired_message(&text));
+                return Err(Refusal(retired_message(&text, &self.base)).into());
             }
             if status == 429 && same {
                 let text = resp.body_mut().with_config().limit(1 << 16).read_to_string().unwrap_or_default();
                 let text = text.trim();
-                bail!("{}", if text.is_empty() { format!("{method} {path}: HTTP 429 (quota reached)") } else { text.to_string() });
+                return Err(TooMany(if text.is_empty() { format!("{method} {path}: HTTP 429 (quota reached)") } else { text.to_string() }).into());
             }
             return Ok(resp);
         }
@@ -940,7 +998,7 @@ impl Online {
         for file in &resolved.files {
             let path = driver_path(cache, file);
             if let Some(Some(got)) = files.got.borrow().get(file) {
-                if got.fresh { keep(&path, &got.text, got.etag.as_deref())?; }
+                if got.fresh { keep(&path, &with_kept_identity(&path, &got.text), got.etag.as_deref())?; }
             }
             if !file.split_once('/').is_some_and(|(_, f)| f.starts_with("_profile")) {
                 if let Err(e) = self.fetch_notes(files.account(file), file, &path.with_extension("md")) {
@@ -983,27 +1041,6 @@ impl Online {
         }
     }
 
-    /// The maker requests to send while detecting, after the Universal
-    /// Identity Request (`GET /v1/detect`): those the catalogue's identity
-    /// blocks name, each with the ports it may go to.
-    pub fn probes(&self) -> Result<Vec<crate::recognition::Probe>> {
-        let (status, v) = self.get("/v1/detect")?;
-        if status != 200 { bail!("detect probes: HTTP {status}"); }
-        v["probes"].as_array().into_iter().flatten().map(|p| {
-            let hex = p["request_hex"].as_str().unwrap_or_default();
-            let request = crate::librarian::parse_hex(hex)
-                .map_err(|e| anyhow!("a detect probe of the service {}: {}", told(&format!("{hex:?}")), told(&e.to_string())))?;
-            if let Some(fault) = crate::recognition::maker_request_fault(&request) { bail!("a detect probe of the service: {fault}"); }
-            let ports = p["ports"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
-            // `usb` and `match_ports` are optional: a probe without them is held back without consent.
-            let usb = p["usb"].as_array().into_iter().flatten().filter_map(|u| {
-                Some((u16::try_from(u["vendor_id"].as_u64()?).ok()?, u16::try_from(u["product_id"].as_u64()?).ok()?))
-            }).collect();
-            let match_ports = p["match_ports"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
-            Ok(crate::recognition::Probe { request, ports, usb, match_ports })
-        }).collect()
-    }
-
     /// The drivers matching MIDI ports found on this machine
     /// (`POST /v1/detect`): `ports` is `[{ "port", "replies_hex": [...] }]`
     /// (the SysEx each device sent back while detected), the answer
@@ -1013,7 +1050,11 @@ impl Online {
         let mut out = Vec::new();
         for batch in ports.chunks(PORTS_PER_REQUEST) {
             let (status, v) = self.post("/v1/detect", &json!({ "ports": batch }))?;
-            if status != 200 { bail!("{}", v["error"].as_str().map(str::to_string).unwrap_or_else(|| format!("detect: HTTP {status}"))); }
+            if status != 200 {
+                let said = v["error"].as_str().map(str::to_string).unwrap_or_else(|| format!("detect: HTTP {status}"));
+                if status == 400 { return Err(Refusal(said).into()); }
+                bail!(said);
+            }
             let said = v["ports"].as_array().cloned().unwrap_or_default();
             if said.len() != batch.len() {
                 bail!("detect: the service answered {} entries for {} ports", said.len(), batch.len());
@@ -1046,6 +1087,18 @@ impl Online {
             for &i in entry { answers[i] = said.next().unwrap_or_default(); }
         }
         Ok(answers)
+    }
+
+    /// One step of the recognition dialogue: `detect_entries`, its failure told apart.
+    pub(crate) fn detect_step(&self, ports: &[Value], entries: &[Vec<usize>]) -> std::result::Result<Vec<Value>, DetectFailure> {
+        self.detect_entries(ports, entries).map_err(|e| {
+            if let Some(Refusal(why)) = e.downcast_ref::<Refusal>() { return DetectFailure::Refused(why.clone()); }
+            if let Some(TooMany(body)) = e.downcast_ref::<TooMany>() {
+                let said = serde_json::from_str::<Value>(body).ok().and_then(|v| v["error"].as_str().map(str::to_string));
+                return DetectFailure::Unavailable(said.unwrap_or_else(|| body.clone()));
+            }
+            DetectFailure::Unavailable(format!("{e:#}"))
+        })
     }
 
     /// Shares a device fingerprint with its vendor, model and firmware (`POST /v1/fingerprints`).

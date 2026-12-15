@@ -184,8 +184,6 @@ impl Fake {
                     }
                 } else if url == "/v1/trust" {
                     (200, br#"{"devices":{}}"#.to_vec(), None)
-                } else if url == "/v1/detect" && method == "GET" {
-                    (200, br#"{"probes":[]}"#.to_vec(), None)
                 } else if url == "/v1/detect" {
                     (200, json!({ "ports": [{ "port": "p", "devices": [] }] }).to_string().into_bytes(), None)
                 } else if url == "/v1/librarian" || url.starts_with("/v1/librarian/") || url.starts_with("/v1/presets/") {
@@ -257,7 +255,6 @@ fn criterion_4_every_family_presents_the_account_in_the_same_header() {
     online.fetch_driver("acme/synth", &cache).unwrap();
     online.variants("acme/synth").unwrap();
     online.variants("synth").unwrap();
-    online.probes().unwrap();
     online.detect(&[json!({ "port": "p", "replies_hex": [] })]).unwrap();
     online.trust().unwrap();
     online.librarian_synths().unwrap();
@@ -272,7 +269,6 @@ fn criterion_4_every_family_presents_the_account_in_the_same_header() {
         "/v1/detect", "/v1/trust", "/v1/librarian", "/v1/librarian/recognize", "/v1/presets/abc/messages?channel=1", "/mcp"] {
         assert!(seen.iter().any(|r| r.url == url), "no request to {url}: {seen:?}");
     }
-    assert!(seen.iter().any(|r| r.url == "/v1/detect" && r.method == "GET"));
     assert!(seen.iter().any(|r| r.url == "/v1/detect" && r.method == "POST"));
     for r in &seen {
         assert_eq!(r.id.as_deref(), Some(id.as_str()), "{} {} presents the account: {seen:?}", r.method, r.url);
@@ -387,7 +383,7 @@ fn criterion_7_a_failed_delivery_fails_the_request_naming_the_delivery_and_sends
     fake.knobs.lock().unwrap().refuse_delivery = true;
     let (online, account) = client(&fake, dir.path());
 
-    for result in [online.trust().map(drop), online.variants("synth").map(drop), online.probes().map(drop)] {
+    for result in [online.trust().map(drop), online.variants("synth").map(drop), online.librarian_synths().map(drop)] {
         let err = result.unwrap_err().to_string().to_lowercase();
         assert!(err.contains("deliver"), "the message names the delivery: {err}");
     }
@@ -402,7 +398,7 @@ fn criterion_7_two_simultaneous_requests_on_a_machine_without_account_deliver_on
     let online = Arc::new(online);
     let handles: Vec<_> = (0..2).map(|i| {
         let online = online.clone();
-        std::thread::spawn(move || if i == 0 { online.trust().map(drop) } else { online.probes().map(drop) })
+        std::thread::spawn(move || if i == 0 { online.trust().map(drop) } else { online.librarian_synths().map(drop) })
     }).collect();
     for h in handles { h.join().unwrap().unwrap(); }
     assert_eq!(fake.deliveries.load(Ordering::SeqCst), 1, "{:?}", fake.requests());
@@ -423,7 +419,6 @@ fn criterion_3_the_quota_sentence_of_the_service_reaches_the_person() {
     let errors = [
         online.trust().unwrap_err(),
         online.variants("synth").unwrap_err(),
-        online.probes().unwrap_err(),
         online.detect(&[json!({ "port": "p", "replies_hex": [] })]).unwrap_err(),
         online.fetch_driver("acme/synth", &cache).unwrap_err(),
         online.librarian_synths().unwrap_err(),

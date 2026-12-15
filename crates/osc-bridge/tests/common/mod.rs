@@ -10,6 +10,7 @@
 
 #![allow(dead_code)]
 
+pub mod dialogue;
 pub mod orchestrator_rig;
 pub mod service_tools;
 
@@ -187,8 +188,9 @@ pub struct FakeSynthHub {
     pub list_delay_ms: Arc<Mutex<u64>>,
     /// What `GET /v1/trust` answers.
     pub trust: Arc<Mutex<Value>>,
-    /// Set, the fake matches ports too: `GET /v1/detect` answers these probes, `POST /v1/detect`
-    /// names the device `service/said` for each port asked, and `POST /v1/fingerprints` is taken.
+    /// Set, the fake matches ports too: `POST /v1/detect` asks each port for the first of these
+    /// requests (`{"request_hex"}`) it was not sent yet and, none left, names the device
+    /// `service/said`; `POST /v1/fingerprints` is taken.
     /// Absent, the three are not found.
     pub matching: Arc<Mutex<Option<Vec<Value>>>>,
     /// The method, URL and body of every request received.
@@ -266,16 +268,17 @@ impl FakeSynthHub {
                     (status, serde_json::json!({ "error": error }).to_string().into_bytes(), None)
                 } else if let Some(body) = canned_body {
                     (200, body.to_string().into_bytes(), None)
-                } else if let (Some(probes), "/v1/detect") = (&probes, url.as_str()) {
-                    let answer = if method == "GET" {
-                        serde_json::json!({ "probes": probes })
-                    } else {
-                        let asked: Value = serde_json::from_str(&sent).unwrap();
-                        let ports: Vec<Value> = asked["ports"].as_array().unwrap().iter().map(|p| serde_json::json!({
-                            "port": p["port"], "devices": [{ "id": "service/said", "name": "Said by the service", "probability": 0.9,
-                                "proofs": [{ "nature": "strong", "kind": "identity reply", "port": p["port"] }] }] })).collect();
-                        serde_json::json!({ "ports": ports })
-                    };
+                } else if let (Some(probes), "/v1/detect", "POST") = (&probes, url.as_str(), method.as_str()) {
+                    let asked: Value = serde_json::from_str(&sent).unwrap();
+                    let ports: Vec<Value> = asked["ports"].as_array().unwrap().iter().map(|p| {
+                        let unsent = probes.iter().find(|probe| !p["asked_hex"].as_array().is_some_and(|a| a.contains(&probe["request_hex"])));
+                        match unsent {
+                            Some(probe) => serde_json::json!({ "port": p["port"], "next": { "request_hex": probe["request_hex"] } }),
+                            None => serde_json::json!({ "port": p["port"], "devices": [{ "id": "service/said", "name": "Said by the service", "probability": 0.9,
+                                "proofs": [{ "nature": "strong", "kind": "identity reply", "port": p["port"] }] }] }),
+                        }
+                    }).collect();
+                    let answer = serde_json::json!({ "ports": ports });
                     (200, answer.to_string().into_bytes(), None)
                 } else if probes.is_some() && url == "/v1/fingerprints" {
                     (200, b"{}".to_vec(), None)
@@ -659,7 +662,12 @@ impl FakeHardware {
     }
     /// An opener (what the commands take their MIDI from) that hands this hardware over.
     pub fn opener(&self) -> impl Fn() -> anyhow::Result<Box<dyn osc_bridge::midi_port::Midi>> + '_ {
-        move || Ok(Box::new(self.clone()) as Box<dyn osc_bridge::midi_port::Midi>)
+        move || {
+            // A new opening hears the answers to what is sent from now on.
+            let mut opened = self.clone();
+            opened.delivered = self.sent.lock().unwrap().len();
+            Ok(Box::new(opened) as Box<dyn osc_bridge::midi_port::Midi>)
+        }
     }
 }
 

@@ -191,7 +191,7 @@ fn a_detection_probe_keeps_ports_and_match_ports_as_the_values_of_the_rules() {
         "ports": [rule("starts_with", "Blue"), rule("equals", "Red Port")] });
     let root = catalogue(&[("acme/quux.json", &driver(identity))]);
     let index = osc_bridge::mcp::DeviceIndex::build(root.path(), osc_bridge::synthub::catalogue::tier_rank);
-    let probes = osc_bridge::mcp::probes_json(&osc_bridge::mcp::detect_probes(&index));
-    assert_eq!(probes["probes"][0]["ports"], json!(["Blue", "Red Port"]), "{probes}");
-    assert_eq!(probes["probes"][0]["match_ports"], json!(["Blue", "Red Port"]), "{probes}");
+    let probes = osc_bridge::mcp::detect_probes(&index);
+    assert_eq!(probes[0].ports, ["Blue", "Red Port"], "{probes:?}");
+    assert_eq!(probes[0].match_ports, ["Blue", "Red Port"], "{probes:?}");
 }

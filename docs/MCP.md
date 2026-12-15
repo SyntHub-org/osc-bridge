@@ -105,9 +105,13 @@ The catalogue lives on the SyntHub server; unless `--offline`, your copy is
 linked to it.
 
 - **One driver at a time.** `list_devices` searches the catalogue on the
-  server; `detect_hardware` asks it which identity requests to send, sends
-  it the names of your MIDI ports and the devices' answers, and gets the
-  matching drivers back; a tool that
+  server; `detect_hardware` recognises the devices by a dialogue with it
+  (`POST /v1/detect`): it sends the names of your MIDI ports and the devices'
+  answers, and the server answers the devices it recognises or one request to
+  send next, which leaves only on a port in `consent_ports` (else it is listed
+  in `held_back`), at most 8 per port. The sheets of the recognised devices are
+  kept in the cache, and recognise them when the server cannot be reached,
+  answers 429, or the copy is offline; a tool that
   needs a driver (`list_routes`, `get_device_docs`, `export_device`, a report)
   fetches it once per session, with its notes and the driver it shares its
   MIDI with, into `<cache>/osc-bridge/drivers` (`~/.cache` on Linux,

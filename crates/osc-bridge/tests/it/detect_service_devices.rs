@@ -4,14 +4,13 @@
 
 use crate::common::{learned_hearing, temp, FakeHardware};
 use osc_bridge::capture::{Capture, FORMAT_VERSION};
-use osc_bridge::detect::Probed;
-use osc_bridge::mcp::{detect_tool, format_detection, DeviceIndex, McpOptions};
+use osc_bridge::mcp::format_detection;
 use osc_bridge::recognition::Identity;
 use osc_bridge::synthub::catalogue::tier_rank;
 use osc_bridge::synthub::learn::{learn_report, learn_service_matches, Learned, Unit};
 use osc_bridge::synthub::online::Online;
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -34,6 +33,7 @@ const IN_DISAGREEMENT: &str = "in disagreement: several devices are named for it
 // ---- the stand-in for the service -----------------------------------------------------------
 
 struct Service {
+    base: String,
     client: Online,
     /// The ports of each detect request, in the order they came.
     asked: Arc<Mutex<Vec<Vec<String>>>>,
@@ -56,6 +56,10 @@ fn service_by_request(answer: impl Fn(&str, &[String]) -> Value + Send + 'static
         for mut req in server.incoming_requests() {
             let mut body = String::new();
             std::io::Read::read_to_string(req.as_reader(), &mut body).unwrap();
+            if req.url() != "/v1/detect" || *req.method() != tiny_http::Method::Post {
+                let _ = req.respond(tiny_http::Response::from_string("{}").with_status_code(404));
+                continue;
+            }
             let body: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
             let ports: Vec<String> = body["ports"].as_array().into_iter().flatten()
                 .map(|p| p["port"].as_str().unwrap().to_string()).collect();
@@ -71,7 +75,7 @@ fn service_by_request(answer: impl Fn(&str, &[String]) -> Value + Send + 'static
     let dir = temp("service-devices");
     let account = dir.path().join("user");
     std::fs::write(&account, "0123456789abcdef0123456789abcdef\n").unwrap();
-    Service { client: Online::keeping_account_in(&base, Some(account)), asked, _dir: dir }
+    Service { client: Online::keeping_account_in(&base, Some(account)), base, asked, _dir: dir }
 }
 
 /// A service giving each port of `table` its answer, and no device for any other port.
@@ -110,19 +114,30 @@ fn possible(id: &str, port: &str) -> Value {
 
 // ---- the detection, as the linked server runs it --------------------------------------------
 
-fn fixtures() -> DeviceIndex {
-    DeviceIndex::build(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/devices"), tier_rank)
+/// A cache of its own holding the drivers of the fixtures.
+fn fixtures() -> tempfile::TempDir {
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap().map(|e| e.unwrap()) {
+            if entry.file_type().unwrap().is_dir() {
+                copy(&entry.path(), &to.join(entry.file_name()));
+            } else {
+                std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+            }
+        }
+    }
+    let cache = temp("service-devices-cache");
+    copy(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/devices"), cache.path());
+    cache
 }
 
 /// The report of `detect_hardware` over `ports`, the service matching them.
 fn detect(service: &Service, ports: &[&str]) -> Vec<Value> {
     let mut hardware = FakeHardware::with_ports(ports);
     hardware.inputs = hardware.ports.clone();
-    let options = McpOptions { devices_dir: None::<PathBuf>, default_target: "127.0.0.1:9000".parse().unwrap(),
-        tier_order: tier_rank, detect_mode: None };
-    let answers = |found: &[Probed]| osc_bridge::synthub::mcp::detect_answers(&service.client, found, &[], &fixtures());
-    let report = detect_tool(&json!({}), &fixtures(), &options, None, &answers, &hardware.opener()).unwrap();
-    report["structuredContent"]["devices"].as_array().unwrap().clone()
+    let cache = fixtures();
+    let reply = crate::common::dialogue::linked_call(&service.base, cache.path(), &[], &hardware, "detect_hardware", json!({}));
+    crate::common::dialogue::detected(&reply).clone()
 }
 
 fn candidates(device: &Value) -> &Vec<Value> {
@@ -509,7 +524,7 @@ fn the_learn_mode_asks_again_alone_the_devices_the_service_groups_and_gives_each
     });
     let learned = vec![unit(BOX_A), unit(PAD), unit(ZED)];
     let matches = learn_service_matches(Some(&s.client), &learned);
-    let report = learn_report(&learned, &fixtures(), Duration::from_millis(5000), &matches, tier_rank);
+    let report = learn_report(&learned, &osc_bridge::mcp::DeviceIndex::build(fixtures().path(), tier_rank), Duration::from_millis(5000), &matches, tier_rank);
     let of = |at: usize| report["structuredContent"]["devices"][at].clone();
     assert_eq!(of(0)["driver"]["id"], KNOWN, "{report}");
     assert_eq!(of(1)["driver"]["id"], "acme/pad", "{report}");

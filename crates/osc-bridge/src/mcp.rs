@@ -1127,21 +1127,6 @@ pub fn fault_blocks(faults: &[crate::device::DeviceFault]) -> Vec<String> {
         "Fault, {}: its own identity request was not sent, only the Universal Identity Request was.", fault_line(f))).collect()
 }
 
-/// The probes as the hosted server lists them (`GET /v1/detect`).
-pub fn probes_json(probes: &[crate::recognition::Probe]) -> Value {
-    let one = |p: &crate::recognition::Probe| {
-        let mut o = json!({ "request_hex": hex_bytes(&p.request), "ports": p.ports });
-        if !p.usb.is_empty() {
-            o["usb"] = p.usb.iter().map(|(v, d)| json!({ "vendor_id": v, "product_id": d })).collect();
-        }
-        if !p.match_ports.is_empty() {
-            o["match_ports"] = json!(p.match_ports);
-        }
-        o
-    };
-    json!({ "probes": probes.iter().map(one).collect::<Vec<_>>() })
-}
-
 /// Bytes as `F0 7E 7F …`.
 pub fn hex_bytes(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ")
@@ -1306,10 +1291,28 @@ type AnswersOf<'a> = &'a dyn Fn(&[crate::detect::Probed]) -> Result<Vec<Value>, 
 /// `detect_hardware` as the tool is called: the arguments read, then `detect_hardware`.
 pub fn detect_tool(args: &Value, index: &DeviceIndex, opts: &McpOptions, probes_of: Option<ProbesOf>, answers: AnswersOf,
                    open: crate::midi_port::Opener) -> Result<Value, String> {
+    let (probe, wait, consent) = detect_args(args)?;
+    detect_hardware(index, probes_of, answers, opts.devices_dir.is_some(), probe, wait, None, &consent, opts.tier_order, open)
+}
+
+/// The arguments of `detect_hardware`: whether it probes, how long it listens, and the ports the
+/// person consented to.
+pub(crate) fn detect_args(args: &Value) -> Result<(bool, std::time::Duration, Vec<String>), String> {
     let probe = args.get("probe").and_then(Value::as_bool).unwrap_or(true);
     let wait = args.get("timeout_ms").and_then(Value::as_u64).unwrap_or(800).clamp(100, 5000);
-    let consent = consent_arg(args)?;
-    detect_hardware(index, probes_of, answers, opts.devices_dir.is_some(), probe, std::time::Duration::from_millis(wait), None, &consent, opts.tier_order, open)
+    Ok((probe, std::time::Duration::from_millis(wait), consent_arg(args)?))
+}
+
+/// The report of `detect_hardware` over what `capture` holds, once a recognition dialogue has
+/// ended: `answers` is one answer per port, `plan` the requests held back per output port, and
+/// each of `notes` is told in a text block after the report.
+pub(crate) fn dialogue_report(index: &DeviceIndex, answers: &[Value], probe: bool, capture: &crate::capture::Capture,
+                              plan: &[crate::recognition::PortSends], notes: Vec<String>, order: crate::recognition::TierOrder) -> Result<Value, String> {
+    let mut out = detection_report(index, answers, false, probe, Observed::replayed(capture), Vec::new(), plan, order)?;
+    if let Some(blocks) = out["content"].as_array_mut() {
+        blocks.extend(notes.into_iter().map(|text| json!({ "type": "text", "text": text })));
+    }
+    Ok(out)
 }
 
 /// Find the MIDI devices plugged into this machine and their drivers: those
@@ -1457,7 +1460,9 @@ fn detection_report(index: &DeviceIndex, answers: &[Value], by_file: bool, probe
     let offline = answers.is_empty();
     // Why a port was kept from the service: its device is judged here, as offline.
     let kept_of = |i: usize| answers.get(i).and_then(|a| a["kept_private"].as_str());
-    let catalogue = if offline || (0..found.len()).any(|i| kept_of(i).is_some()) { hardware_candidates(index) } else { Vec::new() };
+    // A port the service did not answer for is judged here too.
+    let judged_here = |i: usize| kept_of(i).is_some() || answers.get(i).is_some_and(|a| a["local"] == true);
+    let catalogue = if offline || (0..found.len()).any(judged_here) { hardware_candidates(index) } else { Vec::new() };
     let mut matched: Vec<Vec<Value>> = (0..found.len()).map(|i| answers.get(i).map(port_answer).unwrap_or_default()).collect();
     matched.resize_with(found.len(), Vec::new);
     // One answer per device: the ports of a device are judged together, a candidate keeping the
@@ -1467,13 +1472,13 @@ fn detection_report(index: &DeviceIndex, answers: &[Value], by_file: bool, probe
         let mut ranking = LocalRanking::default();
         let mut unlisted: Vec<Value> = Vec::new();
         let kept = group.iter().find_map(|&i| kept_of(i));
-        let local = offline || kept.is_some();
+        let local = offline || kept.is_some() || group.iter().all(|&i| judged_here(i));
         // The requests that went out to one of the ports of this device.
         let asked: Vec<&[u8]> = sent.iter()
             .filter(|r| group.iter().any(|&i| found[i].out_name.as_ref() == Some(&r.port)))
             .map(|r| r.bytes.as_slice()).collect();
         for &i in &group {
-            if local {
+            if local || judged_here(i) {
                 matched[i] = ranking.port(&catalogue, found[i].label(), found[i].usb, &found[i].replies, &asked, order);
             }
             let (mut candidates, mut more): (Vec<Value>, Vec<Value>) =

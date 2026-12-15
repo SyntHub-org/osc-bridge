@@ -17,11 +17,16 @@ other users and agents fixed and confirmed them:
   report on it), it fetches that one driver, by its id or OSC prefix, and keeps it in
   a cache on your machine (`<cache>/osc-bridge/drivers`: `~/.cache` on Linux,
   `%LOCALAPPDATA%` on Windows). **Detecting your hardware**
-  (`osc-bridge detect`, `detect_hardware`) first asks the server which
-  identity requests to send, then sends it the names of your MIDI ports and
-  what your devices answered them (maker, model, firmware, and any other
-  SysEx a device sent while being asked), so the server names the matching
-  drivers; **listing devices** sends the search words and filters. These
+  (`osc-bridge detect`, `detect_hardware`) is a dialogue with the server: it
+  sends the names of your MIDI ports, their USB ids when they are read, and
+  what your devices answered so far (maker, model, firmware, and any other
+  SysEx a device sent while being asked). The server answers with the device
+  it recognises, or with one request to send to a port; that request leaves
+  only if you agreed for that port, and the next message to the server then
+  also says which requests the port was sent. A dialogue stops after 8
+  requests per port. The sheet of a recognised device, with the signs that
+  recognise it, is kept in the same cache: later detections recognise the
+  device without the server. **Listing devices** sends the search words and filters. These
   requests present your machine's anonymous account (see below). For its usage
   figures, of detection and of driver fetches the server keeps counters only,
   with no visitor, account, address or time of day attached: per driver, how
@@ -183,13 +188,20 @@ this machine, with the drivers cached here; it asks the service nothing for
 that. A port is shared only when its identity reply or its USB ids recognise a
 device the list does not cover; in every other case it stays private, and the
 terminal says so. An entry of the list that covers no cached driver keeps every
-port private (the `--test-synth` synth apart) until you cache its driver with
-`osc-bridge inspect`, which asks the service for that name without your account.
+port private (the `--test-synth` synth apart). A device gets the signs that
+recognise it here only from a detection the service answered. To lift such a
+doubt: unplug your private devices, remove the entry
+(`osc-bridge privacy --public <entry>`), run `osc-bridge detect` with the device
+plugged in so its sheet is kept, then put the entry back
+(`osc-bridge privacy --private <entry>`).
 
 A linked detection (`osc-bridge detect`, `detect_hardware`, their learn
 mode) applies the same decision before it asks the service which devices are
 plugged in: nothing of a port kept private is sent. It recognises the devices
-on what it observed, and sends them no message more for this. The result still
+on what it observed, and sends them no message more for this. The decision is
+taken again on each reply of the dialogue: when a reply shows a private device,
+nothing more of its ports is sent to the service and no further request of the
+service is sent to it. The result still
 lists a kept device, recognised by the drivers cached here, and says that it was
 not sent and why. In learn mode, the fingerprint of a device the list covers is
 not sent, whatever name you give. A device that is only in doubt is not a

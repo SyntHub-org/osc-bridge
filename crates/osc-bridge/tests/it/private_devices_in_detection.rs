@@ -3,11 +3,10 @@
 //! (`synthub::mcp::detect_answers`), sends the service nothing of a device the list covers, or
 //! whose device is in doubt, and says so in its result. The service is a local fake.
 
+use crate::common::dialogue::{asked_hex, linked_call, maker_sends, next, recognised, DialogueService};
 use crate::common::{device05, files, temp, tool_call, ConfigHome, FakeHardware, FakeSynthHub};
-use osc_bridge::detect::{replay, Probed};
 use osc_bridge::mcp::{detect_tool, format_detection, hex_bytes, DeviceIndex, McpOptions};
 use osc_bridge::synthub::catalogue::tier_rank;
-use osc_bridge::synthub::mcp::detect_answers;
 use osc_bridge::synthub::online::Settings;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -37,7 +36,6 @@ const BOX_SECOND: &str = "Box:Box MIDI 2 24:1";
 const CLAV: &str = "Clav:Clav MIDI 1 28:0";
 const MYSTERY: &str = "Mystery:Mystery MIDI 1 32:0";
 const PAD: &str = "Pad:Pad MIDI 1 36:0";
-const ASKS: &str = "Asks:Asks MIDI 1 40:0";
 
 /// The USB ids of the Box's and of the Pad's cards, as the system lists them.
 const CARDS: &str = " 1 [Box            ]: USB-Audio - Box\n                      Acme Box at usb-0000:00:14.0-1, full speed\n 2 [Pad            ]: USB-Audio - Pad\n                      Other Pad at usb-0000:00:14.0-2, full speed\n";
@@ -95,13 +93,9 @@ struct Linked {
 
 impl Linked {
     fn detect(private: &[&str], hardware: &FakeHardware, args: Value) -> Self {
-        Self::detect_probed_by(Vec::new(), private, hardware, args)
-    }
-
-    fn detect_probed_by(probes: Vec<Value>, private: &[&str], hardware: &FakeHardware, args: Value) -> Self {
         let (home, cache) = (ConfigHome::new(), cache());
         let server = FakeSynthHub::start(Path::new("/nonexistent"), None);
-        *server.matching.lock().unwrap() = Some(probes);
+        *server.matching.lock().unwrap() = Some(Vec::new());
         let private = list(private);
         Settings { private: private.clone(), ..Settings::default() }.save(&home.settings()).unwrap();
         let options = McpOptions { devices_dir: None, default_target: "127.0.0.1:9000".parse().unwrap(),
@@ -250,9 +244,10 @@ fn a_kept_device_says_whether_the_list_covers_it_or_it_is_not_recognised_and_how
     let listed = run.kept(BOX);
     assert!(listed.contains("private list") && !listed.contains("not recognised"), "{listed}");
     let doubt = run.kept(MYSTERY);
-    for part in ["not recognised", "osc-bridge inspect", "osc-bridge privacy --public"] {
+    for part in ["not recognised", "osc-bridge privacy --public"] {
         assert!(doubt.contains(part), "{part}: {doubt}");
     }
+    assert!(!doubt.contains("inspect"), "a driver read by `inspect` carries no signs: {doubt}");
     assert!(doubt.contains("unplug") || doubt.contains("disconnect"), "the private devices unplugged first: {doubt}");
 }
 
@@ -260,9 +255,10 @@ fn a_kept_device_says_whether_the_list_covers_it_or_it_is_not_recognised_and_how
 fn a_device_kept_for_an_uncached_entry_says_how_to_lift_the_doubt_for_that_entry() {
     let run = Linked::detect(&["zeta/unknown"], &plugged(&[CLAV]), json!({}));
     let why = run.kept(CLAV);
-    for part in ["zeta/unknown", "osc-bridge inspect", "osc-bridge privacy --public"] {
+    for part in ["zeta/unknown", "osc-bridge privacy --public"] {
         assert!(why.contains(part), "{part}: {why}");
     }
+    assert!(!why.contains("inspect"), "{why}");
     assert!(why.contains("unplug") || why.contains("disconnect"), "{why}");
 }
 
@@ -289,23 +285,62 @@ fn a_private_list_sends_the_devices_no_more_messages_than_no_list() {
     }
 }
 
+// ---- a device found private in the middle of a dialogue ---------------------------------------
+
+/// A detection of the Box (on two ports) and the Clav, both recognised by their cached drivers. The
+/// service asks the Box for `ASKS_REQUEST`, whose answer is the reply of the private `other/asks`,
+/// then for `MORE`; it recognises the Clav once it has asked it `MORE`.
+const MORE: [u8; 4] = [0xF0, 0x7D, 0x55, 0xF7];
+
+fn found_private_midway() -> (DialogueService, FakeHardware, Value) {
+    let service = DialogueService::per_port(|port| {
+        let asked = asked_hex(port).len();
+        let name = port["port"].as_str().unwrap();
+        if name.starts_with("Clav") {
+            if asked == 0 { next(&MORE) } else { recognised("acme/clav", None) }
+        } else if asked == 0 {
+            next(&ASKS_REQUEST)
+        } else {
+            next(&MORE)
+        }
+    });
+    let mut hardware = plugged(&[BOX, CLAV]).with_answer(BOX, BOX, &ASKS_REQUEST, &ASKS_REPLY);
+    hardware.ports.push(BOX_SECOND.to_string());
+    hardware.inputs.push(BOX_SECOND.to_string());
+    let cache = cache();
+    let reply = linked_call(&service.base, cache.path(), &["other/asks"], &hardware, "detect_hardware",
+        json!({ "consent_ports": ["Box MIDI 1", "Clav"] }));
+    (service, hardware, reply)
+}
+
 #[test]
-fn a_proof_from_a_request_the_person_consented_to_recognises_the_device_of_a_port() {
-    let probes = || vec![json!({ "request_hex": hex_bytes(&ASKS_REQUEST) })];
-    let hardware = || {
-        let mut h = plugged(&[ASKS]);
-        h = h.with_answer(ASKS, ASKS, &ASKS_REQUEST, &ASKS_REPLY);
-        h
-    };
-    let consented = Linked::detect_probed_by(probes(), &["other/pad"], &hardware(), json!({ "consent_ports": ["Asks"] }));
-    consented.assert_shared(ASKS);
-    let listed = Linked::detect_probed_by(probes(), &["other/asks"], &hardware(), json!({ "consent_ports": ["Asks"] }));
-    assert!(listed.asked().is_empty(), "{:?}", listed.requests);
-    assert!(listed.kept(ASKS).contains("private list"));
-    assert_eq!(candidate_ids(listed.device(ASKS)), ["other/asks"]);
-    let held = Linked::detect_probed_by(probes(), &["other/pad"], &hardware(), json!({}));
-    assert!(held.asked().is_empty(), "{:?}", held.requests);
-    held.kept(ASKS);
+fn a_device_a_reply_shows_private_is_in_no_later_request_of_the_dialogue() {
+    let (service, _, reply) = found_private_midway();
+    let posts = service.posts();
+    let with_box: Vec<_> = posts.iter().filter(|b| b.to_string().contains("Box MIDI")).collect();
+    assert_eq!(with_box.len(), 1, "only the request before the reply was heard: {posts:?}");
+    let secret = hex_bytes(&ASKS_REPLY);
+    assert!(posts.iter().all(|b| !b.to_string().contains(&secret)), "{posts:?}");
+    let device = crate::common::dialogue::entry_of(&reply, BOX);
+    let why = device["kept_private"].as_str().unwrap_or_else(|| panic!("no kept_private: {reply}"));
+    assert!(why.contains("private list"), "{why}");
+}
+
+#[test]
+fn a_device_a_reply_shows_private_is_sent_no_further_request_of_the_service() {
+    let (_, hardware, _) = found_private_midway();
+    let to_box: Vec<_> = maker_sends(&hardware).into_iter().filter(|(p, _)| p.starts_with("Box")).collect();
+    assert_eq!(to_box, [(BOX.to_string(), ASKS_REQUEST.to_vec())]);
+}
+
+#[test]
+fn the_other_devices_go_on_with_their_dialogue_when_one_is_found_private() {
+    let (service, hardware, reply) = found_private_midway();
+    let to_clav: Vec<_> = maker_sends(&hardware).into_iter().filter(|(p, _)| p == CLAV).collect();
+    assert_eq!(to_clav, [(CLAV.to_string(), MORE.to_vec())]);
+    let last = service.asked_of(CLAV).pop().unwrap();
+    assert_eq!(asked_hex(&last), [hex_bytes(&MORE)]);
+    assert!(crate::common::dialogue::recognises(crate::common::dialogue::entry_of(&reply, CLAV), "acme/clav"), "{reply}");
 }
 
 #[test]
@@ -316,59 +351,33 @@ fn without_a_probe_only_a_port_its_usb_ids_recognise_is_sent() {
     run.assert_shared(PAD);
 }
 
-// ---- the voice the detect command shares ----------------------------------------------------
-
-/// The ports observed with their identity replies, in the order given.
-fn found(ports: &[&str]) -> Vec<Probed> {
-    let mut hardware = plugged(ports);
-    let capture = osc_bridge::detect::observe(&hardware.opener(), true, std::time::Duration::from_millis(100), &[], &[]).unwrap();
-    hardware.sent.lock().unwrap().clear();
-    hardware.answers.clear();
-    replay(&capture)
-}
-
-/// The answers of `detect_answers` and the ports it asked.
-fn answered(private: &[&str], found: &[Probed]) -> (Vec<Value>, Vec<Vec<String>>) {
-    let (dir, cache) = (temp("detect-answers"), cache());
-    let server = FakeSynthHub::start(Path::new("/nonexistent"), None);
-    *server.matching.lock().unwrap() = Some(Vec::new());
-    let client = crate::common::online_in(&server.base, dir.path());
-    let answers = detect_answers(&client, found, &list(private), &index(&cache)).unwrap();
-    let asked = server.received.lock().unwrap().iter().filter(|(m, u, _)| m == "POST" && u == "/v1/detect")
-        .map(|(_, _, body)| serde_json::from_str::<Value>(body).unwrap()["ports"].as_array().unwrap().iter()
-            .map(|p| p["port"].as_str().unwrap().to_string()).collect())
-        .collect();
-    (answers, asked)
-}
+// ---- several ports of one detection -----------------------------------------------------------
 
 #[test]
-fn the_answer_of_the_service_for_each_shared_port_stays_at_its_rank_beside_the_kept_ones() {
-    let found = found(&[BOX, CLAV, MYSTERY, PAD]);
-    let (answers, asked) = answered(&["acme/box"], &found);
-    assert_eq!(asked.concat(), [CLAV, PAD]);
-    assert_eq!(answers.len(), found.len(), "{answers:?}");
-    for at in [1, 3] {
-        assert_eq!(answers[at]["port"], found[at].label(), "{answers:?}");
-        assert_eq!(answers[at]["devices"][0]["id"], "service/said", "{answers:?}");
+fn the_answer_of_the_service_for_each_shared_port_stays_with_its_port_beside_the_kept_ones() {
+    let run = Linked::detect(&["acme/box"], &plugged(&[BOX, CLAV, MYSTERY, PAD]), json!({}));
+    assert_eq!(run.asked(), [CLAV, PAD]);
+    for port in [CLAV, PAD] {
+        assert_eq!(candidate_ids(run.device(port)), ["service/said"], "{}", run.reply);
     }
-    for at in [0, 2] {
-        assert!(answers[at]["devices"].as_array().is_none_or(Vec::is_empty), "nothing of the service for a kept port: {answers:?}");
+    for port in [BOX, MYSTERY] {
+        run.kept(port);
+        assert!(!candidate_ids(run.device(port)).contains(&"service/said"), "{}", run.reply);
     }
 }
 
 #[test]
 fn no_detection_request_leaves_when_every_port_is_kept() {
     for private in [&["acme/box"][..], &["zeta/unknown"]] {
-        let (_, asked) = answered(private, &found(&[BOX, MYSTERY]));
-        assert!(asked.is_empty(), "{private:?}: {asked:?}");
+        let run = Linked::detect(private, &plugged(&[BOX, MYSTERY]), json!({}));
+        assert!(run.asked().is_empty(), "{private:?}: {:?}", run.requests);
     }
 }
 
 #[test]
 fn without_a_private_list_every_observed_port_is_asked() {
-    let (answers, asked) = answered(&[], &found(&[BOX, MYSTERY]));
-    assert_eq!(asked.concat(), [BOX, MYSTERY]);
-    assert_eq!(answers.len(), 2, "{answers:?}");
+    let run = Linked::detect(&[], &plugged(&[BOX, MYSTERY]), json!({}));
+    assert_eq!(run.asked(), [BOX, MYSTERY]);
 }
 
 // ---- learn mode -------------------------------------------------------------------------------
@@ -405,7 +414,7 @@ fn the_next_step_of_a_kept_unknown_device_says_only_the_local_catalogue_was_look
     let run = learn(&["other/pad"], &[MYSTERY], json!({}));
     assert!(run.asked().is_empty(), "{:?}", run.requests);
     let why = run.kept(MYSTERY);
-    assert!(why.contains("osc-bridge inspect") && why.contains("osc-bridge privacy --public"), "{why}");
+    assert!(why.contains("osc-bridge privacy --public") && !why.contains("inspect"), "{why}");
     let next = run.device(MYSTERY)["next_step"].as_str().unwrap();
     assert!(next.to_lowercase().contains("only the local catalogue"), "{next}");
     assert!(!next.contains("SyntHub knows"), "{next}");

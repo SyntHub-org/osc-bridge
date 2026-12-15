@@ -11,6 +11,17 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+### Changed — devices are recognised by a dialogue with SyntHub, and offline by the sheets kept
+
+- `osc-bridge detect` and `detect_hardware` no longer fetch a table of identity requests: they send the service what each
+  port answered, and it answers the device or one request to send next. That request leaves only on a port you consented
+  to, at most 8 per port. This version is required by the service; an older copy is answered 426.
+- The sheet of a recognised device is kept in the drivers cache: it is then recognised with the link cut, when the
+  service cannot be reached and when it answers 429. A driver fetched again without its identity block keeps those signs.
+- A device a reply shows to be private is left out of the rest of the dialogue.
+- A port kept private because its device is not recognised is no longer told to use `osc-bridge inspect`: unplug the
+  private devices, remove the entry, detect once, put the entry back.
+
 ## [0.29.0] — 2026-12-14
 
 ### Added — programs for macOS, to download and through npm

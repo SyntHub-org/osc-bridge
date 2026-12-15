@@ -48,8 +48,9 @@ pub(super) fn recognise_ports(private: &[String], drivers: Option<&Path>, test_s
     let uncached = uncached_entries(&index, private);
     for entry in &uncached {
         kept.notices.push(format!(
-            "'{entry}' in the private list covers no driver cached here: every port is kept private. Cache its driver \
-             (`osc-bridge inspect {entry}`, which asks the SyntHub service for that name without your account), then restart `osc-bridge connect`."));
+            "'{entry}' in the private list covers no driver cached here: every port is kept private. Unplug your private devices, \
+             remove the entry (`osc-bridge privacy --public {entry}`), run `osc-bridge detect` with the device plugged in so its sheet is kept, \
+             put the entry back (`osc-bridge privacy --private {entry}`), then restart `osc-bridge connect`."));
     }
     let capture = observe(open, uncached.is_empty(), LISTEN, &[], &[])?;
     let found = replay(&capture);
@@ -65,8 +66,9 @@ pub(super) fn recognise_ports(private: &[String], drivers: Option<&Path>, test_s
                     kept.ports.push(name.clone());
                     if *why == Some(Why::Doubt) && std::ptr::eq(whys, &own) {
                         kept.notices.push(format!(
-                            "{name}: kept private, its device is not recognised. To share it, cache its driver \
-                             (`osc-bridge inspect <device>`; a device of your private list is asked for without your account), then restart `osc-bridge connect`."));
+                            "{name}: kept private, its device is not recognised. To share it, unplug your private devices, remove the entries \
+                             of your private list (`osc-bridge privacy --public <entry>`), run `osc-bridge detect` so its sheet is kept, put them back \
+                             (`osc-bridge privacy --private <entry>`), then restart `osc-bridge connect`."));
                     }
                 }
             }
@@ -103,14 +105,15 @@ pub(crate) fn kept_said(why: Why, index: &DeviceIndex, private: &[String]) -> St
     match why {
         Why::Listed => "not sent to the SyntHub server: the private list covers this device".into(),
         Why::Doubt => format!("not sent to the SyntHub server: its device is not recognised, and the private list is not empty. \
-            If you know the device, cache its driver (`osc-bridge inspect <device>`; a device of your private list is asked for without your account); else {LIFT} <entry>`) and run the detection again."),
+            To have it recognised, {LIFT} <entry>`), run the detection again so its sheet is kept, then put the entry back \
+            (`osc-bridge privacy --private <entry>`)."),
         Why::Entry => {
             let uncached = uncached_entries(index, private);
             let named = uncached.iter().map(|e| format!("'{e}'")).collect::<Vec<_>>().join(", ");
             let entry = uncached.first().copied().unwrap_or("<entry>");
             format!("not sent to the SyntHub server: {named} in the private list covers no driver cached here, so every port is \
-                kept private. If you know that device, cache its driver (`osc-bridge inspect {entry}`, asked for without your account); else {LIFT} {entry}`) \
-                and run the detection again.")
+                kept private. To lift this, {LIFT} {entry}`), run the detection again with that device plugged in so its sheet is kept, \
+                then put the entry back (`osc-bridge privacy --private {entry}`).")
         }
     }
 }

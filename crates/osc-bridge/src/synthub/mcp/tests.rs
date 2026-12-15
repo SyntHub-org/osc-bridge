@@ -1,5 +1,5 @@
 use super::*;
-use crate::mcp::{catalogue_tool, hardware_candidates, hex_bytes, match_port, probes_json, DeviceIndex, McpOptions};
+use crate::mcp::{catalogue_tool, hardware_candidates, hex_bytes, match_port, DeviceIndex, McpOptions};
 use base64::Engine;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -315,7 +315,6 @@ fn fake_server(root: &Path) -> (String, Shared<String>, Shared<Value>) {
                     }
                     None => (404, json!({ "error": "no such device" }).to_string()),
                 },
-                "/v1/detect" if req.method() == &tiny_http::Method::Get => (200, probes_json(&crate::mcp::detect_probes(&index)).to_string()),
                 "/v1/detect" => {
                     let asked: Value = serde_json::from_str(&body).unwrap();
                     asked_detect.lock().unwrap().push(asked.clone());
@@ -394,7 +393,6 @@ fn a_local_copy_fetches_the_drivers_it_needs_and_forwards_reports() {
     let acme = crate::recognition::Identity { manufacturer: vec![0, 33, 9], family: 1, model: 1, version: [2, 0, 0, 0] };
     let matched = link.client.detect(&[json!({"port": "USB MIDI", "replies_hex": [hex_bytes(&acme.reply())]})]).unwrap();
     assert_eq!(matched[0]["devices"][0]["firmware"], "2.0.0.0", "{matched:?}");
-    assert_eq!(link.client.probes().unwrap(), crate::mcp::detect_probes(&DeviceIndex::build(Path::new(FIXTURES), neutral)));
 
     // Reports go out under the account kept on this machine.
     let user = link.client.account().unwrap();
@@ -431,22 +429,97 @@ fn the_link_answers_a_local_tool_with_the_text_the_local_answer_gives() {
     assert!(calls.lock().unwrap().is_empty(), "a local tool never goes to the service");
 }
 
+// ---- the capture `detect --write` leaves ----------------------------------------------------
+
+/// One MIDI port whose device answers the identity request and two maker requests.
+#[derive(Clone, Default)]
+struct DialoguePort {
+    heard: Heard,
+}
+
+type Heard = std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>;
+
+const DIALOGUE_PORT: &str = "Alpha:Alpha MIDI 1 20:0";
+const IDENTITY_ANSWER: [u8; 17] = [0xF0, 0x7E, 0x00, 0x06, 0x02, 0x00, 0x21, 0x32, 0x01, 0x00, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0xF7];
+const ASKED: [[u8; 4]; 2] = [[0xF0, 0x7D, 0x01, 0xF7], [0xF0, 0x7D, 0x02, 0xF7]];
+const ANSWERED: [[u8; 4]; 2] = [[0xF0, 0x7D, 0x11, 0xF7], [0xF0, 0x7D, 0x12, 0xF7]];
+
+impl crate::midi_port::Midi for DialoguePort {
+    fn outputs(&self) -> Vec<String> {
+        vec![DIALOGUE_PORT.to_string()]
+    }
+    fn send(&mut self, port: &str, messages: &[Vec<u8>], _why: &str) -> Result<(), String> {
+        let mut heard = self.heard.lock().unwrap();
+        for m in messages {
+            if let Some(at) = ASKED.iter().position(|r| r.as_slice() == m.as_slice()) {
+                heard.push((port.to_string(), ANSWERED[at].to_vec()));
+            }
+        }
+        Ok(())
+    }
+    fn received(&mut self, _wait: std::time::Duration) -> Vec<(String, Vec<u8>)> {
+        std::mem::take(&mut *self.heard.lock().unwrap())
+    }
+    fn capture(&mut self, _probe: bool, _wait: std::time::Duration, _probes: &[crate::recognition::Probe], _consent: &[String])
+        -> anyhow::Result<crate::capture::Capture> {
+        let mut capture = crate::capture::Capture::new(self.outputs(), self.outputs(), crate::capture::Asound::default());
+        capture.requests.push(crate::capture::Request { port: DIALOGUE_PORT.into(), bytes: crate::recognition::IDENTITY_REQUEST.to_vec() });
+        capture.received.push(crate::capture::Received { port: crate::midi_port::PortId { name: DIALOGUE_PORT.into(), rank: 0 },
+            bytes: IDENTITY_ANSWER.to_vec(), ms: 5 });
+        Ok(capture)
+    }
+}
+
+/// A service asking the port for each request of `ASKED` in turn, then answering `last`.
+fn dialogue_server(last: (u16, Value)) -> String {
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", server.server_addr());
+    std::thread::spawn(move || {
+        for mut req in server.incoming_requests() {
+            let mut body = String::new();
+            let _ = std::io::Read::read_to_string(req.as_reader(), &mut body);
+            let asked: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+            let done = asked["ports"][0]["asked_hex"].as_array().map_or(0, Vec::len);
+            let (status, reply) = match ASKED.get(done) {
+                Some(request) => (200, json!({ "ports": [{ "port": DIALOGUE_PORT, "next": { "request_hex": hex_bytes(request) } }] })),
+                None => last.clone(),
+            };
+            let _ = req.respond(tiny_http::Response::from_string(reply.to_string()).with_status_code(status));
+        }
+    });
+    base
+}
+
+fn written_after(last: (u16, Value)) -> (anyhow::Result<String>, crate::capture::Capture) {
+    let dir = tempfile::Builder::new().prefix("osc-bridge-write-").tempdir().unwrap();
+    std::fs::write(dir.path().join("user"), "0123456789abcdef0123456789abcdef\n").unwrap();
+    let client = crate::synthub::online::Online::keeping_account_in(&dialogue_server(last), Some(dir.path().join("user")));
+    let port = DialoguePort::default();
+    let open = move || -> anyhow::Result<Box<dyn crate::midi_port::Midi>> { Ok(Box::new(port.clone())) };
+    let file = dir.path().join("detection.json");
+    let out = detection_text(&open, &client, &dir.path().join("cache"), &[], true, Some(&file), &["Alpha".to_string()], neutral);
+    (out, crate::capture::Capture::read(&file).unwrap())
+}
+
+fn assert_holds_the_whole_dialogue(capture: &crate::capture::Capture) {
+    let sent: Vec<&[u8]> = capture.requests.iter().map(|r| r.bytes.as_slice()).collect();
+    assert_eq!(sent, [&crate::recognition::IDENTITY_REQUEST[..], &ASKED[0], &ASKED[1]], "every request sent");
+    let got: Vec<&[u8]> = capture.received.iter().map(|r| r.bytes.as_slice()).collect();
+    assert_eq!(got, [&IDENTITY_ANSWER[..], &ANSWERED[0], &ANSWERED[1]], "every reply received");
+}
+
 #[test]
-fn the_link_sends_the_usb_ids_of_a_port_that_has_them_as_numbers_and_none_otherwise() {
-    let dir = tempfile::Builder::new().prefix("osc-bridge-link-").tempdir().unwrap();
-    let (base, _, detects) = fake_server(Path::new(FIXTURES));
-    let client = crate::synthub::online::Online::keeping_account_in(&base, Some(dir.path().join("user")));
-    let found = vec![
-        crate::detect::Probed { out_index: Some(0), out_name: Some("BCR32".into()), in_index: Some(0), in_name: Some("BCR32".into()),
-            identity: None, usb: Some((0x1397, 0x12cf)), replies: Vec::new(), client_kind: crate::detect::ClientKind::Unknown },
-        crate::detect::Probed { out_index: Some(1), out_name: Some("Virtual".into()), in_index: Some(1), in_name: Some("Virtual".into()),
-            identity: None, usb: None, replies: Vec::new(), client_kind: crate::detect::ClientKind::Unknown },
-    ];
-    let answers = detect_answers(&client, &found, &[], &fixtures()).unwrap();
-    assert_eq!(answers.len(), 2, "one answer of the service per port");
-    let sent = detects.lock().unwrap().clone();
-    let ports = sent[0]["ports"].as_array().unwrap();
-    assert_eq!(ports[0]["usb"], json!({ "vendor_id": 5015, "product_id": 4815 }), "{sent:?}");
-    assert!(ports[1].get("usb").is_none(), "{sent:?}");
-    assert_eq!(ports[0]["replies_hex"], json!([]));
+fn the_capture_written_by_the_detect_command_holds_every_request_and_reply_of_the_dialogue() {
+    let recognised = json!({ "ports": [{ "port": DIALOGUE_PORT, "devices": [{ "id": "example/synth", "name": "Example Synth",
+        "probability": 95, "proofs": [{ "nature": "strong", "kind": "identity reply" }] }] }] });
+    let (out, capture) = written_after((200, recognised));
+    out.unwrap();
+    assert_holds_the_whole_dialogue(&capture);
+}
+
+#[test]
+fn the_capture_is_written_whole_when_the_detection_ends_on_a_refusal_of_the_service() {
+    let (out, capture) = written_after((400, json!({ "error": "each port needs its name" })));
+    assert!(out.unwrap_err().to_string().contains("each port needs its name"));
+    assert_holds_the_whole_dialogue(&capture);
 }

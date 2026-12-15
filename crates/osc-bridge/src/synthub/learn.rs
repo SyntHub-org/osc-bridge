@@ -609,7 +609,10 @@ fn report_of(learned: &[(Unit, Learned)], catalogue: &DeviceIndex, listen: Durat
                 if let Some(v) = &proposed { out["proposed_firmware"] = json!(v); }
                 // Of a kept device, the service was asked nothing.
                 let looked = if kept.is_some() { &ServiceMatches::NotLinked } else { service };
-                out["next_step"] = json!(if with_card.is_empty() {
+                out["next_step"] = json!(if named.iter().any(|n| n["kind"] == ASKS_MORE) {
+                    "SyntHub needs a request answered by this device to recognise it, and the learn mode sends none: \
+                        run detect_hardware without learn, with the person's consent for its port (consent_ports).".to_string()
+                } else if with_card.is_empty() {
                     next_step(looked, proposed.as_deref())
                 } else {
                     possible_step(&with_card, proposed.as_deref())
@@ -637,23 +640,23 @@ fn report_of(learned: &[(Unit, Learned)], catalogue: &DeviceIndex, listen: Durat
 /// system ports left out). Never fails: an unreachable service is `Unreachable`.
 pub fn learn_service_matches(server: Option<&Online>, learned: &[(Unit, Learned)]) -> ServiceMatches {
     let Some(server) = server else { return ServiceMatches::NotLinked };
-    service_matches(server, &learn_devices(learned), &[])
+    service_matches(server, &learn_devices(learned), &[], None)
 }
 
 /// `learn_service_matches` under the `private` list: a device it keeps is not sent, and why is
 /// given beside the matches, on the drivers of `index`.
-pub(crate) fn learn_shared_matches(server: Option<&Online>, learned: &[(Unit, Learned)], index: &DeviceIndex, private: &[String])
-    -> (ServiceMatches, Kept) {
+pub(crate) fn learn_shared_matches(server: Option<&Online>, learned: &[(Unit, Learned)], index: &DeviceIndex, private: &[String],
+                                   cache: Option<&std::path::Path>) -> (ServiceMatches, Kept) {
     let Some(server) = server else { return (ServiceMatches::NotLinked, Vec::new()) };
     let devices = learn_devices(learned);
     let kept: Kept = kept_devices(index, private, &devices).into_iter()
         .map(|why| why.map(|why| kept_said(why, index, private))).collect();
-    (service_matches(server, &devices, &kept), kept)
+    (service_matches(server, &devices, &kept, cache), kept)
 }
 
 /// The service asked of the devices of `devices` that `kept` does not hold back, one list per
 /// device in order, empty for a kept one.
-fn service_matches(server: &Online, devices: &[&(Unit, Learned)], kept: &[Option<String>]) -> ServiceMatches {
+fn service_matches(server: &Online, devices: &[&(Unit, Learned)], kept: &[Option<String>], cache: Option<&std::path::Path>) -> ServiceMatches {
     let shared: Vec<usize> = (0..devices.len()).filter(|&i| kept.get(i).is_none_or(Option::is_none)).collect();
     let mut all = vec![Vec::new(); devices.len()];
     if shared.is_empty() { return ServiceMatches::Answered(all); }
@@ -662,12 +665,19 @@ fn service_matches(server: &Online, devices: &[&(Unit, Learned)], kept: &[Option
     let alone: Vec<Vec<usize>> = (0..shared.len()).map(|i| vec![i]).collect();
     match server.detect_entries(&ports, &alone) {
         Ok(answers) => {
-            for (&at, answer) in shared.iter().zip(&answers) { all[at] = crate::mcp::port_answer(answer); }
+            for (&at, mut answer) in shared.iter().zip(answers) {
+                for note in super::mcp::keep_learned_sheets(cache, &mut answer) { eprintln!("{note}"); }
+                // The learn mode sends no maker request: a device the service asks more of is neither named nor unknown.
+                all[at] = if answer.get("next").is_some() { vec![json!({ "kind": ASKS_MORE })] } else { crate::mcp::port_answer(&answer) };
+            }
             ServiceMatches::Answered(all)
         }
         Err(_) => ServiceMatches::Unreachable,
     }
 }
+
+/// The mark of a device the service asks a request of before it says which it is.
+const ASKS_MORE: &str = "asks_more";
 
 /// What a fingerprint sent to the service says it carries.
 const SENT_FIELDS: &str = "sent: the vendor, model and firmware, USB vendor and product ids, identity_reply, ports, what it sends, its controls; no serial number, host name or measure";
@@ -735,7 +745,8 @@ pub fn print_learning(open: crate::midi_port::Opener, listen_ms: Option<u64>, sh
     let index = &catalogue;
     let share = share.map(|(port, vendor, model, firmware)| move |learned: &[(Unit, Learned)]|
         share_learned(&Share { port, vendor, model, firmware, command: true, client: linked, private: kept, index }, learned));
-    let matches = |learned: &[(Unit, Learned)]| learn_shared_matches(client.as_ref(), learned, index, kept);
+    let cache = super::online::cache_dir();
+    let matches = |learned: &[(Unit, Learned)]| learn_shared_matches(client.as_ref(), learned, index, kept, cache.as_deref());
     let report = learn_hardware(&catalogue, &matches, listen, share.as_ref().map(|s| s as SharesLearned), order, open)
         .map_err(|e| anyhow::anyhow!(e))?;
     if let Some(said) = report["structuredContent"]["sharing"].as_str() { println!("Sharing: {said}"); }
