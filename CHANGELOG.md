@@ -11,6 +11,12 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+### Fixed — a name the service could not check stays on the machine, spaces or not
+
+- With devices in the private list, a device name containing spaces that the list cannot judge by itself and that the service
+  could not check is now kept private for the rest of the MCP session, as a name without spaces already was. Its refusal says
+  the service could not check the name and that a new session asks again.
+
 ### Changed — devices are recognised by a dialogue with SyntHub, and offline by the sheets kept
 
 - `osc-bridge detect` and `detect_hardware` no longer fetch a table of identity requests: they send the service what each

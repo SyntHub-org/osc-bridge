@@ -520,8 +520,9 @@ fn with_a_folder_of_ones_own_a_name_the_service_cannot_judge_stays_on_the_machin
         let replies = machine.call_with_folder(&[], &sending(name));
         let case = format!("{private} private, {name}");
         assert_eq!(machine.relayed(), Vec::<String>::new(), "{case}");
+        assert_eq!(replies.len(), 4, "{case}");
         for reply in &replies {
-            assert!(reply.to_string().contains("is private on this machine"), "{case}: {reply}");
+            assert_could_not_check(reply, name, &case);
         }
     }
 }
@@ -582,5 +583,193 @@ fn with_a_folder_of_ones_own_a_tool_that_stays_here_asks_the_service_nothing_abo
         machine.call_with_folder(&[(file, &own)], &calls);
         // The trust list, read once as every linked session does.
         assert_eq!(urls(&machine.requests()), ["/v1/trust"], "{name}");
+    }
+}
+
+// ---- a check the service could not make: the doubt is private, whatever the form of the name ----
+
+/// The device of the private list of these tests.
+const BASS_STATION: &str = "novation/bass_station_ii";
+
+/// Names with spaces the list covers by itself: a space reads as the list's separator.
+const SPACED_COVERED: [&str; 2] = ["Bass Station II", "Novation/Bass Station II"];
+
+/// Names with spaces the list does not cover by itself, so the service is asked: (the name, the
+/// path its lookup is asked at).
+const SPACED: [(&str, &str); 2] =
+    [("Bass Station Deux", "/v1/devices/Bass%20Station%20Deux"), ("Novation/Bass Station Deux", "/v1/devices/Novation%2FBass%20Station%20Deux")];
+
+const MYSTERY: (&str, &str) = ("Moog Mystery One", "/v1/devices/Moog%20Mystery%20One");
+
+/// Where the drivers of a session come from: the machine's cache, or the person's folder.
+#[derive(Clone, Copy, Debug)]
+enum Drivers {
+    Cache,
+    Folder,
+}
+
+const BOTH: [Drivers; 2] = [Drivers::Cache, Drivers::Folder];
+
+impl Machine {
+    /// One linked session making `calls`, its drivers from `from`: its replies.
+    fn session(&self, from: Drivers, calls: &[(&str, serde_json::Value)]) -> Vec<serde_json::Value> {
+        if let Drivers::Folder = from {
+            return self.call_with_folder(&[], calls);
+        }
+        let options = McpOptions { devices_dir: None, default_target: "127.0.0.1:9".parse().unwrap(), tier_order: tier_rank, detect_mode: None };
+        let input: String = calls.iter().enumerate().map(|(n, (tool, args))| format!("{}\n", tool_call(n as u64 + 1, tool, args.clone()))).collect();
+        let mut out = Vec::new();
+        osc_bridge::synthub::mcp::serve_with_midi(options, &self.server.base, Some(self.cache()), &self.private, input.as_bytes(), &mut out,
+            &FakeHardware::none().opener()).unwrap();
+        String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
+    /// The next request at `path` fails in passing.
+    fn fails_once(&self, path: &str) {
+        self.server.faults.lock().unwrap().push(Fault::once(path));
+    }
+
+    fn assert_failed_at(&self, path: &str, case: &str) {
+        assert!(self.requests().iter().any(|s| s.url == path && s.status == 500), "{case}: {path} was not asked while failing: {:?}", urls(&self.requests()));
+    }
+}
+
+/// `reply` refuses the call because the service could not check `name`: it says a new session asks
+/// again, and does not send the person to their private list.
+fn assert_could_not_check(reply: &serde_json::Value, name: &str, case: &str) {
+    assert_eq!(reply["result"]["isError"], json!(true), "{case}: {reply}");
+    let said = reply["result"]["content"].to_string();
+    let lower = said.to_lowercase();
+    assert!(said.contains(name), "{case}: the name is not said: {said}");
+    assert!(lower.contains("could not") && lower.contains("new session"), "{case}: the failed check is not said: {said}");
+    assert!(!lower.contains("private list") && !lower.contains("remove"), "{case}: the person is sent to their private list: {said}");
+}
+
+#[test]
+fn a_name_with_spaces_whose_check_failed_is_not_relayed_even_once_the_service_answers_again() {
+    for from in BOTH {
+        for (name, path) in SPACED {
+            for call in sending(name) {
+                let machine = Machine::new(&[BASS_STATION], &[]);
+                machine.keep_account();
+                machine.fails_once(path);
+                let case = format!("{from:?}, {name}, {}", call.0);
+                let replies = machine.session(from, &[call.clone(), call.clone()]);
+                machine.assert_failed_at(path, &case);
+                assert_eq!(machine.relayed(), Vec::<String>::new(), "{case}");
+                assert_eq!(replies.len(), 2, "{case}");
+                for reply in &replies {
+                    assert_could_not_check(reply, name, &case);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_name_with_spaces_the_list_covers_is_refused_by_the_list_without_a_lookup() {
+    for from in BOTH {
+        for name in SPACED_COVERED {
+            for call in sending(name) {
+                let machine = Machine::new(&[BASS_STATION], &[]);
+                machine.keep_account();
+                let case = format!("{from:?}, {name}, {}", call.0);
+                let replies = machine.session(from, std::slice::from_ref(&call));
+                assert_eq!(machine.relayed(), Vec::<String>::new(), "{case}");
+                assert!(replies[0].to_string().contains("private list"), "{case}: {}", replies[0]);
+                let seen = machine.requests();
+                let asked = urls(&seen);
+                assert!(!asked.iter().any(|url| url.starts_with("/v1/devices/")), "{case}: a lookup was asked: {asked:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_gear_name_with_spaces_whose_check_failed_waits_for_the_persons_agreement() {
+    for from in BOTH {
+        for (name, path) in SPACED {
+            let machine = Machine::new(&[BASS_STATION], &[]);
+            machine.keep_account();
+            machine.fails_once(path);
+            let case = format!("{from:?}, {name}");
+            let replies = machine.session(from, &[("set_profile", json!({ "gear": [name] }))]);
+            machine.assert_failed_at(path, &case);
+            assert_eq!(machine.relayed(), Vec::<String>::new(), "{case}");
+            let said = replies[0]["result"]["content"].to_string();
+            assert!(said.contains(name) && said.contains("confirm_private: true"), "{case}: no agreement is asked: {said}");
+        }
+    }
+}
+
+#[test]
+fn a_name_with_spaces_the_service_does_not_know_is_reported() {
+    for from in BOTH {
+        let machine = Machine::new(&[BASS_STATION], &[]);
+        let replies = machine.session(from, &[("report_result", json!({ "device": MYSTERY.0, "outcome": "works" }))]);
+        assert!(machine.requests().iter().any(|s| s.url == MYSTERY.1 && s.status == 404), "{from:?}: {:?}", urls(&machine.requests()));
+        assert_eq!(machine.relayed(), ["report_result"], "{from:?}: {replies:?}");
+    }
+}
+
+#[test]
+fn without_a_private_list_a_name_with_spaces_is_reported_though_its_lookup_fails() {
+    for from in BOTH {
+        let machine = Machine::new(&[], &[]);
+        machine.server.faults.lock().unwrap().push(Fault { times: usize::MAX, ..Fault::once(MYSTERY.1) });
+        let replies = machine.session(from, &[("report_result", json!({ "device": MYSTERY.0, "outcome": "works" }))]);
+        assert_eq!(machine.relayed(), ["report_result"], "{from:?}: {replies:?}");
+    }
+}
+
+#[test]
+fn a_name_kept_on_a_failed_check_stays_so_until_the_end_of_the_session() {
+    for from in BOTH {
+        let machine = Machine::new(&[BASS_STATION], &[]);
+        machine.keep_account();
+        machine.fails_once(MYSTERY.1);
+        let call = ("report_mapping", json!({ "device": MYSTERY.0, "label": "Cutoff", "cc": 74, "channel": 1 }));
+        let case = format!("{from:?}");
+        let replies = machine.session(from, &[call.clone(), call.clone()]);
+        machine.assert_failed_at(MYSTERY.1, &case);
+        assert_eq!(machine.relayed(), Vec::<String>::new(), "{case}");
+        assert_eq!(replies.len(), 2, "{case}");
+        for reply in &replies {
+            assert_could_not_check(reply, MYSTERY.0, &case);
+        }
+        machine.session(from, &[call]);
+        assert_eq!(machine.relayed(), ["report_mapping"], "{case}: a new session asks again");
+    }
+}
+
+#[test]
+fn a_name_kept_on_a_failed_check_that_a_later_lookup_designates_as_private_points_to_the_private_list() {
+    for from in BOTH {
+        let machine = designating("acme/synth", "/v1/devices/Gadget%20Deluxe", "acme/synth", "synth");
+        machine.keep_account();
+        machine.fails_once("/v1/devices/Gadget%20Deluxe");
+        let call = ("report_result", json!({ "device": "Gadget Deluxe", "outcome": "works" }));
+        let replies = machine.session(from, &[call.clone(), call]);
+        assert_eq!(machine.relayed(), Vec::<String>::new(), "{from:?}");
+        assert_could_not_check(&replies[0], "Gadget Deluxe", &format!("{from:?}"));
+        assert!(replies[1].to_string().contains("private list"), "{from:?}: {}", replies[1]);
+    }
+}
+
+#[test]
+fn the_refusal_of_a_device_the_list_covers_or_a_lookup_designated_points_to_the_private_list() {
+    for from in BOTH {
+        for name in [BASS_STATION, "Novation Bass Station II"] {
+            let machine = Machine::new(&[BASS_STATION], &[]);
+            let replies = machine.session(from, &[("report_result", json!({ "device": name, "outcome": "works" }))]);
+            assert_eq!(machine.relayed(), Vec::<String>::new(), "{from:?}, {name}");
+            assert!(replies[0].to_string().contains("private list"), "{from:?}, {name}: {}", replies[0]);
+        }
+        for (private, name, path, id, slug) in UNJUDGED_AND_COVERED {
+            let machine = designating(private, path, id, slug);
+            let replies = machine.session(from, &[("report_result", json!({ "device": name, "outcome": "works" }))]);
+            assert_eq!(machine.relayed(), Vec::<String>::new(), "{from:?}, {private} private, {name}");
+            assert!(replies[0].to_string().contains("private list"), "{from:?}, {private} private, {name}: {}", replies[0]);
+        }
     }
 }

@@ -38,9 +38,9 @@ struct Link {
     /// Devices the user keeps private on this machine (ids, slugs or `vendor/*`, see
     /// `Settings`): nothing about them is sent.
     private: Vec<String>,
-    /// Names this session holds as private though the list does not say so by itself, each with
-    /// the id to say: those a lookup designated as a covered device, or could not judge.
-    designated: std::sync::Mutex<std::collections::HashMap<String, String>>,
+    /// Names this session holds as private though the list does not say so by itself: those a
+    /// lookup designated as a covered device, or could not judge.
+    designated: std::sync::Mutex<std::collections::HashMap<String, Held>>,
     /// What the service publishes for the relayed tools, read once per session at the first
     /// `tools/list`; empty when it could not be read in time.
     published: std::sync::OnceLock<Vec<Value>>,
@@ -50,6 +50,13 @@ struct Link {
 
 /// How long a `tools/list` waits for the service's list before it serves the copy's own.
 const LIST_WAIT: Duration = Duration::from_secs(3);
+
+/// A name this session holds as private: the id to say, and whether a lookup designated it as a
+/// covered device (false: the service could not check it).
+struct Held {
+    id: String,
+    covered: bool,
+}
 
 impl Link {
     fn new(base: &str) -> Self {
@@ -62,8 +69,15 @@ impl Link {
     fn kept_private(&self, index: &DeviceIndex, args: &Value) -> Option<String> {
         private_device(index, &self.private, args).or_else(|| {
             let designated = self.designated.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            designated.get(args.get("device")?.as_str()?).cloned()
+            designated.get(args.get("device")?.as_str()?).map(|held| held.id.clone())
         })
+    }
+
+    /// Whether a call is kept here only because the service could not check the name it gives.
+    fn kept_unchecked(&self, index: &DeviceIndex, args: &Value) -> bool {
+        if private_device(index, &self.private, args).is_some() { return false; }
+        let designated = self.designated.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        args["device"].as_str().and_then(|name| designated.get(name)).is_some_and(|held| !held.covered)
     }
 
     /// The private devices a relayed call to `name` names, each as the call writes it: its
@@ -80,7 +94,14 @@ impl Link {
 
     fn keep_private(&self, name: &str, id: &str) {
         let mut designated = self.designated.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        for key in [name, id] { designated.insert(key.to_string(), id.to_string()); }
+        for key in [name, id] { designated.insert(key.to_string(), Held { id: id.to_string(), covered: true }); }
+    }
+
+    /// Hold `name` as private because the service could not check it; a name already held keeps
+    /// what is known of it.
+    fn keep_unchecked(&self, name: &str) {
+        let mut designated = self.designated.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        designated.entry(name.to_string()).or_insert_with(|| Held { id: name.to_string(), covered: false });
     }
 
     /// The definitions the service publishes for the relayed tools: its list is read on the first
@@ -232,12 +253,11 @@ pub fn serve_with_midi(opts: McpOptions, base: &str, cache: Option<PathBuf>, pri
                         super::catalogue::fetch_designated(&link.client, &wanted, cache, &link.private, &known)
                     }
                     Err(e) => {
-                        // The doubt is private: a catalogue name the list cannot judge, on which the
-                        // service did not answer. A name with spaces is a maker and model, judged by
-                        // the list alone (`covers_declared`).
-                        if !name.contains(char::is_whitespace) && e.downcast_ref::<NoSuchDevice>().is_none()
+                        // The doubt is private: a name the list cannot judge, whatever its form, on
+                        // which the service did not answer.
+                        if e.downcast_ref::<NoSuchDevice>().is_none()
                             && super::catalogue::unjudged(&link.private, &known, name) {
-                            link.keep_private(name, name);
+                            link.keep_unchecked(name);
                         }
                         Err(e)
                     }
@@ -347,6 +367,10 @@ fn call_tool_with(name: &str, args: &Value, opts: &McpOptions, index: &DeviceInd
                     started, nothing asked of the server.\n{}", serde_json::to_string_pretty(&structured).unwrap_or_default()), structured));
             }
             if PRIVATE_REFUSED.contains(&name) {
+                if link.kept_unchecked(index, args) {
+                    return Err(format!("the SyntHub server could not check whether {id} is a device you keep private: {name} is not sent \
+                        to it. A new session asks the server again."));
+                }
                 return Err(format!("{id} is private on this machine: {name} is not sent to the SyntHub server. \
                     To share it, remove it from the private list (osc-bridge privacy shows the settings file)."));
             }
