@@ -125,7 +125,7 @@
   },
   {
     "name": "list_routes",
-    "description": "What a device takes: settings (CC, NRPN, SysEx), commands, triggers, replies, identity, banks and credit. Several meanings: possible_meanings, to_confirm; filter reads their titles.",
+    "description": "What a device takes: settings (CC, NRPN, SysEx), commands, triggers, replies, banks and credit. Several meanings: possible_meanings, to_confirm; filter reads their titles.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -167,9 +167,6 @@
         },
         "credit": {
           "type": "array"
-        },
-        "identity": {
-          "type": "object"
         },
         "programs": {
           "type": "object"
@@ -213,7 +210,7 @@
   },
   {
     "name": "export_device",
-    "description": "Export a driver (OSCQuery, MIDNAM, CSV…) as text, or a link, with credit.",
+    "description": "Export a driver (OSCQuery, MIDNAM, Electra One…) as text, or a link, with credit, for a person who signed in.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -224,12 +221,9 @@
         "format": {
           "type": "string",
           "enum": [
-            "midi-csv",
-            "midi-triggers-csv",
             "electra-one",
             "midnam",
             "oscquery",
-            "midi2-controllers",
             "deluge",
             "knobkraft"
           ]
@@ -286,7 +280,7 @@
   },
   {
     "name": "report_result",
-    "description": "Report how a driver behaved on a real device, per firmware.",
+    "description": "Report how a driver behaved on a real device, per firmware. On database_locked, retry.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -578,7 +572,7 @@
   },
   {
     "name": "share_preset",
-    "description": "Share the user's own sound (never factory, bought or downloaded) under CC BY-SA 4.0: SysEx, settings, MIDI file, or code to capture it.",
+    "description": "Share the user's own sound (never factory, bought or downloaded) under CC BY-SA 4.0: SysEx, settings, MIDI file, or code to capture it. On database_locked, retry.",
     "inputSchema": {
       "type": "object",
       "properties": {
