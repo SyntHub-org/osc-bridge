@@ -11,6 +11,8 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+## [0.30.0] — 2026-12-17
+
 ### Fixed — a name the service could not check stays on the machine, spaces or not
 
 - With devices in the private list, a device name containing spaces that the list cannot judge by itself and that the service
