@@ -489,18 +489,37 @@ pub(crate) fn keep_sheet(cache: &Path, id: &str, sheet: &Value) -> Result<()> {
 }
 
 /// `text`, the driver the service gives for the file kept at `file`, with the `identity` block
-/// the kept file holds when it has none: the service no longer publishes the signs that recognise
+/// the kept file holds when it has none, or with that block under the served values when the
+/// served one only describes the device: the service no longer publishes the signs that recognise
 /// a device, and those received in a sheet stay.
 fn with_kept_identity(file: &Path, text: &str) -> String {
     let kept = std::fs::read_to_string(file).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
     let Some(identity) = kept.and_then(|k| k.get("identity").cloned()) else { return text.to_string() };
     match serde_json::from_str::<Value>(text) {
-        Ok(mut given) if given.is_object() && given.get("identity").is_none() => {
-            given["identity"] = identity;
+        Ok(mut given) if given.is_object() => {
+            let merged = match given.get("identity") {
+                None => identity,
+                Some(served) => match overlaid(identity, served) {
+                    Some(merged) => merged,
+                    None => return text.to_string(),
+                },
+            };
+            given["identity"] = merged;
             serde_json::to_string_pretty(&given).unwrap_or_else(|_| text.to_string())
         }
         _ => text.to_string(),
     }
+}
+
+/// The kept `identity` block with the values of `served`, when the kept block holds signs and
+/// `served` holds descriptive elements alone.
+fn overlaid(mut kept: Value, served: &Value) -> Option<Value> {
+    const SIGNS: [&str; 5] = ["reply", "script", "ports", "usb", "endpoint_name"];
+    const DESCRIPTIVE: [&str; 4] = ["manufacturerId", "family", "member", "device_id"];
+    let served = served.as_object().filter(|s| !s.is_empty() && s.keys().all(|k| DESCRIPTIVE.contains(&k.as_str())))?;
+    let block = kept.as_object_mut().filter(|k| SIGNS.iter().any(|s| k.contains_key(*s)))?;
+    block.extend(served.iter().map(|(k, v)| (k.clone(), v.clone())));
+    Some(kept)
 }
 
 /// `s` as one segment of a URL path: every byte but the unreserved ones (RFC 3986 §2.3) is

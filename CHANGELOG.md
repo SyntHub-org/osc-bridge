@@ -11,6 +11,14 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+### Fixed — a device sheet the service serves without recognition signs loads
+
+- A driver whose `identity` block holds only descriptive elements (`manufacturerId`, `family`, `member`, `device_id`)
+  is loaded: its programs can be recalled and sent. A block with a recognition element (`request`, `to`, `unpack`,
+  `reply_text`, `firmware`) still needs a sign.
+- Such a driver fetched again keeps the signs received before, with the descriptive values served: the device stays
+  recognised offline. A served block with its own signs replaces the kept one.
+
 ## [0.30.0] — 2026-12-17
 
 ### Fixed — a name the service could not check stays on the machine, spaces or not

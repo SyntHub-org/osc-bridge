@@ -145,6 +145,53 @@ fn a_sheet_received_later_replaces_the_signs_kept_before() {
     assert!(!recognises(entry_of(&offline(cache.path(), SYNTH_MAKER), SYNTH), ID));
 }
 
+/// Has the service serve `body` as the driver `ID` and a linked session read it into `cache`;
+/// returns the file kept.
+fn download(cache: &Path, body: &str) -> Value {
+    let published = temp("sheets-published");
+    files(published.path(), &[("example/synth.json", &device05("Example Synth", "/exsynth", body))]);
+    let service = DialogueService::start(Some(published.path().to_path_buf()), |_, _| None);
+    let routes = linked_call(&service.base, cache, &[], &FakeHardware::none(), "list_routes", json!({ "device": ID }));
+    assert!(service.received.lock().unwrap().iter().any(|(_, u, _)| u == "/api/v1/devices/example/synth.json"), "{routes}");
+    serde_json::from_str(&std::fs::read_to_string(cache.join("example/synth.json")).unwrap()).unwrap()
+}
+
+#[test]
+fn a_driver_served_with_descriptive_identity_keeps_the_signs_and_takes_the_served_values() {
+    let cache = temp("sheets");
+    let reply = [240, 126, 0, 6, 2, 0, 33, SYNTH_MAKER, 1, 0, 1, 0];
+    receive(cache.path(), ID, Some(sheet_of(&format!(
+        r#","identity":{{"reply":{reply:?},"family":[1,0],"device_id":{{"default":0}}}}"#
+    ))));
+    let kept = download(cache.path(), r#","identity":{"family":[2,0],"device_id":{"default":5}}"#);
+    let identity = &kept["identity"];
+    assert_eq!(identity["reply"], json!(reply), "{kept}");
+    assert_eq!(identity["family"], json!([2, 0]), "{kept}");
+    assert_eq!(identity["device_id"]["default"], json!(5), "{kept}");
+    let found = offline(cache.path(), SYNTH_MAKER);
+    assert!(recognises(entry_of(&found, SYNTH), ID), "{found}");
+}
+
+#[test]
+fn a_driver_served_with_one_descriptive_element_keeps_the_signs() {
+    let cache = temp("sheets");
+    receive(cache.path(), ID, Some(sheet(SYNTH_MAKER)));
+    let kept = download(cache.path(), r#","identity":{"device_id":{"default":3}}"#);
+    assert_eq!(kept["identity"]["device_id"]["default"], json!(3), "{kept}");
+    let found = offline(cache.path(), SYNTH_MAKER);
+    assert!(recognises(entry_of(&found, SYNTH), ID), "{found}");
+}
+
+#[test]
+fn a_driver_served_with_its_own_signs_replaces_the_kept_identity_block() {
+    let cache = temp("sheets");
+    receive(cache.path(), ID, Some(sheet(SYNTH_MAKER)));
+    let kept = download(cache.path(), &reply_identity(LATER_MAKER));
+    assert_eq!(kept["identity"]["reply"], json!([240, 126, 0, 6, 2, 0, 33, LATER_MAKER, 1, 0, 1, 0]), "{kept}");
+    assert!(recognises(entry_of(&offline(cache.path(), LATER_MAKER), SYNTH), ID));
+    assert!(!recognises(entry_of(&offline(cache.path(), SYNTH_MAKER), SYNTH), ID));
+}
+
 // ---- what is not kept -------------------------------------------------------------------------
 
 fn unusable() -> Vec<(&'static str, &'static str, Option<Value>)> {

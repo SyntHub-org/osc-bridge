@@ -21,7 +21,7 @@ fn an_identity_with_only_usb_ids_loads() {
 
 #[test]
 fn an_identity_with_no_means_is_refused_naming_the_four() {
-    let err = load_identity(r#"{"device_id":{"default":16}}"#).unwrap_err();
+    let err = load_identity(r#"{"request":[240,126,127,6,1,247]}"#).unwrap_err();
     let text = format!("{err:#}");
     for word in ["reply", "script", "ports", "USB"] {
         assert!(text.contains(word), "{word} missing: {text}");

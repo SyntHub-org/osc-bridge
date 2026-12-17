@@ -417,11 +417,13 @@ pub fn check_blocks(dev: &Device) -> Result<()> {
         }
         let signs = !kept_list(&id.reply).is_empty() || kept(&id.script).is_some() || ports
             || !kept_list(&id.usb).is_empty() || kept(&id.endpoint_name).is_some();
-        // A block may name the maker alone: it describes the device and recognises nothing.
-        let maker_alone = kept(&id.manufacturer_id).is_some() && kept(&id.request).is_none() && kept(&id.to).is_none()
-            && kept(&id.unpack).is_none() && kept(&id.reply_text).is_none() && kept(&id.family).is_none()
-            && kept(&id.member).is_none() && kept(&id.device_id).is_none() && kept(&id.firmware).is_none();
-        if !signs && !maker_alone {
+        // A block may hold only the maker and what the programs use (family, member, device
+        // number): it describes the device and recognises nothing.
+        let describes = kept(&id.manufacturer_id).is_some() || kept(&id.family).is_some()
+            || kept(&id.member).is_some() || kept(&id.device_id).is_some();
+        let recognises = kept(&id.request).is_some() || kept(&id.to).is_some() || kept(&id.unpack).is_some()
+            || kept(&id.reply_text).is_some() || kept(&id.firmware).is_some();
+        if !signs && !(describes && !recognises) {
             bail!("identity: a reply, a script, ports, an endpoint name or USB ids");
         }
         let frames: Vec<FrameToken> = kept_list(&id.reply).iter().chain(kept_list(&id.request)).cloned().collect();

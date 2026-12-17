@@ -126,6 +126,94 @@ fn a_full_osc_path_is_the_prefix_then_the_relative_path() {
     assert_eq!(full_osc_path(&dev, "filter/cutoff"), "/test_synth/filter/cutoff", "no leading slash");
 }
 
+// ---- an identity block that recognises nothing -------------------------------
+
+const NO_SIGNS: &str = "identity: a reply, a script, ports, an endpoint name or USB ids";
+
+/// A 0.7 driver whose identity block is `identity`, followed by `rest` of the file.
+fn with_identity_block(identity: &str, rest: &str) -> tempfile::TempDir {
+    let text = format!(r#"{{"$schema":"https://w3id.org/osd/0.7/device.schema.json","device":{{"name":"Box","vendor":"Acme","osc_prefix":"/box"}},"identity":{identity}{rest}}}"#);
+    catalogue(&[("acme/box.json", &text)])
+}
+
+fn dump_of(frame: &str) -> String {
+    format!(r#","programs":{{"dump":{{"kind":"edit_buffer","request":{frame}}}}}"#)
+}
+
+#[test]
+fn a_sheet_whose_identity_holds_only_the_family_and_device_id_its_programs_use_loads() {
+    let programs = dump_of(r#"[240,{"device_id":true},{"identity":"family","index":0},247]"#);
+    let root = with_identity_block(r#"{"family":[81,1],"device_id":{"default":0}}"#, &programs);
+    let dev = load(root.path().join("acme/box.json")).unwrap_or_else(|e| panic!("{e:#}"));
+    let id = dev.identity.as_ref().unwrap();
+    assert_eq!(osc_bridge::device::kept_list(&id.family), &[81u8, 1][..]);
+}
+
+#[test]
+fn an_identity_block_of_descriptive_elements_alone_or_combined_loads() {
+    let elements = [
+        r#""manufacturerId":[125]"#,
+        r#""family":[81,1]"#,
+        r#""member":[2,0]"#,
+        r#""device_id":{"default":0}"#,
+    ];
+    let mut refused = Vec::new();
+    for mask in 1u32..16 {
+        let kept: Vec<&str> = elements.iter().enumerate().filter(|(i, _)| mask & (1 << i) != 0).map(|(_, e)| *e).collect();
+        let block = format!("{{{}}}", kept.join(","));
+        let root = with_identity_block(&block, "");
+        if let Err(e) = load(root.path().join("acme/box.json")) {
+            refused.push(format!("{block}: {e:#}"));
+        }
+    }
+    assert!(refused.is_empty(), "{}", refused.join("\n"));
+}
+
+#[test]
+fn an_identity_block_with_no_element_at_all_is_refused() {
+    let root = with_identity_block("{}", "");
+    refusal(&root, "acme/box.json");
+}
+
+#[test]
+fn an_identity_request_without_any_sign_is_refused() {
+    for block in [
+        r#"{"request":[240,126,127,6,1,247]}"#,
+        r#"{"request":[240,126,127,6,1,247],"family":[81,1],"device_id":{"default":0}}"#,
+        r#"{"request":[240,126,127,6,1,247],"manufacturerId":[125],"member":[2,0]}"#,
+    ] {
+        let root = with_identity_block(block, "");
+        let err = format!("{:#}", refusal(&root, "acme/box.json"));
+        assert!(err.contains(NO_SIGNS), "{block}: {err}");
+    }
+}
+
+#[test]
+fn a_recognition_element_without_any_sign_is_refused_beside_descriptive_elements() {
+    for element in [
+        r#""to":"every_port""#,
+        r#""unpack":"lsb_8to7""#,
+        r#""reply_text":"Box""#,
+        r#""firmware":{"decode":"ascii","at":[0]}"#,
+    ] {
+        for descriptive in [r#""family":[81,1],"device_id":{"default":0}"#, r#""manufacturerId":[125],"member":[2,0]"#] {
+            let block = format!("{{{descriptive},{element}}}");
+            let root = with_identity_block(&block, "");
+            refusal(&root, "acme/box.json");
+        }
+    }
+}
+
+#[test]
+fn programs_that_use_the_device_id_need_identity_device_id() {
+    let programs = dump_of(r#"[240,{"device_id":true},247]"#);
+    for block in [r#"{"family":[81,1]}"#, r#"{"manufacturerId":[125]}"#, r#"{"member":[2,0]}"#] {
+        let root = with_identity_block(block, &programs);
+        let err = format!("{:#}", refusal(&root, "acme/box.json"));
+        assert!(err.contains("give identity.device_id"), "{block}: {err}");
+    }
+}
+
 // ---- no driver type of its own ----------------------------------------------
 
 #[test]
