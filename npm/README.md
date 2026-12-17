@@ -60,9 +60,9 @@ Add to your MCP client config (e.g. Claude Desktop
 
 The local tools — `list_devices`, `get_device_docs`, `list_routes`, `export_device`,
 `send`, `get_status`, `add_link`, `remove_link`, `list_links`, `detect_hardware`,
-`backup_presets`, `restore_presets`, `install_export`, `list_roles`, `set_by_role`, `get_by_role` — plus
+`backup_presets`, `restore_presets`, `install_export`, `list_roles`, `list_controls`, `set_by_role`, `get_by_role` — plus
 the server's (reports, trust, contributions, shared presets, sounds taken from the synth), so the model can search
-the SyntHub catalogue, read a device's OSC surface, and drive your devices.
+the SyntHub catalogue, read a device's OSC surface (its routes take a filter word and a limit per list), and drive your devices.
 
 It's both a **MIDI MCP** (hardware synths over MIDI/SysEx) and an **OSC MCP**
 (DAWs and live-coding environments over OSC).

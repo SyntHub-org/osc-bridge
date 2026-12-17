@@ -168,7 +168,7 @@ fn driver_wanted(req: &Value) -> Option<&str> {
     if req["method"] != "tools/call" { return None; }
     let (name, args) = (req["params"]["name"].as_str()?, &req["params"]["arguments"]);
     match name {
-        "get_device_docs" | "list_routes" | "export_device" | "list_roles" | "set_by_role" | "get_by_role" => args["device"].as_str(),
+        "get_device_docs" | "list_routes" | "list_controls" | "export_device" | "list_roles" | "set_by_role" | "get_by_role" => args["device"].as_str(),
         n if FORWARDED_TOOLS.contains(&n) => args["device"].as_str(),
         _ => None,
     }
@@ -441,8 +441,17 @@ fn ask_agreement(name: &str, named: &[String], args: &Value) -> String {
 /// has no route, the device is not private and the service gives a note; None otherwise, an
 /// error of the service or a server out of reach included.
 fn routes_note(link: &Link, index: &DeviceIndex, args: &Value, local: &Value) -> Option<Value> {
+    // A filter or a limit hides no route from this count: what is kept back is in `remaining`,
+    // and a filtered answer says nothing of the driver, which is read again without it.
+    let unfiltered;
+    let whole = if args.get("filter").and_then(Value::as_str).is_some_and(|f| !f.trim().is_empty()) {
+        unfiltered = crate::mcp::catalogue_tool("list_routes", &json!({ "device": device_arg(args).ok()? }), index, &|_| None)?.ok()?;
+        &unfiltered
+    } else {
+        local
+    };
     let bare = ["commands", "cc_params", "params", "triggers"].iter()
-        .all(|list| local["structuredContent"][list].as_array().is_some_and(Vec::is_empty));
+        .all(|list| whole["structuredContent"][list].as_array().is_some_and(Vec::is_empty));
     if !bare || link.kept_private(index, args).is_some() { return None; }
     let id = &index.find(device_arg(args).ok()?)?.id;
     link.forward("list_routes", &json!({ "device": id })).ok()

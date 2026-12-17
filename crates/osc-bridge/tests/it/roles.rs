@@ -475,3 +475,110 @@ fn get_by_role_of_an_unknown_role_names_it_with_the_nearest_roles() {
     assert_eq!(r["structuredContent"]["nearest"][0], "filter/cutoff");
     assert!(bridge.received().is_empty());
 }
+
+// ---- a role as list_controls gives it ------------------------------------------------
+
+/// The role `list_controls` gives the control at `address` of `device`.
+fn role_of(root: &tempfile::TempDir, target: SocketAddr, device: &str, address: &str) -> String {
+    let r = call(root, target, "list_controls", json!({"device": device}));
+    let controls = r["structuredContent"]["controls"].as_array().unwrap_or_else(|| panic!("no controls in {r}"));
+    let found = controls.iter().find(|c| c["command"]["address"] == address).unwrap_or_else(|| panic!("{address} in {r}"));
+    found["role"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn set_by_role_takes_the_role_list_controls_gives_as_it_is() {
+    let root = catalogue();
+    for (path, address) in [("/Filter/Cutoff", "/acme/filter/cutoff"),
+                            ("/Filter/Envelope/AttackTime", "/acme/fenv/attack"),
+                            ("/Oscillator/2/Pitch", "/acme/vco2/pitch")] {
+        let bridge = FakeBridge::start(&[]);
+        let role = role_of(&root, bridge.addr, "acme/synth", address);
+        assert_eq!(role, path);
+        let r = call(&root, bridge.addr, "set_by_role", json!({"device": "acme/synth", "role": role, "value": 1.0}));
+        assert!(!is_error(&r), "{role}: {r}");
+        assert_eq!(one_int(&bridge.received(), address), 127, "{role}");
+    }
+}
+
+#[test]
+fn set_by_role_takes_a_role_that_holds_an_extension_as_list_controls_gives_it() {
+    let driver = driver06("Ext", "Acme", "/ext", &[
+        cc("/wobble", 20, 1, &["filter"], "x-acme-wobble", r#""range":[0,127],"#),
+    ], "");
+    let root = temp("roles-extension");
+    files(root.path(), &[("acme/ext.json", &driver)]);
+    let bridge = FakeBridge::start(&[]);
+    let role = role_of(&root, bridge.addr, "acme/ext", "/ext/wobble");
+    let r = call(&root, bridge.addr, "set_by_role", json!({"device": "acme/ext", "role": role, "value": 1.0}));
+    assert!(!is_error(&r), "{role}: {r}");
+    assert_eq!(one_int(&bridge.received(), "/ext/wobble"), 127);
+}
+
+#[test]
+fn a_role_as_list_controls_gives_it_names_the_same_control_as_its_list_roles_form() {
+    let root = catalogue();
+    let bridge = FakeBridge::start(&[]);
+    let listed = call(&root, bridge.addr, "list_roles", json!({"device": "acme/synth"}));
+    for control in listed["structuredContent"]["roles"].as_array().unwrap() {
+        let address = control["address"].as_str().unwrap();
+        let role = role_of(&root, bridge.addr, "acme/synth", address);
+        assert_ne!(role, control["role"].as_str().unwrap());
+        let by_path = call(&root, bridge.addr, "set_by_role", json!({"device": "acme/synth", "role": role, "value": 0.5}));
+        let by_listed = call(&root, bridge.addr, "set_by_role", json!({"device": "acme/synth", "role": control["role"], "value": 0.5}));
+        assert_eq!(is_error(&by_path), is_error(&by_listed), "{role}: {by_path} / {by_listed}");
+    }
+}
+
+#[test]
+fn set_by_role_refuses_a_sysex_control_asked_by_the_role_list_controls_gives() {
+    let root = catalogue();
+    let bridge = FakeBridge::start(&[]);
+    let role = role_of(&root, bridge.addr, "acme/synth", "/acme/out/pan");
+    let r = call(&root, bridge.addr, "set_by_role", json!({"device": "acme/synth", "role": role, "value": 0.5}));
+    assert!(is_error(&r), "{r}");
+    assert!(text(&r).contains("restore_presets") && text(&r).contains("confirm_overwrite"), "{}", text(&r));
+    assert!(bridge.received().is_empty());
+}
+
+#[test]
+fn get_by_role_reads_the_control_asked_by_the_role_list_controls_gives() {
+    let root = ways_driver();
+    let bridge = FakeBridge::start(&[("/ways/param/get", "/ways/level", 50)]);
+    let role = role_of(&root, bridge.addr, "acme/ways", "/ways/level");
+    assert_eq!(role, "/Filter/Resonance");
+    let r = call(&root, bridge.addr, "get_by_role", json!({"device": "acme/ways", "role": role}));
+    assert!(!is_error(&r), "{r}");
+    assert_eq!(r["structuredContent"]["value"], 0.25, "{r}");
+    assert_eq!(r["structuredContent"]["address"], "/ways/level", "{r}");
+}
+
+#[test]
+fn get_by_role_of_a_control_not_read_back_says_so_when_asked_by_the_role_list_controls_gives() {
+    let root = catalogue();
+    let bridge = FakeBridge::start(&[]);
+    let role = role_of(&root, bridge.addr, "acme/synth", "/acme/filter/cutoff");
+    let r = call(&root, bridge.addr, "get_by_role", json!({"device": "acme/synth", "role": role}));
+    assert!(is_error(&r), "{r}");
+    assert!(text(&r).contains("does not report"), "{}", text(&r));
+    assert!(bridge.received().is_empty());
+}
+
+#[test]
+fn a_role_two_controls_carry_is_refused_naming_both_addresses_when_asked_by_the_role_list_controls_gives() {
+    let twice = driver06("Twice", "Acme", "/twice", &[
+        cc("/a/cut", 74, 1, &["filter"], "cutoff", r#""range":[0,127],"#),
+        cc("/b/cut", 75, 2, &["filter"], "cutoff", r#""range":[0,127],"#),
+    ], "");
+    let root = temp("roles-twice-path");
+    files(root.path(), &[("acme/twice.json", &twice)]);
+    let bridge = FakeBridge::start(&[]);
+    let role = role_of(&root, bridge.addr, "acme/twice", "/twice/a/cut");
+    let s = call(&root, bridge.addr, "set_by_role", json!({"device": "acme/twice", "role": role, "value": 0.5}));
+    let g = call(&root, bridge.addr, "get_by_role", json!({"device": "acme/twice", "role": role}));
+    for r in [s, g] {
+        assert!(is_error(&r), "{r}");
+        assert!(text(&r).contains("/twice/a/cut") && text(&r).contains("/twice/b/cut"), "{}", text(&r));
+    }
+    assert!(bridge.received().is_empty());
+}

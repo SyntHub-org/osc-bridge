@@ -115,12 +115,21 @@
     },
     {
       "name": "list_routes",
-      "description": "Return the OSC routes a device exposes: declarative commands (OSC paths it accepts), cc/nrpn params, sysex params, named note triggers (drum sounds), and reply patterns. Each param carries its 'ways' as OSD 0.7 writes them. A cc/nrpn param whose message may mean several things also carries 'possible_meanings', each to be confirmed: a value sent to its address goes by the ways of the control, within its 'range' (outside it, nothing is sent and the answer is a fault); the 'ways' and 'range' of a meaning inform, no send follows them, and a meaning whose ways do not contain those of the control is not reached by this address. Use this to discover what a device can do.",
+      "description": "Return the OSC routes a device exposes: declarative commands (OSC paths it accepts), cc/nrpn params, sysex params, named note triggers (drum sounds), and reply patterns. `filter` keeps the routes carrying a word and `limit` bounds each list; `remaining` counts what was not given. Each param carries its 'ways' as OSD 0.7 writes them. A cc/nrpn param whose message may mean several things also carries 'possible_meanings', each to be confirmed: a value sent to its address goes by the ways of the control, within its 'range' (outside it, nothing is sent and the answer is a fault); the 'ways' and 'range' of a meaning inform, no send follows them, and a meaning whose ways do not contain those of the control is not reached by this address. Use this to discover what a device can do.",
       "inputSchema": {
         "properties": {
           "device": {
             "description": "The device: a catalogue id or OSC prefix, e.g. 'minilab3'.",
             "type": "string"
+          },
+          "filter": {
+            "description": "Keep the routes that carry this text, case-insensitive: a command by its address and argument names, a setting by its address, title, description, value description and possible meanings, a trigger by its address, sound and section.",
+            "type": "string"
+          },
+          "limit": {
+            "description": "Most routes per list. With a filter and no limit, each list gives at most 5.",
+            "minimum": 1,
+            "type": "integer"
           }
         },
         "required": [
@@ -207,6 +216,22 @@
       }
     },
     {
+      "name": "list_controls",
+      "description": "A device's controls by role (/Filter/Cutoff), most important first: priority, range, how to command each, with the credit of its driver. The role is passed as it is to set_by_role and get_by_role. A driver without roles gives an empty list.",
+      "inputSchema": {
+        "properties": {
+          "device": {
+            "description": "The device: a catalogue id or OSC prefix, e.g. 'korg/minilogue'.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device"
+        ],
+        "type": "object"
+      }
+    },
+    {
       "name": "set_by_role",
       "description": "Set a control by its role (e.g. filter/cutoff) without knowing its address or numbers. value is from 0 to 1 on the range of the role; osc-bridge scales it on the range and steps of this driver. Sent like `send`. A role whose control writes the device's memory is refused: restore_presets (confirm_overwrite) does that.",
       "inputSchema": {
@@ -216,7 +241,7 @@
             "type": "string"
           },
           "role": {
-            "description": "The role as listed by list_roles, e.g. filter/cutoff.",
+            "description": "The role as listed by list_roles (filter/cutoff) or list_controls (/Filter/Cutoff).",
             "type": "string"
           },
           "target": {
@@ -246,7 +271,7 @@
             "type": "string"
           },
           "role": {
-            "description": "The role as listed by list_roles.",
+            "description": "The role as listed by list_roles or list_controls.",
             "type": "string"
           },
           "target": {
@@ -489,7 +514,9 @@
           },
           "consent_ports": {
             "description": "Ports (a part of the name, or the exact out_port index) that receive every maker request, the held back ones too. Ask the person first and pass a port only with their explicit agreement for that port: a request meant for another maker's device may overwrite its memory. A fragment naming several ports or none is refused, and nothing is sent.",
-            "items": { "type": "string" },
+            "items": {
+              "type": "string"
+            },
             "type": "array"
           }
         },

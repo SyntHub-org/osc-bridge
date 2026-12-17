@@ -122,12 +122,12 @@ fn device_index_builds_from_a_folder_of_drivers() {
 fn tools_list_has_the_local_tools_including_the_three_link_tools() {
     let t = tools_list(&test_opts());
     let arr = t.get("tools").unwrap().as_array().unwrap();
-    assert_eq!(arr.len(), 16);
+    assert_eq!(arr.len(), 17);
     let names: Vec<&str> = arr.iter().map(|t| t.get("name").unwrap().as_str().unwrap()).collect();
     for expected in ["list_devices", "get_device_docs", "list_routes", "export_device", "send", "get_status",
                      "detect_hardware", "backup_presets", "restore_presets",
                      "add_link", "remove_link", "list_links",
-                     "list_roles", "set_by_role", "get_by_role", "install_export"] {
+                     "list_roles", "set_by_role", "get_by_role", "install_export", "list_controls"] {
         assert!(names.contains(&expected), "tool {expected} missing");
     }
 }
@@ -525,7 +525,7 @@ fn the_local_tools_that_name_a_device_take_device_and_no_slug() {
 fn a_call_that_passes_slug_is_refused_with_an_error_naming_device_before_any_device_is_read() {
     let idx = fixtures();
     let opts = test_opts();
-    let tools = ["get_device_docs", "list_routes", "export_device", "list_roles", "get_by_role", "set_by_role"];
+    let tools = ["get_device_docs", "list_routes", "list_controls", "export_device", "list_roles", "get_by_role", "set_by_role"];
     for tool in tools {
         for args in [json!({"slug": "minilogue", "format": "midnam"}), json!({"slug": "minilogue", "device": "minilogue", "format": "midnam"})] {
             let err = call_tool(tool, &args, &opts, &idx).unwrap_err();
@@ -1033,7 +1033,7 @@ fn the_service_answers_for_the_minilab_3_and_the_bcr_32_of_the_bench_capture_are
 }
 
 #[test]
-fn the_local_answer_takes_what_the_service_knows_as_values_and_serves_the_16_tools_alone() {
+fn the_local_answer_takes_what_the_service_knows_as_values_and_serves_the_local_tools_alone() {
     let idx = fixtures();
     let status = |id: &str| (id == "korg/minilogue").then(|| "confirmed".to_string());
     let private = |id: &str| id == "korg/minilogue";
@@ -1061,11 +1061,11 @@ fn the_local_answer_takes_what_the_service_knows_as_values_and_serves_the_16_too
 }
 
 #[test]
-fn the_local_server_offers_the_16_local_tools_whether_or_not_the_copy_is_linked() {
-    assert_eq!(tool_names(&test_opts()).len(), 16);
+fn the_local_server_offers_the_17_local_tools_whether_or_not_the_copy_is_linked() {
+    assert_eq!(tool_names(&test_opts()).len(), 17);
     let schemas = local_tool_schemas();
     let named: Vec<&str> = schemas["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(named.len(), 16);
+    assert_eq!(named.len(), 17);
     assert!(tool_names(&test_opts()).iter().all(|n| named.contains(n)), "{named:?}");
     assert!(["take_sound", "load_preset", "get_trust", "report_result"].iter().all(|n| !named.contains(n)));
 }

@@ -17,7 +17,7 @@
 //!  - `detect_hardware`, `backup_presets`, `restore_presets` — the MIDI
 //!    ports of the machine the server runs on
 //!
-//! These are the 16 local tools, answered with no service (`call_local`, which takes what a
+//! These are the 17 local tools, answered with no service (`call_local`, which takes what a
 //! service knows as values: `Known`). The tools of the service — the reports, the
 //! contributions, the shared presets, `take_sound`, `load_preset` — belong to the link, which
 //! wraps this server: it answers its own tools first and hands every other request to the
@@ -262,7 +262,7 @@ pub fn serve(opts: McpOptions, input: impl BufRead, out: impl Write) -> Result<(
 }
 
 /// One local MCP session: a JSON-RPC message per line of `input`, each reply a line of `out`,
-/// answered by the 16 local tools over the drivers of `opts.devices_dir`. The tools that reach
+/// answered by the 17 local tools over the drivers of `opts.devices_dir`. The tools that reach
 /// the MIDI system take it from `open`.
 pub fn serve_with_midi(opts: McpOptions, input: impl BufRead, out: impl Write, open: crate::midi_port::Opener) -> Result<()> {
     let root = opts.devices_dir.clone().unwrap_or_default();
@@ -369,7 +369,7 @@ fn tools_list(_opts: &McpOptions) -> Value {
     local_tool_schemas()
 }
 
-/// The schema of the 16 local tools. The tools of the service are the link's
+/// The schema of the 17 local tools. The tools of the service are the link's
 /// (`linked_tool_schemas` of the link).
 pub fn local_tool_schemas() -> Value {
     json!({
@@ -447,11 +447,13 @@ pub fn local_tool_schemas() -> Value {
             },
             {
                 "name": "list_routes",
-                "description": "Return the OSC routes a device exposes: declarative commands (OSC paths it accepts), cc/nrpn params, sysex params, named note triggers (drum sounds), and reply patterns. Each param carries its 'ways' as OSD 0.7 writes them. A cc/nrpn param whose message may mean several things also carries 'possible_meanings', each to be confirmed: a value sent to its address goes by the ways of the control, within its 'range' (outside it, nothing is sent and the answer is a fault); the 'ways' and 'range' of a meaning inform, no send follows them, and a meaning whose ways do not contain those of the control is not reached by this address. Use this to discover what a device can do.",
+                "description": "Return the OSC routes a device exposes: declarative commands (OSC paths it accepts), cc/nrpn params, sysex params, named note triggers (drum sounds), and reply patterns. `filter` keeps the routes carrying a word and `limit` bounds each list; `remaining` counts what was not given. Each param carries its 'ways' as OSD 0.7 writes them. A cc/nrpn param whose message may mean several things also carries 'possible_meanings', each to be confirmed: a value sent to its address goes by the ways of the control, within its 'range' (outside it, nothing is sent and the answer is a fault); the 'ways' and 'range' of a meaning inform, no send follows them, and a meaning whose ways do not contain those of the control is not reached by this address. Use this to discover what a device can do.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "device": { "type": "string", "description": "The device: a catalogue id or OSC prefix, e.g. 'minilab3'." }
+                        "device": { "type": "string", "description": "The device: a catalogue id or OSC prefix, e.g. 'minilab3'." },
+                        "filter": { "type": "string", "description": "Keep the routes that carry this text, case-insensitive: a command by its address and argument names, a setting by its address, title, description, value description and possible meanings, a trigger by its address, sound and section." },
+                        "limit": { "type": "integer", "minimum": 1, "description": "Most routes per list. With a filter and no limit, each list gives at most 5." }
                     },
                     "required": ["device"]
                 },
@@ -486,6 +488,10 @@ pub fn local_tool_schemas() -> Value {
                             "type": "array",
                             "description": "Reply patterns the device emits back onto the OSC surface.",
                             "items": { "type": "object" }
+                        },
+                        "remaining": {
+                            "type": "object",
+                            "description": "For commands, cc_params, params and triggers: how many routes kept by the filter are not given."
                         }
                     },
                     "required": ["device", "osc_prefix", "commands", "cc_params", "params", "triggers", "replies"]
@@ -643,13 +649,43 @@ pub fn local_tool_schemas() -> Value {
                 }
             },
             {
+                "name": "list_controls",
+                "description": "A device's controls by role (/Filter/Cutoff), most important first: priority, range, how to command each, with the credit of its driver. The role is passed as it is to set_by_role and get_by_role. A driver without roles gives an empty list.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "device": { "type": "string", "description": "The device: a catalogue id or OSC prefix, e.g. 'korg/minilogue'." }
+                    },
+                    "required": ["device"]
+                },
+                "outputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "device": { "type": "string", "description": "Driver id." },
+                        "controls": {
+                            "type": "array",
+                            "description": "Each with role, range and command (address, and the ways and channel the driver writes), and title and priority when the driver writes them.",
+                            "items": { "type": "object" }
+                        },
+                        "credit": { "type": "array", "description": "The sources of the driver and their licence.", "items": { "type": "object" } }
+                    },
+                    "required": ["device", "controls"]
+                },
+                "annotations": {
+                    "title": "List device controls",
+                    "readOnlyHint": true,
+                    "idempotentHint": true,
+                    "openWorldHint": false
+                }
+            },
+            {
                 "name": "set_by_role",
                 "description": "Set a control by its role (e.g. filter/cutoff) without knowing its address or numbers. value is from 0 to 1 on the range of the role; osc-bridge scales it on the range and steps of this driver. Sent like `send`. A role whose control writes the device's memory is refused: restore_presets (confirm_overwrite) does that.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "device": { "type": "string", "description": "Driver id (see list_devices)." },
-                        "role": { "type": "string", "description": "The role as listed by list_roles, e.g. filter/cutoff." },
+                        "role": { "type": "string", "description": "The role as listed by list_roles (filter/cutoff) or list_controls (/Filter/Cutoff)." },
                         "value": { "type": "number", "description": "From 0 to 1 on the range of the role." },
                         "target": { "type": "string", "description": "Optional override host:port. Defaults to MCP server's --default-target." }
                     },
@@ -682,7 +718,7 @@ pub fn local_tool_schemas() -> Value {
                     "type": "object",
                     "properties": {
                         "device": { "type": "string", "description": "Driver id (see list_devices)." },
-                        "role": { "type": "string", "description": "The role as listed by list_roles." },
+                        "role": { "type": "string", "description": "The role as listed by list_roles or list_controls." },
                         "target": { "type": "string", "description": "Optional override host:port. Defaults to MCP server's --default-target." }
                     },
                     "required": ["device", "role"]
@@ -950,11 +986,11 @@ fn link_tool_output() -> Value {
     })
 }
 
-/// The 16 tools the local server answers.
+/// The 17 tools the local server answers.
 pub fn tool_names(_opts: &McpOptions) -> Vec<&'static str> {
     vec!["list_devices", "get_device_docs", "list_routes", "export_device", "send", "get_status",
          "add_link", "remove_link", "list_links", "detect_hardware", "backup_presets", "restore_presets", "install_export",
-         "list_roles", "set_by_role", "get_by_role"]
+         "list_roles", "list_controls", "set_by_role", "get_by_role"]
 }
 
 /// What the service knows, given to the local answer as values: the trust of every reported
@@ -970,7 +1006,7 @@ pub struct Known<'a> {
     pub private: &'a dyn Fn(&str) -> bool,
 }
 
-/// The local answer to one call of the 16 local tools, with what the service knows given as values;
+/// The local answer to one call of the 17 local tools, with what the service knows given as values;
 /// any other tool is unknown to it.
 pub fn call_local(name: &str, args: &Value, opts: &McpOptions, index: &DeviceIndex,
                          open: crate::midi_port::Opener, known: &Known) -> Result<Value, String> {
@@ -992,6 +1028,7 @@ pub fn call_local(name: &str, args: &Value, opts: &McpOptions, index: &DeviceInd
             }
             send_osc_message(addr, &osc_args, target)
         }
+        "list_controls" => roles::list_controls(index, args),
         "list_roles" => roles::list_roles(index, args),
         "set_by_role" | "get_by_role" => {
             let target = match args.get("target").and_then(Value::as_str) {
@@ -1081,7 +1118,7 @@ pub fn catalogue_tool(name: &str, args: &Value, index: &DeviceIndex, status: &dy
     Some(match name {
         "list_devices" => list_devices(index, &DeviceFilter::from_args(args), status),
         "get_device_docs" => device_arg(args).and_then(|d| get_device_docs(index, d)),
-        "list_routes" => device_arg(args).and_then(|d| list_routes(index, d)),
+        "list_routes" => device_arg(args).and_then(|d| list_routes_asked(index, d, args)),
         "export_device" => export_device(index, args),
         _ => return None,
     })
@@ -1867,7 +1904,41 @@ fn without_notes(value: &Value) -> Value {
     }
 }
 
+/// Most routes each list of `list_routes` gives when a filter comes without a limit.
+const FILTERED_LIMIT: usize = 5;
+
+/// The `filter` of a `list_routes` call, trimmed and lower case; none when empty.
+fn routes_filter(args: &Value) -> Option<String> {
+    args.get("filter").and_then(Value::as_str).map(|f| f.trim().to_lowercase()).filter(|f| !f.is_empty())
+}
+
+fn routes_limit(args: &Value) -> Result<Option<usize>, String> {
+    match args.get("limit") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => match v.as_u64() {
+            Some(n) if n >= 1 => Ok(Some(usize::try_from(n).unwrap_or(usize::MAX))),
+            _ => Err(format!("`limit` must be a whole number of 1 or more, not {v}")),
+        },
+    }
+}
+
+/// The text a filter looks in for a setting, as `osd` writes its entry.
+fn setting_text(entry: &Value) -> String {
+    let meanings = entry["possible_meanings"].as_array().into_iter().flatten().map(|m| &m["title"]);
+    ["osc", "title", "description", "value_description"].iter().map(|k| &entry[*k]).chain(meanings)
+        .filter_map(Value::as_str).collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+/// `list_routes` with no argument but the device: every route of the driver.
+#[cfg(test)]
 fn list_routes(index: &DeviceIndex, slug: &str) -> Result<Value, String> {
+    list_routes_asked(index, slug, &Value::Null)
+}
+
+/// `list_routes` of one device, `filter` and `limit` read in the arguments of the call.
+fn list_routes_asked(index: &DeviceIndex, slug: &str, args: &Value) -> Result<Value, String> {
+    let limit = routes_limit(args)?;
+    let filter = routes_filter(args);
     let dev = load_device_by_slug(index, slug)?;
     let prefix = dev.device.osc_prefix.clone();
     let mut cmds: Vec<Value> = Vec::new();
@@ -1934,6 +2005,30 @@ fn list_routes(index: &DeviceIndex, slug: &str) -> Result<Value, String> {
         "requires": crate::device::kept_list(&p.requires),
         "dump": crate::device::kept(&p.dump).map(|d| crate::device::dump_kind_name(d.kind)),
     }));
+    let texts: [Vec<String>; 4] = [
+        dev.commands.iter().flatten().map(|c| {
+            let mut text = vec![crate::device::address_text(&c.osc)];
+            text.extend(c.args.iter().flatten().map(|a| a.name.clone()));
+            text.join(" ").to_lowercase()
+        }).collect(),
+        written["cc_params"]["entries"].as_array().into_iter().flatten().map(setting_text).collect(),
+        written["params"]["entries"].as_array().into_iter().flatten().map(setting_text).collect(),
+        dev.triggers.iter().flat_map(|t| &t.entries).map(|e| {
+            format!("{} {} {}", e.osc, e.sound, e.section.as_deref().unwrap_or_default()).to_lowercase()
+        }).collect(),
+    ];
+    let most = limit.or(filter.as_ref().map(|_| FILTERED_LIMIT)).unwrap_or(usize::MAX);
+    let mut remaining = serde_json::Map::new();
+    let mut lists = [cmds, cc_params, params, triggers];
+    for ((name, list), texts) in ["commands", "cc_params", "params", "triggers"].iter().zip(&mut lists).zip(&texts) {
+        let mut kept: Vec<Value> = std::mem::take(list).into_iter().zip(texts)
+            .filter(|(_, text)| filter.as_ref().is_none_or(|f| text.contains(f.as_str())))
+            .map(|(route, _)| route).collect();
+        remaining.insert(name.to_string(), json!(kept.len().saturating_sub(most)));
+        kept.truncate(most);
+        *list = kept;
+    }
+    let [cmds, cc_params, params, triggers] = lists;
     let payload = json!({
         "device": dev.device.name,
         "vendor": dev.device.vendor.clone().unwrap_or_default(),
@@ -1946,6 +2041,7 @@ fn list_routes(index: &DeviceIndex, slug: &str) -> Result<Value, String> {
         "params": params,
         "triggers": triggers,
         "replies": replies,
+        "remaining": remaining,
     });
     let text = serde_json::to_string_pretty(&payload).unwrap_or_default();
     Ok(content_structured(&text, payload))

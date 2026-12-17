@@ -12,3 +12,4 @@ mod npm_publication;
 mod registry_publication;
 mod service_tools_command;
 mod service_tools_drift;
+mod service_tools_local_forms;

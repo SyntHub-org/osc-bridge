@@ -1,6 +1,6 @@
-//! The tools that set and read a control by its role (`filter/cutoff`): `list_roles`,
-//! `set_by_role`, `get_by_role`. A role is the OSD path of a control; it resolves to the control's
-//! address through `osd`, and the value an agent gives, from 0 to 1, is scaled on the range and
+//! The tools that list, set and read a control by its role: `list_roles`, `list_controls`,
+//! `set_by_role`, `get_by_role`. A role is named by its text in `list_roles` (`filter/cutoff`) or by
+//! the `paramPath` `osd` gives it (`/Filter/Cutoff`); it resolves to the control's address, and the value an agent gives, from 0 to 1, is scaled on the range and
 //! steps `osd` gives for that control of that driver.
 
 use super::{content_structured, send_osc_message, DeviceIndex, SEND_ANSWER_GUARD};
@@ -10,6 +10,8 @@ use std::net::{SocketAddr, UdpSocket};
 /// One control that carries a role, as `osd` reads it.
 struct Control {
     role: String,
+    /// The `paramPath` of the role, as `list_controls` gives it.
+    path: String,
     address: String,
     range: [i64; 2],
     default: Option<i64>,
@@ -51,27 +53,42 @@ fn role_text(r: &osd::Role) -> String {
     out.join("/")
 }
 
+/// The `paramPath` of the role of each control of `cc_params`, then `params`, by the JSON pointer of
+/// the control. The role of a possible meaning is not one.
+fn control_paths(dev: &osd::Device) -> Vec<(String, String)> {
+    osd::roles(&osd::Descriptor::Device(Box::new(dev.clone()))).into_iter()
+        .filter(|r| (r.pointer.starts_with("/cc_params/") || r.pointer.starts_with("/params/"))
+            && !r.pointer.contains("/possible_meanings/"))
+        .map(|r| (r.pointer.trim_end_matches("/role").to_string(), r.param_path))
+        .collect()
+}
+
 /// Every control of the driver that carries a role, most important first (priority 1 is the most
 /// important; a control without priority comes last; equal priorities keep the driver's order).
 fn controls(dev: &osd::Device) -> Vec<Control> {
     let prefix = &dev.device.osc_prefix;
     let mut out = Vec::new();
-    for e in dev.cc_params.iter().flat_map(|t| &t.entries) {
+    let paths = control_paths(dev);
+    let path_of = |table: &str, n: usize| {
+        let pointer = format!("/{table}/entries/{n}");
+        paths.iter().find(|(p, _)| *p == pointer).map(|(_, path)| path.clone()).unwrap_or_default()
+    };
+    for (n, e) in dev.cc_params.iter().flat_map(|t| t.entries.iter().enumerate()) {
         let Some(role) = &e.role else { continue };
         out.push(Control {
-            role: role_text(role), address: format!("{prefix}{}", e.osc), range: e.reference_scale(),
+            role: role_text(role), path: path_of("cc_params", n), address: format!("{prefix}{}", e.osc), range: e.reference_scale(),
             default: e.default, step_count: e.step_count, priority: e.priority.unwrap_or(u8::MAX),
             sysex: false, read_way: None, reads: false,
         });
     }
     if let Some(t) = &dev.params {
-        for e in &t.entries {
+        for (n, e) in t.entries.iter().enumerate() {
             let Some(role) = &e.role else { continue };
             let address = format!("{prefix}{}", e.osc);
             let reads = t.get_frame.as_ref().is_some_and(|f| !f.is_empty())
                 && dev.replies.iter().flatten().any(|r| crate::device::address_text(&r.emit_osc) == address);
             out.push(Control {
-                role: role_text(role), address, range: e.reference_scale(),
+                role: role_text(role), path: path_of("params", n), address, range: e.reference_scale(),
                 default: e.default, step_count: e.step_count, priority: e.priority.unwrap_or(u8::MAX),
                 sysex: true,
                 read_way: crate::device::sendable_way(&e.ways, &["sysex"]).ok().map(|way| ReadWay {
@@ -91,6 +108,45 @@ fn device_controls(index: &DeviceIndex, args: &Value) -> Result<(String, String,
     let entry = index.driver(wanted, || format!("no driver '{wanted}' (see list_devices)"))?;
     let dev = crate::device::load(&entry.path).map_err(|e| format!("load {}: {e}", entry.path.display()))?;
     Ok((entry.id.clone(), dev.device.osc_prefix.clone(), controls(&dev)))
+}
+
+/// The controls of a device by role, in the form of the service's `list_controls`.
+pub(super) fn list_controls(index: &DeviceIndex, args: &Value) -> Result<Value, String> {
+    let wanted = super::device_arg(args)?;
+    let entry = index.driver(wanted, || format!("no driver '{wanted}' (see list_devices)"))?;
+    let dev = crate::device::load(&entry.path).map_err(|e| format!("load {}: {e}", entry.path.display()))?;
+    // The credit of the MIDI taken from other drivers stands beside the driver's own.
+    let mut credited = dev.clone();
+    if let Some(shared) = &dev.midi_of_sources {
+        credited.sources.get_or_insert_with(Vec::new).extend(shared.iter().cloned());
+    }
+    let written: Value = serde_json::from_str(&osd::write(&osd::Descriptor::Device(Box::new(credited))))
+        .map_err(|e| format!("{wanted}: {e}"))?;
+    let prefix = &dev.device.osc_prefix;
+    let mut controls: Vec<Value> = control_paths(&dev).into_iter().filter_map(|(pointer, role)| {
+        let control = written.pointer(&pointer)?;
+        let n: usize = pointer.rsplit('/').next()?.parse().ok()?;
+        let range = if pointer.starts_with("/cc_params/") {
+            dev.cc_params.as_ref()?.entries.get(n)?.reference_scale()
+        } else {
+            dev.params.as_ref()?.entries.get(n)?.reference_scale()
+        };
+        let mut out = json!({ "role": role, "range": range });
+        for key in ["title", "priority"] {
+            if let Some(v) = control.get(key).filter(|v| !v.is_null()) { out[key] = v.clone(); }
+        }
+        let mut command = json!({ "address": format!("{prefix}{}", control["osc"].as_str().unwrap_or_default()) });
+        for key in ["ways", "channel"] {
+            if let Some(v) = control.get(key).filter(|v| !v.is_null()) { command[key] = v.clone(); }
+        }
+        out["command"] = command;
+        Some(out)
+    }).collect();
+    controls.sort_by_key(|c| c["priority"].as_i64().unwrap_or(i64::MAX));
+    let credit = written.get("sources").cloned().unwrap_or(json!([]));
+    let structured = json!({ "device": entry.id, "controls": controls, "credit": credit });
+    let text = serde_json::to_string_pretty(&structured).unwrap_or_default();
+    Ok(content_structured(&text, structured))
 }
 
 fn control_json(c: &Control) -> Value {
@@ -116,15 +172,17 @@ pub(super) fn list_roles(index: &DeviceIndex, args: &Value) -> Result<Value, Str
 /// The control of `role`: the one, or an error result that names the role and its nearest roles
 /// (the longest common path first, then the priority), or the two addresses that carry it.
 fn find<'a>(id: &str, all: &'a [Control], role: &str) -> Result<&'a Control, Result<Value, String>> {
-    let hits: Vec<&Control> = all.iter().filter(|c| c.role == role).collect();
+    // A role that starts with `/` is a `paramPath`.
+    let name = |c: &Control| if role.starts_with('/') { c.path.clone() } else { c.role.clone() };
+    let hits: Vec<&Control> = all.iter().filter(|c| name(c) == role).collect();
     match hits.as_slice() {
         [one] => Ok(one),
         [] => {
             let wanted: Vec<&str> = role.split('/').collect();
-            let common = |c: &Control| c.role.split('/').zip(&wanted).take_while(|(a, b)| a == *b).count();
+            let common = |c: &Control| name(c).split('/').zip(&wanted).take_while(|(a, b)| a == *b).count();
             let mut near: Vec<&Control> = all.iter().collect();
             near.sort_by_key(|c| std::cmp::Reverse(common(c)));
-            let nearest: Vec<&str> = near.iter().take(8).map(|c| c.role.as_str()).collect();
+            let nearest: Vec<String> = near.iter().take(8).map(|c| name(c)).collect();
             let text = format!("{id} has no role '{role}'. Nearest roles: {}.", nearest.join(", "));
             let mut res = content_structured(&text, json!({ "role": role, "nearest": nearest }));
             res["isError"] = json!(true);

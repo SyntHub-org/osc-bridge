@@ -11,6 +11,13 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+### Added — read a device's routes by filter, and its controls by role
+
+- `list_routes` takes `filter` and `limit`, as on SyntHub: a text kept in the four lists (5 per list without a limit) and
+  a bound per list. Its answer says in `remaining` how many kept routes of each list it does not give.
+- New MCP tool `list_controls`: a device's controls by role (`/Filter/Cutoff`), most important first, with their range,
+  how to command each and the credit of the driver. `set_by_role` and `get_by_role` take such a role as it is.
+
 ### Fixed — a device sheet the service serves without recognition signs loads
 
 - A driver whose `identity` block holds only descriptive elements (`manufacturerId`, `family`, `member`, `device_id`)

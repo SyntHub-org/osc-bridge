@@ -299,3 +299,60 @@ fn list_routes_stays_one_local_tool_offered_with_its_local_schema() {
     assert_eq!(offered.len(), 1, "{offered:?}");
     assert_eq!(offered, named(local_out));
 }
+
+// ---- a filter that finds nothing ---------------------------------------------
+
+#[test]
+fn list_routes_whose_filter_finds_nothing_on_a_driver_with_routes_stays_local() {
+    let driver = json!({ "$schema": D07, "device": { "name": "Box", "vendor": "Acme", "osc_prefix": "/box" },
+        "cc_params": { "entries": [{ "osc": "/cutoff", "ways": [{ "ctrlType": "cc", "ctrlIndex": [74] }] }] } });
+    let rig = Rig::new(&driver.to_string());
+    rig.gives(&noted());
+    let call = ("list_routes", json!({ "device": "acme/box", "filter": "no-such-word" }));
+    let reply = linked(None, &rig.server.base, &rig.cache(), &[], &[call]).remove(0);
+    assert_ne!(reply["isError"], json!(true), "{reply}");
+    assert_eq!(reply["structuredContent"]["cc_params"], json!([]), "{reply}");
+    assert!(reply["structuredContent"].get("note").is_none(), "{reply}");
+    assert_eq!(rig.sent(), Vec::<Value>::new());
+}
+
+#[test]
+fn list_routes_with_a_filter_on_a_driver_without_any_route_still_gives_the_note_of_the_service() {
+    let rig = Rig::new(&bare());
+    rig.gives(&noted());
+    let call = ("list_routes", json!({ "device": "acme/box", "filter": "cutoff" }));
+    let reply = linked(None, &rig.server.base, &rig.cache(), &[], &[call]).remove(0);
+    assert_given_as_the_service_gives_it(&reply, &noted());
+}
+
+// ---- list_controls through the link ------------------------------------------
+
+fn roled() -> String {
+    json!({ "$schema": D07, "role_vocabulary": "1",
+        "device": { "name": "Box", "vendor": "Acme", "osc_prefix": "/box" },
+        "cc_params": { "entries": [{ "osc": "/cutoff", "priority": 1,
+            "role": { "parts": [{ "part": "filter" }], "setting": "cutoff" },
+            "ways": [{ "ctrlType": "cc", "ctrlIndex": [74] }] }] } }).to_string()
+}
+
+#[test]
+fn list_controls_of_a_driver_absent_from_the_cache_fetches_it_and_is_answered_on_the_machine() {
+    let rig = Rig::new(&roled());
+    let call = ("list_controls", json!({ "device": "acme/box" }));
+    let reply = linked(None, &rig.server.base, &rig.cache(), &[], &[call]).remove(0);
+    assert_ne!(reply["isError"], json!(true), "{reply}");
+    assert_eq!(reply["structuredContent"]["device"], "acme/box", "{reply}");
+    assert_eq!(reply["structuredContent"]["controls"][0]["role"], "/Filter/Cutoff", "{reply}");
+    assert_eq!(rig.sent(), Vec::<Value>::new());
+    assert!(rig.server.requests.lock().unwrap().iter().any(|s| s.url.starts_with("/api/v1/devices/acme/box")));
+}
+
+#[test]
+fn list_controls_of_a_private_device_sends_nothing_about_it_to_the_service() {
+    let rig = Rig::new(&roled());
+    let call = ("list_controls", json!({ "device": "acme/box" }));
+    linked(None, &rig.server.base, &rig.cache(), &["acme/box"], &[call]);
+    assert_eq!(rig.sent(), Vec::<Value>::new());
+    let received = rig.server.received.lock().unwrap();
+    assert!(received.iter().all(|(_, url, body)| !url.contains("box") && !body.contains("box")), "{received:?}");
+}

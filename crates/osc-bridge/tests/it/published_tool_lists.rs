@@ -225,3 +225,18 @@ fn detect_hardware_says_when_equally_matching_is_present_in_the_mcp_guide() {
         .unwrap_or_else(|| panic!("{file}: no row for detect_hardware"));
     assert_states_the_rule(&file, row);
 }
+
+#[test]
+fn bundle_manifest_gives_list_routes_the_arguments_the_code_takes() {
+    let code = code_tool("list_routes")["inputSchema"].clone();
+    assert!(code["properties"].get("filter").is_some() && code["properties"].get("limit").is_some(), "{code}");
+    assert_eq!(manifest_tool("list_routes")["inputSchema"], code);
+}
+
+#[test]
+fn mcp_guide_says_that_list_routes_takes_a_filter_and_a_limit() {
+    let (file, text) = root_file("docs/MCP.md");
+    let row = text.lines().find(|l| l.starts_with("| `list_routes` |"))
+        .unwrap_or_else(|| panic!("{file}: no row for list_routes"));
+    assert!(row.contains("`filter`") && row.contains("`limit`"), "{file}: {row}");
+}

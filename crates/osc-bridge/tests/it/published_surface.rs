@@ -46,9 +46,9 @@ fn device_arg_reads_device_and_refuses_the_former_slug() {
 }
 
 #[test]
-fn tool_names_lists_the_sixteen_local_tools() {
+fn tool_names_lists_the_seventeen_local_tools() {
     let names = tool_names(&options());
-    assert_eq!(names.len(), 16);
+    assert_eq!(names.len(), 17);
     assert!(names.contains(&"send") && names.contains(&"detect_hardware"));
 }
 

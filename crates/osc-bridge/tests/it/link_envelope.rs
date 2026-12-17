@@ -1,4 +1,4 @@
-//! The 16 local tools answer with no link and no service; the link answers its own 20 tools first and
+//! The 17 local tools answer with no link and no service; the link answers its own 20 tools first and
 //! hands every other request to the local answer, which gives the same text through the link as
 //! without it. The link's schemas are held apart from the local ones.
 //!
@@ -55,11 +55,11 @@ fn service() -> (FakeSynthHub, tempfile::TempDir) {
 }
 
 #[test]
-fn the_local_server_offers_the_sixteen_local_tools_with_the_schemas_the_bridge_holds() {
+fn the_local_server_offers_the_seventeen_local_tools_with_the_schemas_the_bridge_holds() {
     let dir = temp("link-envelope");
     let reply = &local_session(dir.path(), &[list()])[0];
     let offered = reply["result"].clone();
-    assert_eq!(offered["tools"].as_array().unwrap().len(), 16);
+    assert_eq!(offered["tools"].as_array().unwrap().len(), 17);
     assert_eq!(offered, osc_bridge::mcp::local_tool_schemas());
     for linked in ["take_sound", "load_preset", "get_trust", "report_result", "share_preset"] {
         assert!(!names_of(&offered).contains(linked), "{linked} is the link's");
@@ -102,7 +102,7 @@ fn a_linked_session_offers_the_local_schemas_and_the_link_schemas_unchanged() {
     let (server, dir) = service();
     let reply = &linked_session(None, &server.base, &dir.path().join("cache"), &[], &[list()])[0];
     let offered: Vec<Value> = reply["result"]["tools"].as_array().unwrap().clone();
-    assert_eq!(offered.len(), 36);
+    assert_eq!(offered.len(), 37);
     let expected: Vec<Value> = osc_bridge::mcp::local_tool_schemas()["tools"].as_array().unwrap().iter()
         .chain(osc_bridge::synthub::mcp::linked_tool_schemas()["tools"].as_array().unwrap()).cloned().collect();
     let by_name = |tools: &[Value]| tools.iter().map(|t| (t["name"].as_str().unwrap().to_string(), t.clone())).collect::<std::collections::BTreeMap<_, _>>();

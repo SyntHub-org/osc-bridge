@@ -44,7 +44,7 @@ flowchart TB
 |---|---|---|---|---|
 | `synth-core` | the session of a device: messages ↔ MIDI or OSC messages, replies, recognition (the request a card names and the reading of the reply), programs, the Lua capability, a virtual device that answers, writing a file or a firmware into the device, its checks included | the compiled device, the session state | `osd` | cargo |
 | `synth-io` | carry core messages: MIDI 1 ports, MIDI 2, OSC over UDP, WebSocket, OSCQuery, output pacing | ports, sockets | `synth-core` (types) | |
-| `crates/osc-bridge` | the application and its library: the command line, the MCP server of the 16 local tools (stdio, HTTP with a token), the orchestrator of several devices with routes between them, the reading of a card from a file, a folder or a web address, the recognition of the plugged devices against the cards given, the dump and restore of sounds, and the putting of an export on a plugged device through its own MIDI port type | the configuration the person gives (options, `bridge.toml`) | both, and `osd-formats` for writing a card in other formats | cargo |
+| `crates/osc-bridge` | the application and its library: the command line, the MCP server of the 17 local tools (stdio, HTTP with a token), the orchestrator of several devices with routes between them, the reading of a card from a file, a folder or a web address, the recognition of the plugged devices against the cards given, the dump and restore of sounds, and the putting of an export on a plugged device through its own MIDI port type | the configuration the person gives (options, `bridge.toml`) | both, and `osd-formats` for writing a card in other formats | cargo |
 
 The single-device mode is the orchestrator with one device: one dispatch path.
 
@@ -58,7 +58,7 @@ This section illustrates the use of the bridge by a program, with SyntHub, its f
 |---|---|---|
 | where a card comes from | reads the file, the folder or the web address it is given, and keeps a copy of a card read from a web address | turns a catalogue id or a short name into a path or an address, keeps its cache, and orders the sources of a card |
 | recognition | compares the ports, the USB ids and the identity replies with the cards given | adds the candidates of its service, listens to an unknown device (learn mode) and shares its fingerprint |
-| agents | serves the 16 local tools | envelops that server and adds the tools of its service |
+| agents | serves the 17 local tools | envelops that server and adds the tools of its service |
 | sounds | dumps and restores by the card, puts an export on a device | takes a sound through its service's librarian |
 | the person's devices from outside | serves OSC and MCP on the person's machine | opens the relay door, keeps the account and the privacy settings |
 | contract with a service | exchanges OSC, MIDI, MCP and OSD only | holds `synthub-protocol` |

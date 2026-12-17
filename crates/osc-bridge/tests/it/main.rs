@@ -65,6 +65,8 @@ mod linked_tool_definitions;
 mod service_tools_comparison;
 mod service_tools_refresh;
 mod linked_routes;
+mod list_controls;
+mod list_routes_filter;
 mod live_links;
 mod launch_control_xl_3;
 mod message_faults;

@@ -513,10 +513,10 @@ page, [synthub.org/connect](https://synthub.org/connect/).
 
 The local tools — `list_devices`, `get_device_docs`, `list_routes`, `export_device`,
 `send`, `get_status`, `detect_hardware`, `backup_presets`, `restore_presets`, `install_export`, the ones that set and read a control by its role,
-`list_roles`, `set_by_role`, `get_by_role`, and the
+`list_roles`, `list_controls`, `set_by_role`, `get_by_role`, and the
 ones that change a running bridge's links, `add_link`, `remove_link`, `list_links` — plus
 the server's: reports, trust, contributions and shared presets (find, load, take from the synth,
-share). Then in conversation:
+share). The routes of a device can be asked for with a filter word and a limit per list. Then in conversation:
 *"What can the MatrixBrute do? Sweep its filter cutoff."* — the model calls
 `list_routes("matrixbrute")`, then `send`. No glue code.
 
