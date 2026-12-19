@@ -25,7 +25,8 @@
       ".github/workflows/version-mirrors.yml": [],
       ".github/workflows/docs.yml": []
     },
-    "outil": "0.56.12"
+    "outil": "0.56.12",
+    "outilsExiges": ["SYNTHUB_SERVER"]
   },
   "packageManager": "npm@11.20.0",
   "workspaces": [
