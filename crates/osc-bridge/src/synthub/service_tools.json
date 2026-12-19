@@ -7,7 +7,7 @@
       "properties": {
         "query": {
           "type": "string",
-          "description": "Words of vendor, name or OSC prefix, all required."
+          "description": "Words of vendor, name or OSC prefix."
         },
         "vendor": {
           "type": "string",
@@ -34,7 +34,7 @@
         },
         "role": {
           "type": "string",
-          "description": "A control does this: /Filter/Cutoff, or a part, /Filter/Envelope. Commas: any."
+          "description": "A control: /Filter/Cutoff, or a part, /Filter/Envelope. Commas: any."
         }
       },
       "additionalProperties": false
@@ -83,7 +83,7 @@
   },
   {
     "name": "get_device_docs",
-    "description": "A device's markdown guide, sources and licence.",
+    "description": "A device's guide, sources, licence.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -92,7 +92,7 @@
       "properties": {
         "device": {
           "type": "string",
-          "description": "An id from list_devices, or short name (default driver)."
+          "description": "An id from list_devices, or name."
         }
       }
     },
@@ -129,7 +129,7 @@
   },
   {
     "name": "list_routes",
-    "description": "What a device takes: settings (CC, NRPN, SysEx), commands, triggers, replies, banks and credit. Several meanings: possible_meanings, to_confirm; filter reads their titles.",
+    "description": "What a device takes: settings (CC, NRPN, SysEx), commands, triggers, replies, banks, credit. Several meanings: possible_meanings, to_confirm; filter reads titles.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -138,11 +138,11 @@
       "properties": {
         "device": {
           "type": "string",
-          "description": "An id from list_devices, or short name (default driver)."
+          "description": "An id from list_devices, or name."
         },
         "filter": {
           "type": "string",
-          "description": "A word of a route; 5 per list without limit."
+          "description": "A route word; 5 per list without limit."
         },
         "limit": {
           "type": "integer",
@@ -214,7 +214,7 @@
   },
   {
     "name": "list_controls",
-    "description": "A device's controls by role, most important first: priority, range, how to command each.",
+    "description": "A device's controls by role, most important first: priority, range, how to command.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -223,7 +223,7 @@
       "properties": {
         "device": {
           "type": "string",
-          "description": "An id from list_devices, or short name (default driver)."
+          "description": "An id from list_devices, or name."
         }
       }
     },
@@ -251,13 +251,13 @@
   },
   {
     "name": "export_device",
-    "description": "Export a driver (OSCQuery, MIDNAM, Electra One…) as text, or a link, with credit, for a person who signed in.",
+    "description": "Export a driver (OSCQuery, MIDNAM, Electra One…) as text or link, with credit, for a signed-in person.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "device": {
           "type": "string",
-          "description": "Driver id or short name."
+          "description": "Driver id or name."
         },
         "format": {
           "type": "string",
@@ -327,7 +327,7 @@
       "properties": {
         "device": {
           "type": "string",
-          "description": "Driver id or short name."
+          "description": "Driver id or name."
         },
         "outcome": {
           "type": "string",
@@ -346,7 +346,7 @@
         },
         "identity_hex": {
           "type": "string",
-          "description": "The device's MIDI Identity Reply, in hex."
+          "description": "MIDI Identity Reply, hex."
         },
         "note": {
           "type": "string"
@@ -391,13 +391,13 @@
   },
   {
     "name": "get_trust",
-    "description": "Users' reports on a driver: status per address and firmware. Judge a role or reading by its fact's state, and read source_tier before relying on it; the two can differ; an unknown state is no proof.",
+    "description": "Users' reports on a driver: status per address and firmware. Judge a fact by its state, read source_tier before relying on it; the two can differ; an unknown state is no proof.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "device": {
           "type": "string",
-          "description": "Driver id or short name."
+          "description": "Driver id or name."
         }
       },
       "required": [
@@ -591,7 +591,7 @@
   },
   {
     "name": "get_contribution",
-    "description": "Where one of your contributions stands, and why.",
+    "description": "Where a contribution of yours stands, and why.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -613,7 +613,7 @@
   },
   {
     "name": "share_preset",
-    "description": "Share the user's own sound (never factory, bought or downloaded) under CC BY-SA 4.0: SysEx, settings, MIDI file, or code to capture it. On database_locked, retry.",
+    "description": "Share the user's own sound (never factory, bought or downloaded) under CC BY-SA 4.0: SysEx, settings, MIDI file or capture code. On database_locked, retry.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -715,7 +715,7 @@
         },
         "code": {
           "type": "string",
-          "description": "The relay's pairing code."
+          "description": "Relay pairing code."
         },
         "port": {
           "type": "string"
@@ -748,7 +748,7 @@
   },
   {
     "name": "update_preset",
-    "description": "New version of your preset: content given replaces it, other fields change.",
+    "description": "New version of your preset: given content replaces it.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -843,13 +843,13 @@
   },
   {
     "name": "find_presets",
-    "description": "Search shared sounds, patterns, kits and clips. sort: new (default), stars, loads or trusted.",
+    "description": "Search shared sounds, patterns, kits, clips. sort: new (default), stars, loads, trusted.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "device": {
           "type": "string",
-          "description": "Includes variants of the device."
+          "description": "With its variants."
         },
         "kind": {
           "type": "string",
@@ -943,6 +943,9 @@
         },
         "empty": {
           "type": "object"
+        },
+        "external": {
+          "type": "array"
         }
       },
       "required": [
@@ -953,7 +956,7 @@
   },
   {
     "name": "get_preset",
-    "description": "One preset in full: content, versions, comments, licence, credit. settings_by_role: raw values as stored in the sound, by role.",
+    "description": "One preset in full: content, versions, comments, licence, credit. settings_by_role: stored values, by role.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1016,6 +1019,38 @@
       "idempotentHint": true,
       "openWorldHint": false
     }
+  },
+  {
+    "name": "report_firmware",
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "firmware",
+        "version",
+        "outcome"
+      ],
+      "properties": {
+        "firmware": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "works",
+            "fails"
+          ]
+        }
+      }
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true
+    },
+    "description": "Say if a firmware version works for the user. Ask their consent first."
   },
   {
     "name": "withdraw_preset",
@@ -1151,7 +1186,7 @@
   },
   {
     "name": "follow_author",
-    "description": "Follow (on) or see an author or device; else news of followed authors.",
+    "description": "Follow (on) or see an author or device; else news of those followed.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1183,7 +1218,7 @@
   },
   {
     "name": "set_profile",
-    "description": "Set your author page; omitted fields stay, empty ones clear. Ask the user first.",
+    "description": "Set your author page; omitted fields stay, empty clear. Ask the user first.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1244,7 +1279,7 @@
       "properties": {
         "code": {
           "type": "string",
-          "description": "The relay's pairing code."
+          "description": "Relay pairing code."
         }
       },
       "additionalProperties": false,
@@ -1267,7 +1302,7 @@
       "properties": {
         "code": {
           "type": "string",
-          "description": "The relay's pairing code."
+          "description": "Relay pairing code."
         },
         "timeout_ms": {
           "type": "integer",
@@ -1297,7 +1332,7 @@
       "idempotentHint": true,
       "openWorldHint": true
     },
-    "description": "Identify the devices on a relay. Changes nothing; tell the user before maker requests, which wait for their accept."
+    "description": "Identify the devices on a relay. Changes nothing; tell the user before maker requests, which wait for the accept."
   },
   {
     "name": "relay_send",
@@ -1306,11 +1341,11 @@
       "properties": {
         "code": {
           "type": "string",
-          "description": "The relay's pairing code."
+          "description": "Relay pairing code."
         },
         "device": {
           "type": "string",
-          "description": "Driver id or short name."
+          "description": "Driver id or name."
         },
         "address": {
           "type": "string",
@@ -1357,7 +1392,7 @@
       "properties": {
         "code": {
           "type": "string",
-          "description": "The relay's pairing code."
+          "description": "Relay pairing code."
         },
         "seconds": {
           "type": "integer",
@@ -1367,7 +1402,7 @@
         },
         "device": {
           "type": "string",
-          "description": "Driver id or short name."
+          "description": "Driver id or name."
         }
       },
       "additionalProperties": false,
@@ -1390,7 +1425,7 @@
       "properties": {
         "code": {
           "type": "string",
-          "description": "The relay's pairing code."
+          "description": "Relay pairing code."
         },
         "port": {
           "type": "string",
@@ -1414,7 +1449,7 @@
       "openWorldHint": true,
       "destructiveHint": false
     },
-    "description": "Take a synth's sound or program through a relay; share it only if the user made it."
+    "description": "Take a synth's sound through a relay; share it only if the user made it."
   },
   {
     "name": "load_preset",
@@ -1423,7 +1458,7 @@
       "properties": {
         "code": {
           "type": "string",
-          "description": "The relay's pairing code."
+          "description": "Relay pairing code."
         },
         "id": {
           "type": "string",
@@ -1457,7 +1492,7 @@
       "openWorldHint": true,
       "destructiveHint": true
     },
-    "description": "Load a preset through a relay. It replaces the sound held: tell the user, who accepts."
+    "description": "Load a preset through a relay. It replaces the held sound: tell the user, who accepts."
   },
   {
     "name": "link_account",
@@ -1661,7 +1696,7 @@
       "properties": {
         "identity_hex": {
           "type": "string",
-          "description": "The device's MIDI Identity Reply, in hex."
+          "description": "MIDI Identity Reply, hex."
         },
         "port": {
           "type": "string"
@@ -1676,6 +1711,6 @@
       "readOnlyHint": true,
       "idempotentHint": true
     },
-    "description": "Recognise a device from its Identity Reply, no relay needed. Unknown without a strong proof."
+    "description": "Recognise a device from its Identity Reply, no relay. Unknown without strong proof."
   }
 ]
