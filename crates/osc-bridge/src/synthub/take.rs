@@ -111,7 +111,12 @@ pub(crate) struct Search {
     pub(crate) found: Vec<Found>,
     /// The ports with a reply the librarian failed to recognise, each with its error.
     pub(crate) unrecognised: Vec<(String, String)>,
+    /// The ports whose replies the judge kept on the machine: nothing of them went to the service.
+    pub(crate) kept: Vec<String>,
 }
+
+/// The judgement of the replies heard so far (port, message): the ports whose replies stay on the machine.
+pub(crate) type Judge<'a> = &'a dyn Fn(&[(String, Vec<u8>)]) -> HashSet<String>;
 
 /// The synths answering on `port` (every port if None), as `search` finds them.
 pub fn find(midi: &mut dyn Midi, lib: &Value, ask: Ask, port: Option<&str>) -> Result<Vec<Found>, String> {
@@ -122,6 +127,11 @@ pub fn find(midi: &mut dyn Midi, lib: &Value, ask: Ask, port: Option<&str>) -> R
 /// `GET /v1/librarian` gives it). A recognition that fails does not end the search; it is its
 /// error when no synth is found.
 pub(crate) fn search(midi: &mut dyn Midi, lib: &Value, ask: Ask, port: Option<&str>) -> Result<Search, String> {
+    search_judged(midi, lib, ask, port, None)
+}
+
+/// `search`, each reply judged on the machine by `judge` before anything of it goes to the service.
+pub(crate) fn search_judged(midi: &mut dyn Midi, lib: &Value, ask: Ask, port: Option<&str>, judge: Option<Judge>) -> Result<Search, String> {
     let all = midi.outputs();
     let outs = outputs_named(all, port);
     if outs.is_empty() {
@@ -135,6 +145,8 @@ pub(crate) fn search(midi: &mut dyn Midi, lib: &Value, ask: Ask, port: Option<&s
     let mut firmware: HashMap<String, String> = HashMap::new();
     let mut seen: HashSet<String> = HashSet::new();
     let mut unrecognised: Vec<(String, String)> = Vec::new();
+    let mut heard: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut kept: HashSet<String> = HashSet::new();
     // A port given by the user gets every synth's messages at once.
     let rounds: &[u8] = match (port, midi.searches_everywhere()) {
         (Some(_), _) => &[0],
@@ -161,7 +173,13 @@ pub(crate) fn search(midi: &mut dyn Midi, lib: &Value, ask: Ask, port: Option<&s
                 midi.send(out, &batch, &format!("find which synth is on {out} (asks it who it is; changes nothing)"))?;
             }
         }
-        for (out, m) in midi.received(Duration::from_millis(wait + 300)) {
+        let received = midi.received(Duration::from_millis(wait + 300));
+        if let Some(judge) = judge {
+            heard.extend(received.iter().cloned());
+            kept = judge(&heard);
+        }
+        for (out, m) in received {
+            if kept.contains(&out) { continue; }
             if let Some(fw) = firmware_of(&m) { firmware.insert(out.clone(), fw); }
             let reply = hex(&m);
             if !seen.insert(format!("{out}|{reply}")) || seen.len() > 40 { continue; }
@@ -190,9 +208,11 @@ pub(crate) fn search(midi: &mut dyn Midi, lib: &Value, ask: Ask, port: Option<&s
         if !found.is_empty() { break; }
     }
     for f in &mut found { f.firmware = firmware.get(&f.port).cloned(); }
+    let mut kept: Vec<String> = kept.into_iter().collect();
+    kept.sort();
     match unrecognised.first() {
-        Some((_, e)) if found.is_empty() => Err(e.clone()),
-        _ => Ok(Search { found, unrecognised }),
+        Some((_, e)) if found.is_empty() && kept.is_empty() => Err(e.clone()),
+        _ => Ok(Search { found, unrecognised, kept }),
     }
 }
 

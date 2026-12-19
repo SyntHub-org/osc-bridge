@@ -97,7 +97,7 @@ fn unreachable_base() -> String {
 }
 
 /// The relayed tools that declare `confirm_private` (`private_device_consent`).
-const WITH_CONSENT: [&str; 3] = ["find_presets", "follow_author", "set_profile"];
+const WITH_CONSENT: [&str; 5] = ["find_presets", "follow_author", "set_profile", "take_sound", "load_preset"];
 
 /// `def` without the `confirm_private` the link adds to the tools that name a device.
 fn without_consent(def: &Value) -> Value {
@@ -210,7 +210,7 @@ fn offline_the_two_tools_the_link_runs_itself_keep_their_own_definition() {
     let dir = temp("linked-tool-definitions");
     let announced = defs(&session(&unreachable_base(), dir.path(), &[], lines(&[list(1)]).as_bytes())[0]);
     for kept in service_tools::tools_of(LOCAL) {
-        assert_eq!(announced[kept["name"].as_str().unwrap()], kept);
+        assert_eq!(without_consent(&announced[kept["name"].as_str().unwrap()]), kept);
     }
 }
 

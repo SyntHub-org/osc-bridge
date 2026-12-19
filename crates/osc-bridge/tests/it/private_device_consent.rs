@@ -399,7 +399,7 @@ fn the_tools_that_name_a_device_declare_confirm_private_and_no_other_tool_does()
     for (case, tools) in cases {
         let declaring: BTreeSet<&str> = tools.iter().filter(|t| t["inputSchema"]["properties"].get("confirm_private").is_some())
             .map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(declaring, BTreeSet::from(CONSENT), "{case}");
+        assert_eq!(declaring, BTreeSet::from(["find_presets", "follow_author", "set_profile", "take_sound", "load_preset"]), "{case}");
         for tool in tools.iter().filter(|t| CONSENT.contains(&t["name"].as_str().unwrap())) {
             let declared = &tool["inputSchema"]["properties"]["confirm_private"];
             assert_eq!(declared["type"], json!("boolean"), "{case}: {tool}");

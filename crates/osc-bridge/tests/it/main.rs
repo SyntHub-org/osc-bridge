@@ -2,6 +2,7 @@
 mod common;
 
 mod account_isolation_guard;
+mod private_device_take;
 mod raw_syx_strict;
 mod take_invalid_hex;
 mod agent_door_consent;

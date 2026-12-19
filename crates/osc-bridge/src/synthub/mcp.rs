@@ -28,7 +28,7 @@ const PRIVATE_REFUSED: [&str; 5] = ["report_result", "report_mapping", "submit_f
 
 /// Relayed tools that can name a device (`device`, or `set_profile`'s `gear`) and are relayed
 /// about a private one once the person agreed (`confirm_private: true`).
-const CONSENT_TOOLS: [&str; 3] = ["find_presets", "follow_author", "set_profile"];
+const CONSENT_TOOLS: [&str; 5] = ["find_presets", "follow_author", "set_profile", "take_sound", "load_preset"];
 
 /// A local copy's link to the hosted server: the client, the account kept on
 /// this machine, and the trust of every reported driver, as last fetched.
@@ -90,6 +90,26 @@ impl Link {
             .filter(|item| self.kept_private(index, &json!({ "device": item })).is_some())
             .map(str::to_string);
         device.into_iter().chain(listed).collect()
+    }
+
+    /// The ports whose replies, among `heard`, stay on the machine: the one decision of the private
+    /// ports (`why_kept`), on the identity replies and the cached cards.
+    fn kept_ports(&self, heard: &[(String, Vec<u8>)]) -> std::collections::HashSet<String> {
+        use crate::detect::{group_probed, ClientKind, Probed};
+        let index = DeviceIndex::build(self.cache.as_deref().unwrap_or(Path::new("")), crate::synthub::catalogue::tier_rank);
+        let mut found: Vec<Probed> = Vec::new();
+        for (port, message) in heard {
+            match found.iter_mut().find(|p| p.out_name.as_deref() == Some(port)) {
+                Some(p) => p.replies.push(message.clone()),
+                None => found.push(Probed { out_index: None, out_name: Some(port.clone()), in_index: None, in_name: None,
+                    identity: None, usb: None, replies: vec![message.clone()], client_kind: ClientKind::Unknown }),
+            }
+        }
+        let groups: Vec<Vec<&Probed>> = group_probed(&found).into_iter().map(|g| g.iter().map(|&i| &found[i]).collect()).collect();
+        groups.iter().zip(super::connect::why_kept(&index, &self.private, &groups))
+            .filter(|(_, why)| why.is_some())
+            .flat_map(|(g, _)| g.iter().filter_map(|p| p.out_name.clone()))
+            .collect()
     }
 
     fn keep_private(&self, name: &str, id: &str) {
@@ -389,11 +409,11 @@ fn call_tool_with(name: &str, args: &Value, opts: &McpOptions, index: &DeviceInd
         }
         return link.forward(name, &args);
     }
-    if name == "take_sound" {
-        return take_sound(args, link, open);
-    }
-    if name == "load_preset" {
-        return load_preset(args, link, open);
+    if name == "take_sound" || name == "load_preset" {
+        // The service does not know `confirm_private`: it is read here and leaves with no call.
+        let mut args = args.clone();
+        let agreed = args.as_object_mut().and_then(|o| o.remove("confirm_private")) == Some(json!(true));
+        return if name == "take_sound" { take_sound(&args, link, open, agreed) } else { load_preset(&args, link, open, agreed) };
     }
     // Drivers from the server: it finds them, and matches the ports found here.
     let server = opts.devices_dir.is_none().then_some(link);
@@ -435,6 +455,13 @@ fn ask_agreement(name: &str, named: &[String], args: &Value) -> String {
     let named = named.join(", ");
     format!("{named} {is} private on this machine: {what}. With {name}, {its_names} would go to SyntHub under the person's \
         account. Nothing was sent. Ask the user; only if they agree, call {name} again with confirm_private: true.")
+}
+
+/// The request for the person's agreement before `name` sends to the service the replies of the ports kept private.
+fn ask_port_agreement(name: &str, ports: &[String]) -> String {
+    format!("{} {} private on this machine, or its device is not recognised while the private list is not empty: its \
+        replies would go to SyntHub to find the synth. Nothing was sent. Ask the user; only if they agree, call {name} again \
+        with confirm_private: true.", ports.join(", "), if ports.len() == 1 { "is" } else { "are" })
 }
 
 /// The service's answer to `list_routes` for the driver `local` answers about, when that answer
@@ -738,7 +765,8 @@ fn declare_local_files(def: &mut Value) {
 }
 
 /// Declares `confirm_private` in the input schema of a tool of `CONSENT_TOOLS`; the rest of the
-/// definition stays.
+/// definition stays. The tools that find a device by its replies (`take_sound`, `load_preset`) send those replies
+/// to the service unless the person agreed.
 fn declare_consent(def: &mut Value) {
     if !def["name"].as_str().is_some_and(|name| CONSENT_TOOLS.contains(&name)) { return; }
     let Some(def) = def.as_object_mut() else { return };
@@ -775,14 +803,16 @@ fn librarian_ask(link: &Link) -> impl Fn(&str, &Value) -> Result<Value, String> 
 
 /// Take the sound a synth plays (or a program) through the server's
 /// librarian, saved as a .syx file for share_preset.
-fn take_sound(args: &Value, link: &Link, open: crate::midi_port::Opener) -> Result<Value, String> {
-    use super::take::{search, take, Agreed};
+fn take_sound(args: &Value, link: &Link, open: crate::midi_port::Opener, agreed: bool) -> Result<Value, String> {
+    use super::take::{search_judged, take, Agreed};
     let lib = link.client.librarian_synths().map_err(|e| format!("SyntHub's librarian could not be reached: {e}"))?;
     let ask = librarian_ask(link);
     let mut hardware = open().map_err(|e| e.to_string())?;
     let mut midi = Agreed { inner: hardware.as_mut(), confirmed: confirmed(args) };
-    let searched = search(&mut midi, &lib, &ask, args["port"].as_str())?;
+    let judge = |heard: &[(String, Vec<u8>)]| link.kept_ports(heard);
+    let searched = search_judged(&mut midi, &lib, &ask, args["port"].as_str(), (!agreed && !link.private.is_empty()).then_some(&judge))?;
     let f = match searched.found.as_slice() {
+        [] if !searched.kept.is_empty() => return Err(ask_port_agreement("take_sound", &searched.kept)),
         [] => return Err("no synth the librarian knows answered: check that it is on, plugged in, and that SysEx is \
             allowed in its MIDI settings. For another synth, back its sounds up with backup_presets.".into()),
         [f] => f,
@@ -831,7 +861,7 @@ fn confirmed(args: &Value) -> bool {
 /// local device (patch data only once the user agreed: it replaces what the
 /// device holds). A sound the librarian took is fitted to the receiving
 /// synth's MIDI channel, read from its answer to the detect messages.
-fn load_preset(args: &Value, link: &Link, open: crate::midi_port::Opener) -> Result<Value, String> {
+fn load_preset(args: &Value, link: &Link, open: crate::midi_port::Opener, agreed: bool) -> Result<Value, String> {
     let id = args.get("id").and_then(Value::as_str).ok_or("missing id")?;
     let out_port = args.get("out_port").and_then(Value::as_str).ok_or("missing out_port")?;
     let gap = Duration::from_millis(args.get("gap_ms").and_then(Value::as_u64).unwrap_or(50).min(2000));
@@ -844,7 +874,13 @@ fn load_preset(args: &Value, link: &Link, open: crate::midi_port::Opener) -> Res
             note = lib["synths"][0]["note"].as_str().map(str::to_string);
             let mut hardware = open().map_err(|e| e.to_string())?;
             let mut midi = super::take::Agreed { inner: hardware.as_mut(), confirmed: confirmed(args) };
-            let found = super::take::find(&mut midi, &lib, &librarian_ask(link), Some(out_port))?;
+            let judge = |heard: &[(String, Vec<u8>)]| link.kept_ports(heard);
+            let searched = super::take::search_judged(&mut midi, &lib, &librarian_ask(link), Some(out_port),
+                (!agreed && !link.private.is_empty()).then_some(&judge))?;
+            if searched.found.is_empty() && !searched.kept.is_empty() {
+                return Err(ask_port_agreement("load_preset", &searched.kept));
+            }
+            let found = searched.found;
             Some(found.iter().find(|f| f.synth == synth).map(|f| f.channel)
                 .ok_or_else(|| format!("no {synth} answered on {out_port}: is it the synth this sound was taken from, on and plugged in?"))?)
         }
@@ -884,7 +920,7 @@ pub fn linked_tool_schemas() -> Value {
     let tools: Vec<Value> = FORWARDED_TOOLS.iter()
         .filter_map(|name| relayed.iter().find(|t| t["name"] == *name).cloned())
         .map(|mut def| { declare_local_files(&mut def); declare_consent(&mut def); def })
-        .chain(local_link_tools())
+        .chain(local_link_tools().map(|mut def| { declare_consent(&mut def); def }))
         .collect();
     json!({ "tools": tools })
 }

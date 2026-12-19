@@ -11,6 +11,10 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+### Changed
+
+- `take_sound` and `load_preset` keep on the machine the replies of a private device, or of a device the machine cannot judge while the private list is not empty: they declare `confirm_private` (optional boolean, never sent to the service), and without `confirm_private: true` such a call is refused with the way to give the agreement.
+
 ### Fixed
 
 - `PRIVACY.md`, `docs/MCP.md` and the settings file no longer say that ports and

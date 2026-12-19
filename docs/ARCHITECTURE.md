@@ -63,6 +63,8 @@ This section illustrates the use of the bridge by a program, with SyntHub, its f
 | the person's devices from outside | serves OSC and MCP on the person's machine | opens the relay door, keeps the account and the privacy settings |
 | contract with a service | exchanges OSC, MIDI, MCP and OSD only | holds `synthub-protocol` |
 
+**A private device.** The person lists the devices to keep private; the program judges against that list on the machine, with the cards it holds, before it tells its service anything of a device. A port is named to the service, by the relay or a detection, only when a strong proof recognises a device outside the list: the doubt is private, and the person is told why a port is kept. A report, a fix, a driver or a preset about a private device is refused; a search, a follow or a profile that names one waits for the person's agreement, for that call alone. A name the list cannot judge is looked up without the account.
+
 ### 3.2 The guard of the frontier
 
 Two checks hold the frontier, and a lot that breaks one is refused before main.
