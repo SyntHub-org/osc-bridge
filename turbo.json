@@ -9,9 +9,7 @@
     "GRILLHOUSE_TRAVAILLEURS",
     "CARGO_HOME",
     "RUSTUP_HOME",
-    "SYNTHUB_SERVER_CONTENU",
-    "GRILLHOUSE_OUTILS_DU_MONTAGE",
-    "SYNTHUB_SERVER"
+    "GRILLHOUSE_OUTILS_DU_MONTAGE"
   ],
   "tasks": {
     "build": {
@@ -57,8 +55,5 @@
         "GRILLHOUSE_INDEX_DU_DEPOT"
       ]
     }
-  },
-  "globalEnv": [
-    "SYNTHUB_SERVER_EMPREINTE"
-  ]
+  }
 }

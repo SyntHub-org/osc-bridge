@@ -311,8 +311,8 @@ A fresh copy reaches the API, the MCP server and the relay at `mcp.synthub.org` 
   service's tool reference: osc-bridge embeds a copy of that file, and each of the 18 forwarded tools is announced
   field for field as it defines it, `share_preset` and `update_preset` gaining the file arguments above.
   `take_sound` and `load_preset` keep their definitions.
-- `cargo run -p osc-bridge --example refresh_service_tools [-- <checkout of synthub-server>]`, run at the root of the
-  repository, refreshes that copy; a night test compares it with the deployed service's `tools/list`.
+- `cargo run -p osc-bridge --example refresh_service_tools [-- <address>]`, run at the root of the
+  repository, refreshes that copy from the online service's `tools/list` (another address may be given); a night test compares it with the deployed service's `tools/list`.
 
 ### Changed — a linked copy describes the service's tools as the service does
 

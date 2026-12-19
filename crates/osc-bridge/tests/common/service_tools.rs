@@ -8,9 +8,6 @@ use std::time::Duration;
 /// Where the copy lives, from the root of the repository.
 pub const COPY: &str = "crates/osc-bridge/src/synthub/service_tools.json";
 
-/// Where the reference lives, from the root of a checkout of synthub-server.
-pub const REFERENCE: &str = "crates/service/tests/references/mcp-tools.json";
-
 pub fn repository() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -95,27 +92,73 @@ pub fn differences(copy: &[Value], service: &[Value]) -> Vec<String> {
 /// The copy of a made-up repository, before any refresh.
 pub const KEPT: &str = "the copy as it was\n";
 
-/// A checkout of synthub-server made under `under`, whose reference holds `reference`.
-pub fn checkout(under: &std::path::Path, name: &str, reference: &str) -> std::path::PathBuf {
-    let checkout = under.join(name);
-    let file = checkout.join(REFERENCE);
-    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(file, reference).unwrap();
-    checkout
+/// The tools of the copy, in its order.
+pub fn copy_tools() -> Vec<Value> {
+    tools_of(&copy_text())
 }
 
-/// A reference unlike the copy: its first tool says `says`, in a layout of its own.
-pub fn reference_saying(says: &str) -> String {
-    let mut doc: Value = serde_json::from_str(&copy_text()).unwrap();
-    tools_mut(&mut doc).unwrap()[0]["description"] = json!(says);
-    format!("  {doc}\r\n\n")
+/// The copy's tools, less the tool `name`.
+pub fn tools_without(name: &str) -> Vec<Value> {
+    let mut tools = copy_tools();
+    tools.retain(|t| t["name"] != name);
+    tools
 }
 
-/// The copy, less the tool `name`.
-pub fn reference_without(name: &str) -> String {
-    let mut doc: Value = serde_json::from_str(&copy_text()).unwrap();
-    tools_mut(&mut doc).unwrap().retain(|t| t["name"] != name);
-    doc.to_string()
+/// A `tools/list` reply carrying `tools` and, when given, the cursor of the next page.
+pub fn list_reply(tools: &[Value], next: Option<&str>) -> String {
+    let mut result = json!({ "tools": tools });
+    if let Some(next) = next {
+        result["nextCursor"] = json!(next);
+    }
+    json!({ "jsonrpc": "2.0", "id": 1, "result": result }).to_string()
+}
+
+/// A local stand-in for the online service: it answers its requests at `/mcp` with `replies`
+/// (status and body), in order, the last one for every request after. `base` is its address and
+/// `requests` the bodies it received.
+pub struct FakeService {
+    pub base: String,
+    pub requests: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl FakeService {
+    pub fn start(replies: Vec<(u16, String)>) -> Self {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.server_addr());
+        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = requests.clone();
+        std::thread::spawn(move || {
+            for (n, mut req) in server.incoming_requests().enumerate() {
+                let mut body = String::new();
+                let _ = std::io::Read::read_to_string(req.as_reader(), &mut body);
+                let path_ok = req.url() == "/mcp" && req.method() == &tiny_http::Method::Post;
+                seen.lock().unwrap().push(body);
+                let (status, text) = if path_ok { replies[n.min(replies.len() - 1)].clone() } else { (404, String::new()) };
+                let _ = req.respond(tiny_http::Response::from_string(text).with_status_code(status));
+            }
+        });
+        Self { base, requests }
+    }
+
+    /// The `cursor` each request carried, in order.
+    pub fn cursors(&self) -> Vec<Option<String>> {
+        self.requests.lock().unwrap().iter().map(|b| {
+            let rpc: Value = serde_json::from_str(b).unwrap();
+            assert_eq!(rpc["method"], "tools/list");
+            rpc["params"]["cursor"].as_str().map(str::to_string)
+        }).collect()
+    }
+}
+
+/// An address where nothing listens.
+pub fn nowhere() -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    format!("http://{}", listener.local_addr().unwrap())
+}
+
+/// What a refresh writes for `tools`: indented JSON and a final newline.
+pub fn written(tools: &[Value]) -> String {
+    serde_json::to_string_pretty(tools).unwrap() + "\n"
 }
 
 /// One page of a `tools/list` reply: its tools and the cursor of the next page.

@@ -1,12 +1,12 @@
 //! The command that refreshes the embedded copy:
-//! `cargo run -p osc-bridge --example refresh_service_tools [-- <checkout>]`, run at the root of
+//! `cargo run -p osc-bridge --example refresh_service_tools [-- <address>]`, run at the root of
 //! the repository. The example is built here and run in a made-up root, so the paths it takes from
-//! the directory it is run in never touch this repository.
+//! the directory it is run in never touch this repository. The service is a local stand-in.
 
-use crate::common::service_tools::{checkout, reference_saying, repository, COPY, KEPT};
+use crate::common::service_tools::{copy_tools, list_reply, nowhere, repository, written, FakeService, COPY, KEPT};
 use crate::common::temp;
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Output};
 
 const EXAMPLE: &str = "refresh_service_tools";
@@ -26,29 +26,25 @@ fn built() -> PathBuf {
 }
 
 #[test]
-fn the_command_refreshes_the_copy_from_the_neighbouring_or_the_given_checkout_and_fails_without_a_source() {
+fn the_command_refreshes_the_copy_from_the_address_given_and_fails_when_the_service_is_out_of_reach() {
     let example = built();
     let world = temp("refresh-service-tools");
     let root = world.path().join("engine");
     let copy = root.join(COPY);
     std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
     std::fs::write(&copy, KEPT).unwrap();
-    let run = |given: Option<&Path>| -> Output { Command::new(&example).args(given).current_dir(&root).output().unwrap() };
+    let run = |address: &str| -> Output { Command::new(&example).arg(address).current_dir(&root).output().unwrap() };
     let said = |o: &Output| String::from_utf8_lossy(&o.stderr).into_owned();
 
-    let missing = run(None);
-    assert!(!missing.status.success(), "no neighbouring checkout: the command succeeds");
-    assert!(said(&missing).contains("mcp-tools.json"), "{}", said(&missing));
+    let gone = nowhere();
+    let missing = run(&gone);
+    assert!(!missing.status.success(), "no service: the command succeeds");
+    assert!(said(&missing).contains(&gone), "{}", said(&missing));
     assert_eq!(std::fs::read_to_string(&copy).unwrap(), KEPT);
 
-    let neighbour = reference_saying("From the neighbouring folder.");
-    checkout(world.path(), "synthub-server", &neighbour);
-    let done = run(None);
+    let tools = copy_tools();
+    let service = FakeService::start(vec![(200, list_reply(&tools[..4], Some("next"))), (200, list_reply(&tools[4..], None))]);
+    let done = run(&service.base);
     assert!(done.status.success(), "{}", said(&done));
-    assert_eq!(std::fs::read(&copy).unwrap(), neighbour.as_bytes());
-
-    let given = reference_saying("From the checkout given.");
-    let done = run(Some(&checkout(world.path(), "elsewhere", &given)));
-    assert!(done.status.success(), "{}", said(&done));
-    assert_eq!(std::fs::read(&copy).unwrap(), given.as_bytes());
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), written(&tools));
 }
