@@ -11,6 +11,11 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+### Changed — the relayed tool definitions follow the service
+
+- The embedded copy of the service's tool list is refreshed: it now holds `list_controls`, and the relayed definitions of
+  `share_preset` and `update_preset` describe the sending of a file (`file_base64`, `file_name`), as the service does.
+
 ### Added — read a device's routes by filter, and its controls by role
 
 - `list_routes` takes `filter` and `limit`, as on SyntHub: a text kept in the four lists (5 per list without a limit) and

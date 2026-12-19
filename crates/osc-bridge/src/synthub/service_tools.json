@@ -31,6 +31,10 @@
         "cursor": {
           "type": "string",
           "description": "Previous nextCursor."
+        },
+        "role": {
+          "type": "string",
+          "description": "A control does this: /Filter/Cutoff, or a part, /Filter/Envelope. Commas: any."
         }
       },
       "additionalProperties": false
@@ -203,6 +207,43 @@
     },
     "annotations": {
       "title": "List device routes",
+      "readOnlyHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "list_controls",
+    "description": "A device's controls by role, most important first: priority, range, how to command each.",
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "device"
+      ],
+      "properties": {
+        "device": {
+          "type": "string",
+          "description": "An id from list_devices, or short name (default driver)."
+        }
+      }
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "device": {
+          "type": "string"
+        },
+        "controls": {
+          "type": "array"
+        }
+      },
+      "required": [
+        "device",
+        "controls"
+      ]
+    },
+    "annotations": {
+      "title": "List device controls",
       "readOnlyHint": true,
       "idempotentHint": true,
       "openWorldHint": false
@@ -666,6 +707,12 @@
         "midi_base64": {
           "type": "string"
         },
+        "file_base64": {
+          "type": "string"
+        },
+        "file_name": {
+          "type": "string"
+        },
         "code": {
           "type": "string",
           "description": "The relay's pairing code."
@@ -772,6 +819,12 @@
           "additionalProperties": true
         },
         "midi_base64": {
+          "type": "string"
+        },
+        "file_base64": {
+          "type": "string"
+        },
+        "file_name": {
           "type": "string"
         }
       },
@@ -900,7 +953,7 @@
   },
   {
     "name": "get_preset",
-    "description": "One preset in full: content, versions, comments, licence, credit.",
+    "description": "One preset in full: content, versions, comments, licence, credit. settings_by_role: raw values as stored in the sound, by role.",
     "inputSchema": {
       "type": "object",
       "properties": {
