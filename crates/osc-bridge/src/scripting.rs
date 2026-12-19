@@ -19,7 +19,7 @@
 use anyhow::{anyhow, bail, Context, Result};
 use mlua::{Lua, LuaOptions, StdLib, Table, Value};
 use serde_json::Value as JsonValue;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -110,6 +110,8 @@ pub struct ScriptEngine {
     lua: Lua,
     /// Nanoseconds since `epoch` at which the current run must stop; read by
     /// the instruction hook, set at the start of each run.
+    /// Set when a run must stop; the guards and the hook re-raise it until the call ends.
+    stopped: Arc<AtomicBool>,
     deadline_nanos: Arc<AtomicU64>,
     epoch: Instant,
     /// Instructions consumed by the current call, and the profile's budget.
@@ -165,7 +167,7 @@ impl ScriptEngine {
     fn new_inner(routes: Option<Arc<Mutex<DynamicRoutes>>>, dev: Option<&Device>) -> Result<Self> {
         // Load only the safe subset: math, string, table. (Lua 5.4 drops bit32;
         // bitwise ops are available via operators `&`, `|`, `~`, `<<`, `>>`.)
-        let libs = StdLib::MATH | StdLib::STRING | StdLib::TABLE;
+        let libs = StdLib::MATH | StdLib::STRING | StdLib::TABLE | StdLib::COROUTINE;
         let lua = Lua::new_with(libs, LuaOptions::new())
             .map_err(|e| anyhow!("mlua init: {e}"))?;
         lua.set_memory_limit(DEFAULT_MEMORY_LIMIT_BYTES)
@@ -187,6 +189,18 @@ impl ScriptEngine {
         let memory_limit = Arc::new(AtomicUsize::new(DEFAULT_MEMORY_LIMIT_BYTES));
         let bounds = natives::Bounds { deadline_nanos: deadline_nanos.clone(), epoch, memory: memory_limit.clone() };
         natives::install(&lua, bounds).map_err(|e| anyhow!("bounded library: {e}"))?;
+        let stopped = Arc::new(AtomicBool::new(false));
+        let used = Arc::new(AtomicU64::new(0));
+        let budget = Arc::new(AtomicU64::new(DEFAULT_INSTRUCTION_BUDGET));
+        let guard = StopGuard {
+            stopped: stopped.clone(),
+            deadline: deadline_nanos.clone(),
+            epoch,
+            used: used.clone(),
+            budget: budget.clone(),
+        };
+        guard.arm(&lua)?;
+        install_stop_guards(&lua, guard)?;
 
         // Inject `ob.*` helpers.
         let ob = lua.create_table().map_err(|e| anyhow!("ob table: {e}"))?;
@@ -268,23 +282,7 @@ impl ScriptEngine {
         let values: Arc<Mutex<HashMap<String, i64>>> = Arc::new(Mutex::new(HashMap::new()));
         if let Some(dev) = dev { install_electra_api(&lua, dev, values.clone())?; }
 
-        let deadline_hook = deadline_nanos.clone();
-        let triggers = mlua::HookTriggers::new().every_nth_instruction(INSTRUCTION_INTERVAL);
-        let used = Arc::new(AtomicU64::new(0));
-        let budget = Arc::new(AtomicU64::new(DEFAULT_INSTRUCTION_BUDGET));
-        let (used_hook, budget_hook) = (used.clone(), budget.clone());
-        lua.set_hook(triggers, move |_, _| {
-            let n = used_hook.fetch_add(INSTRUCTION_INTERVAL as u64, Ordering::Relaxed)
-                + INSTRUCTION_INTERVAL as u64;
-            let now = epoch.elapsed().as_nanos() as u64;
-            if now > deadline_hook.load(Ordering::Relaxed) || n > budget_hook.load(Ordering::Relaxed) {
-                Err(mlua::Error::RuntimeError("script timeout".into()))
-            } else {
-                Ok(mlua::VmState::Continue)
-            }
-        });
-
-        Ok(Self { lua, deadline_nanos, epoch, instructions_used: used, instruction_budget: budget, memory_limit, emit_queue, osc_queue, values })
+        Ok(Self { lua, stopped, deadline_nanos, epoch, instructions_used: used, instruction_budget: budget, memory_limit, emit_queue, osc_queue, values })
     }
 
     /// Drain SysEx blocks emitted during the last script call. The runtime
@@ -315,6 +313,7 @@ impl ScriptEngine {
         let prev_mem = self.lua.set_memory_limit(new_mem)
             .map_err(|e| anyhow!("set memory limit: {e}"))?;
 
+        self.stopped.store(false, Ordering::Relaxed);
         self.memory_limit.store(new_mem, Ordering::Relaxed);
         self.instructions_used.store(0, Ordering::Relaxed);
         self.instruction_budget.store(profile.instructions(), Ordering::Relaxed);
@@ -322,6 +321,7 @@ impl ScriptEngine {
         self.deadline_nanos.store(deadline, Ordering::Relaxed);
         let result = f();
         self.deadline_nanos.store(u64::MAX, Ordering::Relaxed);
+        self.stopped.store(false, Ordering::Relaxed);
         let _ = self.lua.set_memory_limit(prev_mem);
 
         match result {
@@ -406,6 +406,107 @@ impl ScriptEngine {
             Ok(())
         })
     }
+}
+
+/// What stops a run: the flag, the deadline and the instruction budget, read by
+/// the count hook and by the guards of [`STOP_GUARDS`].
+#[derive(Clone)]
+struct StopGuard {
+    stopped: Arc<AtomicBool>,
+    deadline: Arc<AtomicU64>,
+    epoch: Instant,
+    used: Arc<AtomicU64>,
+    budget: Arc<AtomicU64>,
+}
+
+impl StopGuard {
+    fn timeout() -> mlua::Error { mlua::Error::RuntimeError("script timeout".into()) }
+
+    /// One count-hook step: raises the stop while it is set, and sets it when
+    /// the deadline or the budget is passed.
+    fn step(&self) -> mlua::Result<mlua::VmState> {
+        if self.stopped.load(Ordering::Relaxed) { return Err(Self::timeout()); }
+        let n = self.used.fetch_add(INSTRUCTION_INTERVAL as u64, Ordering::Relaxed) + INSTRUCTION_INTERVAL as u64;
+        if self.expired() || n > self.budget.load(Ordering::Relaxed) {
+            self.stopped.store(true, Ordering::Relaxed);
+            return Err(Self::timeout());
+        }
+        Ok(mlua::VmState::Continue)
+    }
+
+    fn expired(&self) -> bool {
+        self.epoch.elapsed().as_nanos() as u64 > self.deadline.load(Ordering::Relaxed)
+    }
+
+    /// Re-raise the stop of the call in progress.
+    fn check(&self) -> mlua::Result<()> {
+        if self.stopped.load(Ordering::Relaxed) || self.expired() {
+            self.stopped.store(true, Ordering::Relaxed);
+            return Err(Self::timeout());
+        }
+        Ok(())
+    }
+
+    /// Set the count hook on the running thread: mlua keeps a hook for one
+    /// thread only, so each switch of coroutine moves it to the thread that runs.
+    fn arm(&self, lua: &Lua) -> Result<()> {
+        let g = self.clone();
+        let triggers = mlua::HookTriggers::new().every_nth_instruction(INSTRUCTION_INTERVAL);
+        lua.set_hook(triggers, move |_, _| g.step());
+        Ok(())
+    }
+}
+
+/// Lua that makes the stop final for the call in progress: `pcall`, `xpcall`,
+/// the coroutine functions re-raise it before the call and after it returns,
+/// so a script cannot catch it and go on. A coroutine runs under the hook as
+/// well: its body and each return from a switch of thread re-arm the hook.
+const STOP_GUARDS: &str = r#"
+local check, arm, pcall0, xpcall0, unpack = ...
+local create, resume, close, yield = coroutine.create, coroutine.resume, coroutine.close, coroutine.yield
+local function after(...) arm() check() return ... end
+local function done(...) check() return ... end
+_G.pcall = function(f, ...) check() return done(pcall0(f, ...)) end
+_G.xpcall = function(f, h, ...)
+  check()
+  -- The handler runs under a protected call: a stop raised inside it must not
+  -- leave the hook disabled (Lua runs the handler with hooks off).
+  local function handler(m)
+    local ok, r = pcall0(h, m)
+    if ok then return r end
+    return m
+  end
+  return done(xpcall0(f, handler, ...))
+end
+coroutine.create = function(f)
+  return create(function(...) arm() return f(...) end)
+end
+coroutine.resume = function(co, ...) check() return after(resume(co, ...)) end
+coroutine.close = function(co) check() return after(close(co)) end
+coroutine.yield = function(...) return after(yield(...)) end
+coroutine.wrap = function(f)
+  local co = coroutine.create(f)
+  return function(...)
+    check()
+    local r = table.pack(resume(co, ...))
+    arm() check()
+    if not r[1] then error(r[2], 0) end
+    return unpack(r, 2, r.n)
+  end
+end
+"#;
+
+/// Install the guards of [`STOP_GUARDS`].
+fn install_stop_guards(lua: &Lua, guard: StopGuard) -> Result<()> {
+    let g1 = guard.clone();
+    let check = lua.create_function(move |_, ()| g1.check()).map_err(|e| anyhow!("stop check: {e}"))?;
+    let arm = lua.create_function(move |lua, ()| guard.arm(lua).map_err(mlua::Error::external))
+        .map_err(|e| anyhow!("stop arm: {e}"))?;
+    let g = lua.globals();
+    let (pcall, xpcall): (Value, Value) = (g.get("pcall")?, g.get("xpcall")?);
+    let table: Table = g.get("table")?;
+    let unpack: Value = table.get("unpack")?;
+    lua.load(STOP_GUARDS).call::<()>((check, arm, pcall, xpcall, unpack)).map_err(|e| anyhow!("stop guards: {e}"))
 }
 
 fn install_routing_fns(

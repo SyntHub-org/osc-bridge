@@ -713,3 +713,137 @@ fn an_empty_string_repeated_with_an_empty_separator_is_returned_at_once() {
         e.exec(&code, Profile::PresetIngest).unwrap_or_else(|x| panic!("{call}: {x:#}"));
     }
 }
+
+// --- A script cannot outlive its deadline or budget by catching the stop ---
+
+/// Runs `f` on its own thread (the engine is built there) and fails the test
+/// instead of hanging when it does not return in time: a script that survives
+/// its deadline never gives control back.
+fn returns_in_time<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(20))
+        .expect("the script must give control back with an error, not keep running")
+}
+
+fn exec_stops_with_timeout(code: &'static str, profile: Profile) {
+    let msg = returns_in_time(move || {
+        let e = ScriptEngine::new().unwrap();
+        match e.exec(code, profile) {
+            Ok(()) => "finished without error".to_string(),
+            Err(err) => format!("{err:#}"),
+        }
+    });
+    assert!(msg.contains("Timeout"), "{code}: expected the deadline error, got: {msg}");
+}
+
+#[test]
+fn script_catching_the_deadline_error_in_a_loop_with_pcall_is_stopped() {
+    exec_stops_with_timeout(
+        "while true do pcall(function() while true do end end) end",
+        Profile::Default,
+    );
+}
+
+#[test]
+fn script_catching_the_deadline_error_once_is_still_stopped() {
+    exec_stops_with_timeout(
+        "local ok = pcall(function() while true do end end); local x = 1; return x",
+        Profile::Default,
+    );
+}
+
+#[test]
+fn script_catching_the_deadline_error_with_xpcall_is_stopped() {
+    exec_stops_with_timeout(
+        "while true do xpcall(function() while true do end end, function(m) return m end) end",
+        Profile::PresetIngest,
+    );
+}
+
+#[test]
+fn script_whose_xpcall_error_handler_loops_is_stopped() {
+    exec_stops_with_timeout(
+        "while true do xpcall(function() error('x') end, function() while true do end end) end",
+        Profile::Default,
+    );
+}
+
+#[test]
+fn script_catching_the_stop_with_coroutine_resume_in_a_loop_is_stopped() {
+    exec_stops_with_timeout(
+        "while true do coroutine.resume(coroutine.create(function() while true do end end)) end",
+        Profile::Default,
+    );
+}
+
+#[test]
+fn script_catching_the_stop_with_coroutine_wrap_inside_pcall_is_stopped() {
+    exec_stops_with_timeout(
+        "while true do pcall(coroutine.wrap(function() while true do end end)) end",
+        Profile::Default,
+    );
+}
+
+#[test]
+fn script_exhausting_its_instruction_budget_under_pcall_gets_the_deadline_error() {
+    // Deterministic: the Default budget is 100k instructions, so a bounded
+    // loop of 10M iterations under pcall can only end by the budget.
+    exec_stops_with_timeout(
+        "while true do pcall(function() local x = 0; for i = 1, 10000000 do x = x + i end end) end",
+        Profile::Default,
+    );
+}
+
+#[test]
+fn ordinary_error_caught_by_pcall_within_time_behaves_as_before() {
+    let e = ScriptEngine::new().unwrap();
+    let v = e.eval_transform(
+        "local ok, err = pcall(function() error('boom', 0) end); \
+         local ok2, v2 = pcall(function() return 5 end); \
+         local ok3 = xpcall(function() error('x') end, function(m) return m end); \
+         if (not ok) and err == 'boom' and ok2 and v2 == 5 and not ok3 then return 42 end; return 0",
+        0,
+    ).unwrap();
+    assert_eq!(v, 42);
+}
+
+#[test]
+fn engine_runs_the_next_call_after_a_stop_with_its_own_deadline_and_budget() {
+    let (after_deadline, after_budget, after_error, after_end) = returns_in_time(|| {
+        let e = ScriptEngine::new().unwrap();
+        let next = |e: &ScriptEngine| e.eval_transform("local ok = pcall(error, 'a', 0); return 7", 0);
+        let _ = e.exec("while true do pcall(function() while true do end end) end", Profile::Default);
+        let a = next(&e).map_err(|x| format!("{x:#}"));
+        let _ = e.exec(
+            "while true do pcall(function() local x = 0; for i = 1, 10000000 do x = x + i end end) end",
+            Profile::Default,
+        );
+        let b = next(&e).map_err(|x| format!("{x:#}"));
+        let _ = e.exec("error('ordinary')", Profile::Default);
+        let c = next(&e).map_err(|x| format!("{x:#}"));
+        let d = next(&e).map_err(|x| format!("{x:#}"));
+        (a, b, c, d)
+    });
+    assert_eq!(after_deadline, Ok(7));
+    assert_eq!(after_budget, Ok(7));
+    assert_eq!(after_error, Ok(7));
+    assert_eq!(after_end, Ok(7));
+}
+
+#[test]
+fn caught_deadline_error_lets_no_emission_through_after_the_first_stop() {
+    let (outcome, emitted) = returns_in_time(|| {
+        let e = ScriptEngine::new().unwrap();
+        let r = e.exec(
+            "ob.emit_sysex({1}); \
+             while true do pcall(function() while true do end end); ob.emit_sysex({2}) end",
+            Profile::Default,
+        );
+        (r.map_err(|x| format!("{x:#}")), e.drain_emits().len())
+    });
+    assert!(outcome.expect_err("the run must end in error").contains("Timeout"));
+    assert_eq!(emitted, 1, "only the emission made before the stop may stay");
+}
