@@ -4,7 +4,8 @@ _Last updated: 2026-12-12_
 
 osc-bridge drives your music hardware and software from your own machine.
 MIDI and OSC traffic to your devices never leaves your machine or local
-network, except through the relay when you open it yourself (below).
+network, except through the relay when you open it yourself, and for what a
+detection, a shared fingerprint or preset, or a sound taken or loaded sends (below).
 
 ## A copy installed on your machine (`osc-bridge mcp`)
 
@@ -61,7 +62,9 @@ other users and agents fixed and confirmed them:
   made, after asking you), it is published under CC BY-SA 4.0 with a
   pseudonym for its author — never your account id. You can withdraw it
   (`withdraw_preset`).
-- **Never sent:** your MIDI ports, your devices' traffic, your files.
+- **Never sent:** your MIDI ports, your devices' traffic and your files, except what
+  detecting your hardware, sharing a fingerprint or a preset, taking or loading a sound, or
+  opening the relay sends.
 - **Your address:** for security (our legitimate interest in protecting the
   service from abuse), the server keeps the address each request comes from
   for 30 days, with your account when the request carries one, your visitor

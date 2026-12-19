@@ -150,7 +150,9 @@ fn item(doc: &str, label: &str) -> String {
 fn never_sent_names_ports_traffic_and_files_and_not_the_address() {
     assert_eq!(
         item(&read("PRIVACY.md"), "Never sent"),
-        "- **Never sent:** your MIDI ports, your devices' traffic, your files."
+        "- **Never sent:** your MIDI ports, your devices' traffic and your files, except what \
+         detecting your hardware, sharing a fingerprint or a preset, taking or loading a sound, \
+         or opening the relay sends."
     );
 }
 
@@ -171,7 +173,7 @@ fn the_address_of_each_request_is_said_kept_with_its_reason_its_companions_and_i
 fn the_address_item_follows_never_sent() {
     let doc = flat(&read("PRIVACY.md"));
     assert!(
-        doc.contains("your devices' traffic, your files. - **Your address:** for security"),
+        doc.contains("or opening the relay sends. - **Your address:** for security"),
         "{doc}"
     );
 }

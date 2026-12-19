@@ -33,7 +33,8 @@
 //! `Link: <url>; rel="deprecation"`, RFC 9745) is told once per run: on
 //! standard error, and in the next MCP tool result (`newer_notice_once`).
 //!
-//! The MIDI ports never leave the machine. Sharing is on by default; the
+//! The MIDI ports never leave the machine, except what a detection, a shared
+//! fingerprint or preset, or a sound taken or loaded sends. Sharing is on by default; the
 //! user turns it off with `osc-bridge privacy` (`Settings`): `--offline on`
 //! cuts the link (only the drivers already cached are used, nothing is sent),
 //! `--private <device>` keeps one device's reports on the machine.
@@ -126,7 +127,8 @@ const SETTINGS_HELP: &str = "\
 # fixed and confirmed them; your reports and fixes go to the server under an
 # anonymous account. MIDI ports and the traffic of your devices never leave
 # this machine, except through the relay when you open it yourself
-# (`osc-bridge connect`).
+# (`osc-bridge connect`), and for what a detection, a shared fingerprint or
+# preset, or a sound taken or loaded sends.
 ";
 
 impl Settings {

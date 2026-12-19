@@ -157,7 +157,9 @@ linked to it.
   for the rest. See
   [shared presets](https://synthub.org/api/#shared-presets).
 
-Your MIDI ports and your devices' traffic never leave your machine. Sharing
+Your MIDI ports and your devices' traffic never leave your machine, except what detecting
+your hardware, sharing a fingerprint or a preset, taking or loading a sound, or opening the
+relay sends. Sharing
 is on by default; you choose what stays on your machine in a commented
 settings file, `<config>/osc-bridge/settings.toml`, created the first time
 osc-bridge starts: `offline = true` cuts the link, and `private = [...]` lists

@@ -11,6 +11,12 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+### Fixed
+
+- `PRIVACY.md`, `docs/MCP.md` and the settings file no longer say that ports and
+  device traffic leave only through the relay: they name what a detection, a shared
+  fingerprint or preset, and a sound taken or loaded send.
+
 ## [0.31.0] — 2026-12-19
 
 ### Changed — the relayed tool definitions follow the service
