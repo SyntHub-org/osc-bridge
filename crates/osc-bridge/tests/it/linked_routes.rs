@@ -151,6 +151,17 @@ fn list_routes_of_a_driver_whose_four_lists_are_written_empty_is_asked_of_the_se
 }
 
 #[test]
+fn list_routes_of_a_driver_with_only_midi_out_is_asked_of_the_service() {
+    let driver = json!({ "$schema": D07, "device": { "name": "Box", "vendor": "Acme", "osc_prefix": "/box" },
+        "midi_out": { "default_channel": 3 } });
+    let rig = Rig::new(&driver.to_string());
+    rig.gives(&noted());
+    let reply = rig.ask("acme/box");
+    assert_given_as_the_service_gives_it(&reply, &noted());
+    assert_eq!(rig.sent(), [relayed_call()]);
+}
+
+#[test]
 fn list_routes_gives_the_note_of_the_service_for_a_driver_already_in_the_cache() {
     let rig = Rig::new(&bare());
     linked(None, &rig.server.base, &rig.cache(), &[], &[("get_device_docs", json!({ "device": "acme/box" }))]);

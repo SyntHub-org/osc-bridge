@@ -378,6 +378,42 @@ fn dynamic_out(routes: &Arc<Mutex<DynamicRoutes>>, msg: &OscMessage) -> Option<R
     Some(u7.map(|u7| vec![0xB0 | (route.channel & 0x0F), route.cc & 0x7F, u7]))
 }
 
+/// An argument of a performance route as `list_routes` says it.
+pub struct PerformanceArg {
+    pub name: &'static str,
+    pub min: i64,
+    pub max: i64,
+    /// The value taken when the argument is left out; none when it is required.
+    pub default: Option<i64>,
+}
+
+/// A performance route `midi_out` opens: its address under the prefix (`<controller>` for the
+/// number of a `cc`), its arguments in sending order (the controller of a `cc` first, in the
+/// path), and its title. `try_midi_out` accepts these addresses and no others.
+pub struct PerformanceRoute {
+    pub path: &'static str,
+    pub title: &'static str,
+    pub args: &'static [PerformanceArg],
+}
+
+const fn req(name: &'static str, max: i64) -> PerformanceArg {
+    PerformanceArg { name, min: 0, max, default: None }
+}
+const fn opt(name: &'static str, max: i64, default: i64) -> PerformanceArg {
+    PerformanceArg { name, min: 0, max, default: Some(default) }
+}
+
+/// The performance routes, the channel last in each (its default is the `midi_out` one).
+pub const PERFORMANCE_ROUTES: [PerformanceRoute; 7] = [
+    PerformanceRoute { path: "/note/on", title: "Start a note", args: &[req("note", 127), req("velocity", 127), opt("channel", 15, 0)] },
+    PerformanceRoute { path: "/note/off", title: "Release a note", args: &[req("note", 127), opt("velocity", 127, 0), opt("channel", 15, 0)] },
+    PerformanceRoute { path: "/pitchbend", title: "Bend the pitch, 8192 is the centre", args: &[req("value", 16383), opt("channel", 15, 0)] },
+    PerformanceRoute { path: "/aftertouch", title: "Press on the whole channel", args: &[req("pressure", 127), opt("channel", 15, 0)] },
+    PerformanceRoute { path: "/poly_aftertouch", title: "Press on one note", args: &[req("note", 127), req("pressure", 127), opt("channel", 15, 0)] },
+    PerformanceRoute { path: "/program_change", title: "Select a program", args: &[req("program", 127), opt("channel", 15, 0)] },
+    PerformanceRoute { path: "/cc/<controller>", title: "Send a control change", args: &[req("controller", 127), req("value", 127), opt("channel", 15, 0)] },
+];
+
 /// Handle the standard performance-MIDI OSC routes enabled by `midi_out`.
 /// Returns the assembled MIDI bytes or the reason an argument is refused, or
 /// None if `msg.addr` is not a performance route for this device or lacks an
@@ -1587,12 +1623,18 @@ fn enqueue(tx: &Sender<Paced>, frm: Vec<u8>, addr: &str, ans: &Answer) {
     enqueue_paced(tx, Paced::now(frm), addr, ans);
 }
 
+/// What the log calls a frame it sent: SysEx when it opens with 0xF0, else plain MIDI.
+pub fn midi_label(bytes: &[u8]) -> &'static str {
+    if bytes.first() == Some(&0xF0) { "SysEx" } else { "MIDI" }
+}
+
 fn enqueue_paced(tx: &Sender<Paced>, frm: Paced, addr: &str, ans: &Answer) {
     let len = frm.bytes.len();
+    let sent = frm.bytes.clone();
     if let Err(e) = tx.try_send(frm) {
         ans.fault(addr, format!("emission queue refused the frame: {e}"));
     } else {
-        eprintln!("  [{}] {addr} -> {len} bytes SysEx", ans.from);
+        eprintln!("  [{}] {addr} -> {len} bytes {}", ans.from, midi_label(&sent));
     }
 }
 

@@ -73,6 +73,8 @@ mod launch_control_xl_3;
 mod message_faults;
 mod midi_in_templates;
 mod midi_out;
+mod performance_routes;
+mod log_frame_label;
 mod newer_version_notice;
 mod npm_release_links;
 mod npm_publication;

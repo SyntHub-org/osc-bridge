@@ -15,8 +15,15 @@ is tracked explicitly under each release.
 
 - `take_sound` and `load_preset` keep on the machine the replies of a private device, or of a device the machine cannot judge while the private list is not empty: they declare `confirm_private` (optional boolean, never sent to the service), and without `confirm_private: true` such a call is refused with the way to give the agreement.
 
+### Added
+
+- `list_routes` gives a `performance` list: the playing addresses (`/note/on`, `/note/off`, `/pitchbend`, `/aftertouch`,
+  `/poly_aftertouch`, `/program_change`, `/cc/<controller>`) of a driver with `midi_out`, with their arguments, bounds and
+  default channel. `filter`, `limit` and `remaining` cover it; the relay condition is unchanged.
+
 ### Fixed
 
+- The bridge's log says SysEx only for a SysEx frame; a note or a CC is no longer logged as SysEx.
 - `PRIVACY.md`, `docs/MCP.md` and the settings file no longer say that ports and
   device traffic leave only through the relay: they name what a detection, a shared
   fingerprint or preset, and a sound taken or loaded send.

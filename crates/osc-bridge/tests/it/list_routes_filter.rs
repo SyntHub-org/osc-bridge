@@ -262,7 +262,7 @@ fn a_limit_that_is_not_a_whole_number_of_at_least_one_is_refused() {
 // ---- what is not given ------------------------------------------------------
 
 fn remaining(commands: u64, cc: u64, params: u64, triggers: u64) -> Value {
-    json!({ "commands": commands, "cc_params": cc, "params": params, "triggers": triggers })
+    json!({ "commands": commands, "cc_params": cc, "params": params, "triggers": triggers, "performance": 0 })
 }
 
 #[test]
