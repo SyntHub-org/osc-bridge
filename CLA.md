@@ -26,7 +26,7 @@ The text below is what applies; the summary above only explains it.
 "You" means the person or legal entity submitting a Contribution.
 "Contribution" means any work of authorship, including code, documentation
 and device data, that You submit to the osc-bridge repository
-(github.com/roomi-fields/osc-bridge), by pull request or otherwise, from the
+(gitlab.com/Roomi-Fields/osc-bridge), by pull request or otherwise, from the
 day You accept this Agreement. "Maintainer" means roomi-fields, the owner of
 that repository, and its successors.
 
