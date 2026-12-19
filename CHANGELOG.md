@@ -11,6 +11,8 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+## [0.31.0] — 2026-12-19
+
 ### Changed — the relayed tool definitions follow the service
 
 - The embedded copy of the service's tool list is refreshed: it now holds `list_controls`, and the relayed definitions of
