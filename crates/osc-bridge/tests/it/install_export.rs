@@ -512,6 +512,51 @@ fn an_open_left_without_reply_and_without_a_possible_close_says_the_file_may_hav
     assert!(e.contains("may have stayed open"), "{e}");
 }
 
+// ---- a failure at the close, the writes done -----------------------------------------------
+
+fn answers_all_but_the_close(m: &[u8]) -> Option<Vec<u8>> {
+    deluge_answers(m).filter(|_| !has(m, "\"close\""))
+}
+
+/// The attempt number of the close of the Deluge with the test source: after the open and every write.
+fn unanswered_attempts() -> usize {
+    let mut bench = Bench::new(&["Deluge MIDI 1"], deluge_answers);
+    run(&source(), &deluge(), true, &mut bench).0.unwrap();
+    bench.attempts
+}
+
+fn a_close_that_cannot_be_built() -> osd::Device {
+    let mut target = deluge();
+    replace_captured(&mut target, 2, |t| {
+        if let osd::SendToken::Captured { name, .. } = t {
+            *name = "token".into();
+        }
+    });
+    target
+}
+
+#[test]
+fn a_close_that_fails_after_the_writes_says_the_file_may_have_stayed_open_and_to_check_the_device() {
+    let mut unanswered = Bench::new(&["Deluge MIDI 1"], answers_all_but_the_close);
+    let mut refused = Bench::new(&["Deluge MIDI 1"], deluge_answers);
+    refused.broken_from = Some(unanswered_attempts()); // every attempt from the close on is refused
+    let mut unbuilt = Bench::new(&["Deluge MIDI 1"], deluge_answers);
+    let cases = [
+        (failed(&deluge(), &mut unanswered), "no reply"),
+        (failed(&deluge(), &mut refused), "port closed"),
+        (failed(&a_close_that_cannot_be_built(), &mut unbuilt), "token"),
+    ];
+    assert_eq!((closes(&unanswered), closes(&unbuilt)), (1, 0), "the close is tried once, or cannot be built");
+    assert_eq!(refused.attempts, unanswered_attempts(), "the refused close is tried once");
+    for (e, cause) in cases {
+        assert!(e.contains("close") && e.contains(cause), "the step and the cause: {e}");
+        assert!(e.contains("message(s) already sent"), "the count of messages: {e}");
+        assert!(e.contains("may have stayed open") && e.contains("Deluge"), "{e}");
+        assert!(e.contains("check"), "{e}");
+        assert!(!e.contains("incomplete"), "the file is not said incomplete: {e}");
+    }
+}
+
 // ---- the wait for a reply -------------------------------------------------------------------
 
 #[test]

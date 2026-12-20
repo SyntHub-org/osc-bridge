@@ -23,6 +23,8 @@ is tracked explicitly under each release.
 
 ### Fixed
 
+- A file send whose close fails (no reply, refused, or not sent) after the writes went says the file may have stayed open on the device and to check the device before using it again, without calling the file incomplete.
+
 - The bridge's log says SysEx only for a SysEx frame; a note or a CC is no longer logged as SysEx.
 - `PRIVACY.md`, `docs/MCP.md` and the settings file no longer say that ports and
   device traffic leave only through the relay: they name what a detection, a shared

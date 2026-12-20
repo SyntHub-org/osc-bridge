@@ -124,7 +124,10 @@ fn play(steps: &[Step], path: &str, file: &[u8], port: &str, midi: &mut dyn Midi
             return Err(if run.sent == 0 { failed } else { run.give_up(steps, kind, failed) });
         }
     }
-    run.step(steps, StepKind::Close, file).map_err(|why| stopped(StepKind::Close, name, run.sent, why))?;
+    run.step(steps, StepKind::Close, file).map_err(|why| {
+        // The writes went: the file is whole, but the close did not, so it may still be open.
+        format!("{}; the file {path} may have stayed open on {name}: check the device before using it again", stopped(StepKind::Close, name, run.sent, why))
+    })?;
     Ok(run.sent)
 }
 
