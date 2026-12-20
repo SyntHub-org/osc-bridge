@@ -7,7 +7,7 @@
       "properties": {
         "query": {
           "type": "string",
-          "description": "Words of vendor, name or OSC prefix."
+          "description": "Vendor, name or OSC prefix words."
         },
         "vendor": {
           "type": "string",
@@ -34,7 +34,7 @@
         },
         "role": {
           "type": "string",
-          "description": "A control: /Filter/Cutoff, or a part, /Filter/Envelope. Commas: any."
+          "description": "Control (/Filter/Cutoff) or part (/Filter/Envelope); commas: any."
         }
       },
       "additionalProperties": false
@@ -129,7 +129,7 @@
   },
   {
     "name": "list_routes",
-    "description": "What a device takes: settings (CC, NRPN, SysEx), commands, triggers, replies, banks, credit. Several meanings: possible_meanings, to_confirm; filter reads titles.",
+    "description": "What a device takes: settings (CC, NRPN, SysEx), commands, triggers, replies, banks, credit. Ambiguity: possible_meanings, to_confirm; filter reads titles.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -214,18 +214,18 @@
   },
   {
     "name": "list_controls",
-    "description": "A device's controls by role, most important first: priority, range, how to command.",
+    "description": "A device's controls by role and priority: range, how to command.",
     "inputSchema": {
       "type": "object",
-      "required": [
-        "device"
-      ],
       "properties": {
         "device": {
           "type": "string",
           "description": "An id from list_devices, or name."
         }
-      }
+      },
+      "required": [
+        "device"
+      ]
     },
     "outputSchema": {
       "type": "object",
@@ -251,7 +251,7 @@
   },
   {
     "name": "export_device",
-    "description": "Export a driver (OSCQuery, MIDNAM, Electra One…) as text or link, with credit, for a signed-in person.",
+    "description": "Export a driver (see format) as text or link, with credit; signed-in only.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -339,7 +339,7 @@
         },
         "address": {
           "type": "string",
-          "description": "One address of list_routes; omit for the whole driver."
+          "description": "A list_routes address; omit for the whole driver."
         },
         "firmware": {
           "type": "string"
@@ -372,13 +372,17 @@
         },
         "trust": {
           "type": "object"
+        },
+        "counted": {
+          "type": "boolean"
         }
       },
       "required": [
         "recorded",
         "report",
         "status",
-        "trust"
+        "trust",
+        "counted"
       ]
     },
     "annotations": {
@@ -391,7 +395,7 @@
   },
   {
     "name": "get_trust",
-    "description": "Users' reports on a driver: status per address and firmware. Judge a fact by its state, read source_tier before relying on it; the two can differ; an unknown state is no proof.",
+    "description": "Users' reports on a driver: status per address, firmware. Judge a fact by its state and source_tier, which can differ; unknown is no proof.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -445,7 +449,7 @@
       "properties": {
         "device": {
           "type": "string",
-          "description": "Driver id, or vendor and model of a device without a driver."
+          "description": "Driver id, or vendor and model if none."
         },
         "address": {
           "type": "string"
@@ -500,7 +504,7 @@
   },
   {
     "name": "submit_driver",
-    "description": "Contribute a driver (Open Synth Descriptors, https://synthub.org/osd/) with its source and licence.",
+    "description": "Contribute a driver (https://synthub.org/osd/), with source and licence.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -533,7 +537,7 @@
   },
   {
     "name": "submit_fix",
-    "description": "Propose a correction, published once 3 signed-in people validate it, under the sheet's licence, credited to you.",
+    "description": "Propose a correction, published once 3 signed-in people validate it, credited to you, under the sheet's licence.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -591,7 +595,7 @@
   },
   {
     "name": "get_contribution",
-    "description": "Where a contribution of yours stands, and why.",
+    "description": "Your contribution's status, and why.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -689,7 +693,7 @@
         },
         "derived_from": {
           "type": "string",
-          "description": "Id of the preset it was made from."
+          "description": "Source preset id."
         },
         "hex": {
           "type": "string",
@@ -722,7 +726,7 @@
         },
         "request_hex": {
           "type": "string",
-          "description": "With code: the dump request to send."
+          "description": "With code: dump request."
         },
         "seconds": {
           "type": "integer",
@@ -956,7 +960,7 @@
   },
   {
     "name": "get_preset",
-    "description": "One preset in full: content, versions, comments, licence, credit. settings_by_role: stored values, by role.",
+    "description": "One preset in full: content, versions, comments, licence, credit. settings_by_role: stored values.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1018,6 +1022,21 @@
       "destructiveHint": false,
       "idempotentHint": true,
       "openWorldHint": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "counted": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "counted"
+      ]
     }
   },
   {
@@ -1050,7 +1069,7 @@
       "destructiveHint": false,
       "idempotentHint": true
     },
-    "description": "Say if a firmware version works for the user. Ask their consent first."
+    "description": "Say if a firmware version works. Ask their consent first."
   },
   {
     "name": "withdraw_preset",
@@ -1186,7 +1205,7 @@
   },
   {
     "name": "follow_author",
-    "description": "Follow (on) or see an author or device; else news of those followed.",
+    "description": "Follow (on) or see an author, device or firmware; else your feed.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1203,6 +1222,9 @@
           "maximum": 50
         },
         "device": {
+          "type": "string"
+        },
+        "firmware": {
           "type": "string"
         }
       },
@@ -1293,7 +1315,7 @@
       "idempotentHint": true,
       "openWorldHint": true
     },
-    "description": "The relay the user opened at https://synthub.org/connect/: ports and confirmed drivers. Sends nothing."
+    "description": "The user's relay (https://synthub.org/connect/): ports, confirmed drivers. Sends nothing."
   },
   {
     "name": "relay_detect",
@@ -1312,13 +1334,13 @@
         },
         "maker_requests": {
           "type": "boolean",
-          "description": "Also the makers' identity requests."
+          "description": "Also maker identity requests."
         },
         "listen_ms": {
           "type": "integer",
           "minimum": 0,
           "maximum": 20000,
-          "description": "Then match the knobs the user turns."
+          "description": "Then match turned knobs."
         }
       },
       "additionalProperties": false,
@@ -1332,7 +1354,7 @@
       "idempotentHint": true,
       "openWorldHint": true
     },
-    "description": "Identify the devices on a relay. Changes nothing; tell the user before maker requests, which wait for the accept."
+    "description": "Identify devices on a relay. Changes nothing; tell the user before maker requests, which wait for accept."
   },
   {
     "name": "relay_send",
@@ -1362,7 +1384,7 @@
         },
         "port": {
           "type": "string",
-          "description": "Output port name or part of it."
+          "description": "Port name or part of it."
         },
         "gap_ms": {
           "type": "integer",
@@ -1383,7 +1405,7 @@
       "openWorldHint": true,
       "destructiveHint": false
     },
-    "description": "Send a driver address with args, or raw hex. SysEx but the Identity Request may overwrite memory: tell the user, who accepts it at the relay (up to 2 min)."
+    "description": "Send a driver address with args, or raw hex. SysEx but the Identity Request may overwrite memory: tell the user, who accepts at the relay (up to 2 min)."
   },
   {
     "name": "relay_listen",
@@ -1429,7 +1451,7 @@
         },
         "port": {
           "type": "string",
-          "description": "Output port name or part of it."
+          "description": "Port name or part of it."
         },
         "program": {
           "type": "integer",
@@ -1466,11 +1488,11 @@
         },
         "port": {
           "type": "string",
-          "description": "Output port name or part of it."
+          "description": "Port name or part of it."
         },
         "device": {
           "type": "string",
-          "description": "Another device of get_preset's loads_on."
+          "description": "Other device of loads_on."
         },
         "gap_ms": {
           "type": "integer",
@@ -1536,7 +1558,7 @@
       "openWorldHint": true,
       "destructiveHint": false
     },
-    "description": "Claim presets imported from a GitHub user: get a code for .synthub-claim.txt in <user>/<user>, then verify."
+    "description": "Claim presets imported from a GitHub user: get a code for <user>/<user>'s .synthub-claim.txt, then verify."
   },
   {
     "name": "validate_fix",
@@ -1711,6 +1733,6 @@
       "readOnlyHint": true,
       "idempotentHint": true
     },
-    "description": "Recognise a device from its Identity Reply, no relay. Unknown without strong proof."
+    "description": "Recognise a device from its Identity Reply, no relay; unknown without strong proof."
   }
 ]
