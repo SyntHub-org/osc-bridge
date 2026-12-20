@@ -1,5 +1,6 @@
 use super::*;
 use std::cell::RefCell;
+use std::sync::{Arc, Mutex};
 
 fn names(v: &[&str]) -> Vec<String> { v.iter().map(|s| s.to_string()).collect() }
 fn id(name: &str, rank: usize) -> PortId { PortId { name: name.into(), rank } }
@@ -94,4 +95,76 @@ fn a_survey_leaves_out_the_ports_of_the_program_and_never_opens_them() {
 #[test]
 fn a_survey_of_no_port_is_empty() {
     assert!(survey(&[], &[], &all_open).is_empty());
+}
+
+/// A MIDI system whose single input hands its callback to the test, which speaks through it.
+struct Speaking {
+    heard: Arc<Mutex<Option<OnMessage>>>,
+}
+
+struct NoOutput;
+impl OutputPort for NoOutput {
+    fn send(&mut self, _: &[u8]) -> Result<(), String> { Ok(()) }
+}
+
+impl PortSystem for Speaking {
+    fn outputs(&self) -> Vec<String> { vec!["Synth".into()] }
+    fn inputs(&self) -> Vec<String> { vec!["Synth".into()] }
+    fn open_output(&self, _: &PortId) -> Result<Box<dyn OutputPort>, String> { Ok(Box::new(NoOutput)) }
+    fn open_input(&self, _: &PortId, on_message: OnMessage) -> Result<Box<dyn Send>, String> {
+        *self.heard.lock().unwrap() = Some(on_message);
+        Ok(Box::new(()))
+    }
+}
+
+fn hardware_hearing() -> (Hardware, Arc<Mutex<Option<OnMessage>>>) {
+    let heard = Arc::new(Mutex::new(None));
+    let hardware = Hardware::over(Box::new(Speaking { heard: heard.clone() }), crate::capture::Asound::default()).unwrap();
+    (hardware, heard)
+}
+
+fn say(heard: &Arc<Mutex<Option<OnMessage>>>, message: &[u8]) {
+    (heard.lock().unwrap().as_mut().expect("the input is open"))(message);
+}
+
+#[test]
+fn messages_that_are_not_sysex_never_enter_the_reserve_received_reads() {
+    let (hardware, heard) = hardware_hearing();
+    for _ in 0..500 {
+        say(&heard, &[0xF8]);
+        say(&heard, &[0xFE]);
+        say(&heard, &[0x90, 60, 100]);
+        say(&heard, &[0x80, 60, 0]);
+    }
+    assert!(hardware.incoming.try_recv().is_err(), "the reserve holds nothing");
+}
+
+#[test]
+fn received_returns_nothing_for_a_device_that_only_sends_clock_and_notes() {
+    let (mut hardware, heard) = hardware_hearing();
+    for _ in 0..50 {
+        say(&heard, &[0xF8]);
+        say(&heard, &[0x90, 60, 100]);
+    }
+    assert!(hardware.received(Duration::from_millis(20)).is_empty());
+}
+
+#[test]
+fn received_still_returns_the_sysex_reply_among_other_messages() {
+    let (mut hardware, heard) = hardware_hearing();
+    say(&heard, &[0xF8]);
+    say(&heard, &[0xF0, 0x7E, 0x00, 0x06, 0x02, 0xF7]);
+    say(&heard, &[0x90, 60, 100]);
+    let got = hardware.received(Duration::from_millis(50));
+    assert_eq!(got, vec![("Synth".to_string(), vec![0xF0, 0x7E, 0x00, 0x06, 0x02, 0xF7])]);
+}
+
+#[test]
+fn a_listening_still_receives_every_message_sysex_or_not() {
+    let (hardware, heard) = hardware_hearing();
+    let tap = hardware.listen().unwrap();
+    let sent: Vec<Vec<u8>> = vec![vec![0xF8], vec![0xF0, 0x01, 0xF7], vec![0x90, 60, 100]];
+    for m in &sent { say(&heard, m); }
+    let got: Vec<Vec<u8>> = std::iter::from_fn(|| tap.try_recv().ok()).map(|e| e.bytes).collect();
+    assert_eq!(got, sent);
 }

@@ -266,8 +266,8 @@ impl Hardware {
             if let (Some(oi), Some(ii)) = (p.out_index, p.in_index) { heard_as.insert(in_ids[ii].clone(), out_names[oi].clone()); }
         }
         let taps: Taps = Arc::new(Mutex::new(Vec::new()));
-        let (tx, incoming) = channel();
-        taps.lock().map_err(|_| anyhow!("MIDI taps lock poisoned"))?.push(tx);
+        // The reserve `received` reads keeps only what it returns: the SysEx.
+        let (reserve, incoming) = channel();
         let outputs = RefCell::new(Vec::new());
         let out_states = survey(&out_names, &[], &|id| {
             let port = system.open_output(id)?;
@@ -276,9 +276,12 @@ impl Hardware {
         });
         let listeners = RefCell::new(Vec::new());
         let in_states = survey(&[], &in_names, &|id| {
-            let (sink, own) = (taps.clone(), id.clone());
+            let (sink, own, reserve) = (taps.clone(), id.clone(), reserve.clone());
             let on_message = move |msg: &[u8]| {
                 let at = Instant::now();
+                if !crate::librarian::split_sysex(msg).is_empty() {
+                    let _ = reserve.send(Event { port: own.clone(), at, bytes: msg.to_vec() });
+                }
                 if let Ok(mut taps) = sink.lock() {
                     taps.retain(|t| t.send(Event { port: own.clone(), at, bytes: msg.to_vec() }).is_ok());
                 }
