@@ -56,6 +56,7 @@ mod install_export_fetch;
 mod inspect_sysex_product_id;
 mod isolated_config;
 mod midi_opening;
+mod midi_single_opening;
 mod midi_through_opener;
 mod learn_mode;
 mod library_commands;

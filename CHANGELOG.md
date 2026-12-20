@@ -29,6 +29,8 @@ is tracked explicitly under each release.
 
 ### Fixed
 
+- During detection each MIDI port is opened once: `detect`, `detect_hardware` and `connect` with a private list no longer open a port a second time, which a system with exclusive ports (Windows) refused, so no identity reply was heard. An observation, a send, a listening and the learn mode now share the same openings; a port held by another program is still said with its cause, and the others go on.
+
 - A file send whose close fails (no reply, refused, or not sent) after the writes went says the file may have stayed open on the device and to check the device before using it again, without calling the file incomplete.
 
 - The OSCQuery namespace announces each trigger with the arguments the bridge accepts: velocity (1-127, 100 when omitted), note (the trigger's `note_range`), channel (0-15), with shorter signatures as OVERLOADS. A trigger with its natural note takes none to three arguments; one without needs velocity then note.

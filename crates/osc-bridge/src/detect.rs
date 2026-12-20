@@ -1,13 +1,10 @@
 //! Hardware detection: which MIDI devices are plugged in, read from the ports and from a
 //! capture. What an identity request names and how its reply is read lives in `recognition`.
 
-use anyhow::{anyhow, Result};
-use crate::capture::{Asound, Capture, Received, Request};
-use crate::recognition::{parse_identity_reply, send_plan, squash, tokens, Identity, Probe};
-use midir::{Ignore, MidiInput, MidiInputConnection, MidiOutput};
-use std::cell::RefCell;
+use anyhow::Result;
+use crate::capture::Capture;
+use crate::recognition::{parse_identity_reply, squash, tokens, Identity, Probe};
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// The ports a consent names, by index: each fragment is an exact index, else a part of one
@@ -89,7 +86,7 @@ pub fn winmm_name_matches(winmm: &str, port: &str) -> bool {
 /// The USB ids the system itself reads for the ports `outputs` and `inputs` (CoreMIDI on macOS,
 /// the WinRT device enumeration on Windows), by port name; empty elsewhere and for a port the system gives none for.
 #[cfg(target_os = "macos")]
-fn read_system_usb(outputs: &[String], inputs: &[String]) -> std::collections::BTreeMap<String, (u16, u16)> {
+pub(crate) fn read_system_usb(outputs: &[String], inputs: &[String]) -> std::collections::BTreeMap<String, (u16, u16)> {
     let mut found = std::collections::BTreeMap::new();
     let mut note = |name: Option<String>, object: &coremidi::Object| {
         let Some(name) = name else { return };
@@ -110,7 +107,7 @@ fn read_system_usb(outputs: &[String], inputs: &[String]) -> std::collections::B
 }
 
 #[cfg(windows)]
-fn read_system_usb(outputs: &[String], inputs: &[String]) -> std::collections::BTreeMap<String, (u16, u16)> {
+pub(crate) fn read_system_usb(outputs: &[String], inputs: &[String]) -> std::collections::BTreeMap<String, (u16, u16)> {
     let all: Vec<String> = outputs.iter().chain(inputs).cloned().collect();
     usb_of_winrt_devices(&all, &enumerate_winrt_midi().unwrap_or_default())
 }
@@ -179,7 +176,7 @@ pub fn usb_of_winrt_devices(ports: &[String], devices: &[WinrtDevice]) -> std::c
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
-fn read_system_usb(_outputs: &[String], _inputs: &[String]) -> std::collections::BTreeMap<String, (u16, u16)> {
+pub(crate) fn read_system_usb(_outputs: &[String], _inputs: &[String]) -> std::collections::BTreeMap<String, (u16, u16)> {
     std::collections::BTreeMap::new()
 }
 
@@ -294,9 +291,9 @@ impl Probed {
 }
 
 /// SysEx messages kept per input while detecting.
-const REPLIES_KEPT: usize = 32;
+pub(crate) const REPLIES_KEPT: usize = 32;
 /// Gap between two requests on one port.
-const PROBE_GAP: Duration = Duration::from_millis(10);
+pub(crate) const PROBE_GAP: Duration = Duration::from_millis(10);
 
 /// List the MIDI ports `open` gives, pair inputs with outputs by name, and — when `probe` is
 /// true — send the Identity Request, then each of `probes` (the maker
@@ -377,76 +374,6 @@ fn derive(capture: &Capture) -> Vec<Probed> {
 pub fn observe(open: crate::midi_port::Opener, probe: bool, wait: Duration, probes: &[Probe], consent: &[String]) -> Result<Capture> {
     let mut midi = crate::midi_port::guarded_open(open)?;
     midi.capture(probe, wait, probes, consent)
-}
-
-/// The observation of this machine's own MIDI system, through midir and the machine's listings:
-/// what the hardware's `capture` does, with no guard of the opening (the caller guards).
-pub(crate) fn observe_hardware(probe: bool, wait: Duration, probes: &[Probe], consent: &[String]) -> Result<Capture> {
-    use crate::midi_port::{input_ports, output_ports, port_for, report_failed, survey, PortId};
-    let output = MidiOutput::new("osc-bridge-detect")?;
-    let outs = output_ports(&output);
-    let out_names: Vec<String> = outs.iter().map(|(n, _)| n.clone()).collect();
-    let input = MidiInput::new("osc-bridge-detect")?;
-    let ins = input_ports(&input);
-    let in_names: Vec<String> = ins.iter().map(|(n, _)| n.clone()).collect();
-    let mut capture = Capture::new(out_names.clone(), in_names.clone(), Asound::machine());
-    capture.system_usb = read_system_usb(&out_names, &in_names);
-    if !probe {
-        return Ok(capture);
-    }
-    // The split of the requests per port, before anything is sent: a bad consent stops here.
-    let plan = send_plan(&output_usbs(&capture), probes, &consent_indexes(&out_names, consent).map_err(|e| anyhow!(e))?);
-
-    // Open every port, each on its own: one that fails is said and the others go on.
-    let start = std::time::Instant::now();
-    let heard: Arc<Mutex<Vec<Received>>> = Arc::new(Mutex::new(Vec::new()));
-    let listeners: RefCell<Vec<MidiInputConnection<()>>> = RefCell::new(Vec::new());
-    let in_states = survey(&[], &in_names, &|id| {
-        let port = port_for(&ins, id).ok_or("the port is gone")?;
-        let mut inp = MidiInput::new("osc-bridge-detect-in").map_err(|e| e.to_string())?;
-        inp.ignore(Ignore::None);
-        let (sink, own) = (heard.clone(), id.clone());
-        let conn = inp.connect(port, "osc-bridge-detect-in", move |_, msg, _| {
-            if msg.first() == Some(&0xF0) {
-                if let Ok(mut g) = sink.lock() {
-                    if g.iter().filter(|r| r.port == own).count() < REPLIES_KEPT {
-                        g.push(Received { port: own.clone(), bytes: msg.to_vec(), ms: start.elapsed().as_millis() as u64 });
-                    }
-                }
-            }
-        }, ()).map_err(|e| e.to_string())?;
-        listeners.borrow_mut().push(conn);
-        Ok(())
-    });
-    let out_ids = PortId::list(&out_names);
-    let conns: RefCell<Vec<(usize, midir::MidiOutputConnection)>> = RefCell::new(Vec::new());
-    let out_states = survey(&out_names, &[], &|id| {
-        let port = port_for(&outs, id).ok_or("the port is gone")?;
-        let conn = MidiOutput::new("osc-bridge-detect-out").map_err(|e| e.to_string())?
-            .connect(port, "osc-bridge-detect-out").map_err(|e| e.to_string())?;
-        let oi = out_ids.iter().position(|o| o == id).ok_or("the port is gone")?;
-        conns.borrow_mut().push((oi, conn));
-        Ok(())
-    });
-    report_failed("input", &in_states);
-    report_failed("output", &out_states);
-    let mut conns = conns.into_inner();
-    let rounds = plan.iter().map(|p| p.sent.len()).max().unwrap_or(0);
-    for round in 0..rounds {
-        for (oi, conn) in conns.iter_mut() {
-            if let Some(bytes) = plan[*oi].sent.get(round) {
-                if conn.send(bytes).is_ok() {
-                    capture.requests.push(Request { port: out_names[*oi].clone(), bytes: bytes.clone() });
-                }
-            }
-        }
-        std::thread::sleep(PROBE_GAP);
-    }
-    std::thread::sleep(wait);
-    drop(listeners);
-
-    capture.received = heard.lock().map_err(|_| anyhow!("detect replies lock poisoned"))?.clone();
-    Ok(capture)
 }
 
 /// The ALSA client number of a raw port name: the `N` of its final `N:M`.

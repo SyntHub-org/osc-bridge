@@ -12,6 +12,7 @@
 
 pub mod dialogue;
 pub mod orchestrator_rig;
+pub mod port_system;
 pub mod service_tools;
 
 use serde_json::Value;
