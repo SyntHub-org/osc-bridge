@@ -163,8 +163,8 @@ relay sends. Sharing
 is on by default; you choose what stays on your machine in a commented
 settings file, `<config>/osc-bridge/settings.toml`, created the first time
 osc-bridge starts: `offline = true` cuts the link, and `private = [...]` lists
-devices (an id, an OSC prefix, or `vendor/*`) about which nothing is sent, with one
-exception that the person confirms: `find_presets`, `follow_author` (their
+devices (an id, an OSC prefix, or `vendor/*`) about which nothing is sent, with two
+exceptions that the person confirms: `find_presets`, `follow_author` (their
 `device`) and `set_profile` (its `gear`) naming such a device send nothing and
 return a tool error asking the agent to get the person's agreement, which names
 each private device of the call as the call writes it, those names going
@@ -172,6 +172,11 @@ to SyntHub under their account. Called again with `confirm_private: true` (decla
 on those three tools, for that call alone), the call is relayed, without that
 argument. `report_result`, `report_mapping`, `submit_fix`, `submit_driver` and
 `share_preset` stay refused; free texts are not read.
+`take_sound` and `load_preset` declare `confirm_private` too: the reply of a port
+the list covers, or may cover, is not sent to SyntHub to be recognised, and when no other
+device is found, the tool error asks the agent to get the person's agreement. With
+`confirm_private: true`, for that call alone, the reply is sent. This agreement does not
+give `confirm_overwrite`, nor the reverse.
 `osc-bridge privacy` shows the settings and the file's path. Details:
 [privacy](https://gitlab.com/Roomi-Fields/osc-bridge/-/blob/main/PRIVACY.md).
 

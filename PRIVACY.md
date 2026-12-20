@@ -114,7 +114,13 @@ private = [
   (`confirm_private: true`, for that call alone) is sent, and what a follow or an
   author page holds is then kept by the server. The lookup of a name without your
   account, above, comes before your agreement. Reports, fixes, drivers and presets
-  stay refused, confirmed or not. Free texts (a search query, a bio, a comment)
+  stay refused, confirmed or not.
+  A second exception, which you decide too: `take_sound` and `load_preset` look for
+  the device by asking your ports who is there. The reply of a device your list
+  covers, or may cover, is not sent to the server to be recognised. If no other
+  device is found, your agent must ask you; only a call you confirmed
+  (`confirm_private: true`, for that call alone) sends that reply.
+  Free texts (a search query, a bio, a comment)
   are sent as written and ask for nothing, even when they name a private device.
   `privacy --private` and `--public`
   look a name up without your account too. If the server refuses a request made
