@@ -59,6 +59,11 @@ fn method(path: &str, access: u8, args: Vec<Arg>, required: usize, primary: usiz
 /// Puts `node` at `path` in the namespace, the nodes on the way made when missing; an address the
 /// namespace already has is left as it is.
 fn put(root: &mut Value, path: &str, node: Value) {
+    place(root, path, node, false);
+}
+
+/// Like `put`, and `force` replaces a node that already has a TYPE.
+fn place(root: &mut Value, path: &str, node: Value, force: bool) {
     let mut at = root;
     let mut built = String::new();
     for seg in path.split('/').filter(|s| !s.is_empty()) {
@@ -70,7 +75,7 @@ fn put(root: &mut Value, path: &str, node: Value) {
         let contents = at["CONTENTS"].as_object_mut().expect("CONTENTS is an object");
         at = contents.entry(seg.to_string()).or_insert_with(|| json!({ "FULL_PATH": built, "ACCESS": 0 }));
     }
-    if at["ACCESS"] == 0 && at.get("TYPE").is_none() {
+    if force || (at["ACCESS"] == 0 && at.get("TYPE").is_none()) {
         let contents = at.get("CONTENTS").cloned();
         *at = node;
         if let Some(c) = contents {
@@ -102,6 +107,21 @@ fn device_routes(ns: &mut Value, d: &Device) {
         let path = p(rel);
         put(ns, &path, method(&path, access, args, required, primary, what));
     };
+    if let Some(table) = d.triggers.as_ref() {
+        for t in &table.entries {
+            let path = p(&t.osc);
+            let [lo, hi] = t.note_range;
+            let args = vec![int("velocity", 1, 127), int("note", lo, hi), channel()];
+            let required = if t.note.is_some() { 0 } else { 2 };
+            let note = if t.note.is_some() {
+                "the note defaults to the trigger's own".to_string()
+            } else {
+                format!("the note ({lo}-{hi}) is to be given")
+            };
+            let what = format!("Plays {}: velocity (1-127, 100 when omitted), note ({note}), channel (0-15, optional).", t.sound);
+            place(ns, &path, method(&path, 2, args, required, 3, &what), true);
+        }
+    }
     let banks_of = |pr: &osd::Programs| crate::device::kept_list(&pr.banks).to_vec();
     if let Some(pr) = d.programs.as_ref().filter(|pr| !banks_of(pr).is_empty()) {
         let all = banks_of(pr);

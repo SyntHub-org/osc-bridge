@@ -106,6 +106,7 @@ mod synthub_frontier_guard;
 mod sounds_stored;
 mod temp_folders;
 mod triggers;
+mod trigger_oscquery;
 mod export_command;
 mod export_documents;
 mod export_formats;

@@ -25,6 +25,8 @@ is tracked explicitly under each release.
 
 - A file send whose close fails (no reply, refused, or not sent) after the writes went says the file may have stayed open on the device and to check the device before using it again, without calling the file incomplete.
 
+- The OSCQuery namespace announces each trigger with the arguments the bridge accepts: velocity (1-127, 100 when omitted), note (the trigger's `note_range`), channel (0-15), with shorter signatures as OVERLOADS. A trigger with its natural note takes none to three arguments; one without needs velocity then note.
+
 - The bridge's log says SysEx only for a SysEx frame; a note or a CC is no longer logged as SysEx.
 - `PRIVACY.md`, `docs/MCP.md` and the settings file no longer say that ports and
   device traffic leave only through the relay: they name what a detection, a shared
