@@ -11,6 +11,8 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+## [0.32.0] — 2026-12-20
+
 ### Changed
 
 - A linked copy offers `validate_fix` and `list_fixes` as the service publishes them and returns its answers as given. `list_fixes` names a device, so it is refused on a private device (or a name the service could not check) like `submit_fix`, with nothing sent, even with `confirm_private`; `validate_fix` names none and goes as written. Offline both answer as `submit_fix` does.
