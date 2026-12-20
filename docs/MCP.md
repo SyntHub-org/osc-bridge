@@ -140,7 +140,8 @@ linked to it.
 - **More tools**, run on the server under an anonymous account kept on
   your machine: `report_result` (does this driver work on your device and
   firmware?), `report_mapping` (which message a control really sends),
-  `get_trust`, `submit_driver`, `submit_fix` and `get_contribution`. What you
+  `get_trust`, `submit_driver`, `submit_fix`, `validate_fix` (confirm or dispute
+  a fix another user submitted), `list_fixes` and `get_contribution`. What you
   report improves the drivers for everyone; see
   [API for agents](https://synthub.org/api/#reports-and-trust).
 - **Shared presets**: sounds, sequences, kits, projects, banks and MIDI
@@ -170,8 +171,9 @@ return a tool error asking the agent to get the person's agreement, which names
 each private device of the call as the call writes it, those names going
 to SyntHub under their account. Called again with `confirm_private: true` (declared
 on those three tools, for that call alone), the call is relayed, without that
-argument. `report_result`, `report_mapping`, `submit_fix`, `submit_driver` and
-`share_preset` stay refused; free texts are not read.
+argument. `report_result`, `report_mapping`, `submit_fix`, `list_fixes`, `submit_driver` and
+`share_preset` stay refused, even with `confirm_private` (`list_fixes` does not declare it); free texts
+are not read, so `validate_fix` goes as written.
 `take_sound` and `load_preset` declare `confirm_private` too: the reply of a port
 the list covers, or may cover, is not sent to SyntHub to be recognised, and when no other
 device is found, the tool error asks the agent to get the person's agreement. With

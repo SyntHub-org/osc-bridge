@@ -422,3 +422,108 @@ fn a_closed_schema_of_the_copy_stays_closed_with_confirm_private() {
         assert_eq!(tool["inputSchema"]["additionalProperties"], json!(false), "{tool}");
     }
 }
+
+/// The fix tools the service publishes beyond `submit_fix`: a fix is told its verdict, and the fixes of a device are listed.
+const NEW_FIX_TOOLS: [&str; 2] = ["validate_fix", "list_fixes"];
+
+#[test]
+fn a_linked_copy_lists_validate_fix_and_list_fixes_as_the_service_publishes_them() {
+    let definitions = |name: &str| json!({ "name": name, "description": format!("The service's {name}."),
+        "inputSchema": { "type": "object", "properties": { "id": { "type": "string" }, "device": { "type": "string" } } } });
+    let tools = listed(Some(NEW_FIX_TOOLS.iter().map(|n| definitions(n)).collect()));
+    for name in NEW_FIX_TOOLS {
+        let tool = tools.iter().find(|t| t["name"] == name).unwrap_or_else(|| panic!("{name} is not listed"));
+        assert_eq!(tool["description"], json!(format!("The service's {name}.")), "{name}");
+        assert_eq!(tool["inputSchema"], definitions(name)["inputSchema"], "{name}");
+    }
+}
+
+#[test]
+fn the_answer_of_the_service_to_validate_fix_and_list_fixes_is_returned_as_given() {
+    let calls = [("validate_fix", json!({ "id": "fix-1", "verdict": "works", "note": "tried on my box" })),
+        ("list_fixes", json!({ "device": "korg/minilogue", "limit": 5, "offset": 10 }))];
+    for (tool, args) in calls {
+        let service = Service::new();
+        let answer = json!({ "content": [{ "type": "text", "text": "two fixes" }], "structuredContent": { "fixes": [{ "id": "fix-1" }] } });
+        *service.server.tool_answer.lock().unwrap() = Some((200, json!({ "jsonrpc": "2.0", "id": 1, "result": answer })));
+        let reply = service.call(&["acme/synth"], tool, args.clone());
+        assert_eq!(service.relayed(), vec![params(tool, args)], "{tool}: {reply}");
+        assert_eq!(reply["result"]["structuredContent"], json!({ "fixes": [{ "id": "fix-1" }] }), "{tool}: {reply}");
+        assert_eq!(text(&reply), "two fixes", "{tool}");
+        assert_ne!(reply["result"]["isError"], json!(true), "{tool}: {reply}");
+    }
+}
+
+#[test]
+fn submit_fix_sends_the_sheet_the_base_the_firmware_the_note_and_the_sources_as_written() {
+    let service = Service::new();
+    let args = json!({ "device": "korg/minilogue", "sheet": { "device": { "name": "Minilogue" } }, "base": "abc123",
+        "firmware": "2.1", "note": "cutoff was off", "sources": ["manual p. 3"] });
+    let reply = service.call(&[], "submit_fix", args.clone());
+    assert_eq!(service.relayed(), vec![params("submit_fix", args)], "{reply}");
+    assert_ne!(reply["result"]["isError"], json!(true), "{reply}");
+}
+
+#[test]
+fn list_fixes_on_a_private_device_is_refused_even_confirmed_as_submit_fix_is_with_nothing_sent() {
+    for private in [&["acme/synth"][..], &["acme/*"]] {
+        for confirm in [None, Some(json!(true))] {
+            let service = Service::new();
+            let mut fix = json!({ "device": "acme/synth", "sheet": {} });
+            let mut list = json!({ "device": "acme/synth" });
+            if let Some(c) = confirm {
+                fix = with_consent(&fix, c.clone());
+                list = with_consent(&list, c);
+            }
+            let submitted = service.call(private, "submit_fix", fix);
+            let listed = service.call(private, "list_fixes", list);
+            assert_eq!(listed["result"]["isError"], json!(true), "{private:?}: {listed}");
+            assert!(listed["result"].get("structuredContent").is_none(), "{listed}");
+            assert_eq!(text(&listed), text(&submitted).replace("submit_fix", "list_fixes"), "{private:?}");
+            assert!(text(&listed).contains("list_fixes") && text(&listed).contains("is not sent"), "{listed}");
+            service.assert_nothing_under_the_account("list_fixes");
+        }
+    }
+}
+
+#[test]
+fn list_fixes_on_a_name_the_service_could_not_check_is_refused_as_submit_fix_is_with_nothing_sent() {
+    let service = Service::new();
+    service.server.faults.lock().unwrap().push(Fault { times: usize::MAX, ..Fault::once("/v1/devices/mystery") });
+    let submitted = service.call(&["acme/*"], "submit_fix", json!({ "device": "mystery", "sheet": {} }));
+    let listed = service.call(&["acme/*"], "list_fixes", with_consent(&json!({ "device": "mystery" }), json!(true)));
+    assert_eq!(listed["result"]["isError"], json!(true), "{listed}");
+    assert!(text(&listed).contains("could not check"), "{listed}");
+    assert_eq!(text(&listed), text(&submitted).replace("submit_fix", "list_fixes"));
+    service.assert_nothing_under_the_account("list_fixes unchecked");
+}
+
+#[test]
+fn list_fixes_on_a_device_that_is_not_private_goes_as_it_is() {
+    let service = Service::new();
+    let args = json!({ "device": "korg/minilogue", "limit": 3 });
+    let reply = service.call(&["acme/synth"], "list_fixes", args.clone());
+    assert_eq!(service.relayed(), vec![params("list_fixes", args)], "{reply}");
+}
+
+#[test]
+fn validate_fix_with_a_note_naming_a_private_device_goes_as_written_without_asking() {
+    for args in [json!({ "id": "fix-1", "verdict": "works", "note": "worked on my acme/synth" }),
+                 json!({ "id": "fix-2", "verdict": "fails", "note": "Acme Synth, serial 123" })] {
+        let service = Service::new();
+        let reply = service.call(&["acme/synth"], "validate_fix", args.clone());
+        assert_eq!(service.relayed(), vec![params("validate_fix", args)], "{reply}");
+        assert_ne!(reply["result"]["isError"], json!(true), "{reply}");
+    }
+}
+
+#[test]
+fn offline_validate_fix_and_list_fixes_answer_as_submit_fix_does_with_no_call_to_the_service() {
+    let cache = temp("fix-tools-offline");
+    let answer = |tool: &str, args: Value| crate::common::dialogue::offline_call(cache.path(), &crate::common::FakeHardware::none(), tool, args);
+    let submitted = answer("submit_fix", json!({ "device": "korg/minilogue", "sheet": {} }));
+    for (tool, args) in [("validate_fix", json!({ "id": "fix-1", "verdict": "works" })), ("list_fixes", json!({ "device": "korg/minilogue" }))] {
+        let reply = answer(tool, args);
+        assert_eq!(reply.to_string().replace(tool, "submit_fix"), submitted.to_string(), "{tool}");
+    }
+}

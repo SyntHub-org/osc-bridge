@@ -59,8 +59,8 @@ pub(crate) use service_host;
 pub const SERVER: &str = concat!("https://", service_host!());
 
 /// The tools a local copy forwards to the server.
-pub const FORWARDED_TOOLS: [&str; 18] = ["report_result", "report_mapping", "get_trust",
-    "submit_driver", "submit_fix", "get_contribution",
+pub const FORWARDED_TOOLS: [&str; 20] = ["report_result", "report_mapping", "get_trust",
+    "submit_driver", "submit_fix", "validate_fix", "list_fixes", "get_contribution",
     "share_preset", "update_preset", "find_presets", "get_preset", "report_preset", "withdraw_preset",
     "comment_preset", "star_preset", "preset_collection", "follow_author", "set_profile", "link_account"];
 

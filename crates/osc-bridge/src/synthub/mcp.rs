@@ -1,6 +1,6 @@
 //! The MCP server of a copy linked to the SyntHub service: the envelope of the local server.
 //!
-//! The link answers its own 20 tools first — the 18 the service serves (`online::FORWARDED_TOOLS`),
+//! The link answers its own 22 tools first — the 20 the service serves (`online::FORWARDED_TOOLS`),
 //! `take_sound` and `load_preset`, and the branches of `list_devices`, `detect_hardware` and
 //! `get_trust` that the service answers — and hands every other request to the local answer
 //! (`crate::mcp::call_local`), giving it what the service knows as values. The dependency goes
@@ -24,7 +24,7 @@ use crate::mcp::{content_structured, device_arg, DeviceIndex, Known, McpOptions}
 /// Tools a private device keeps on the machine: refused before anything is
 /// sent. `get_trust` on a private device is answered from the trust fetched
 /// at startup instead.
-const PRIVATE_REFUSED: [&str; 5] = ["report_result", "report_mapping", "submit_fix", "submit_driver", "share_preset"];
+const PRIVATE_REFUSED: [&str; 6] = ["report_result", "report_mapping", "submit_fix", "list_fixes", "submit_driver", "share_preset"];
 
 /// Relayed tools that can name a device (`device`, or `set_profile`'s `gear`) and are relayed
 /// about a private one once the person agreed (`confirm_private: true`).
@@ -910,7 +910,7 @@ fn load_preset(args: &Value, link: &Link, open: crate::midi_port::Opener, agreed
         preset["name"].as_str().unwrap_or(id), messages.len(), note.map(|n| format!(" Note: {n}")).unwrap_or_default()), structured))
 }
 
-/// The schema of the 20 tools the link answers: the 18 the service serves too
+/// The schema of the 22 tools the link answers: the 20 the service serves too
 /// (`online::FORWARDED_TOOLS`), each as the embedded copy of the service's tool reference
 /// defines it (`service_tools`) with the arguments the link reads (`declare_local_files`,
 /// `declare_consent`),

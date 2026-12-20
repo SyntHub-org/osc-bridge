@@ -77,10 +77,10 @@ fn the_local_server_without_a_folder_of_cards_serves_an_empty_index() {
 }
 
 #[test]
-fn the_schemas_of_the_link_are_the_twenty_tools_the_local_server_does_not_have() {
+fn the_schemas_of_the_link_are_the_twenty_two_tools_the_local_server_does_not_have() {
     let linked = osc_bridge::synthub::mcp::linked_tool_schemas();
     let names = names_of(&linked);
-    assert_eq!(linked["tools"].as_array().unwrap().len(), 20);
+    assert_eq!(linked["tools"].as_array().unwrap().len(), 22);
     let expected: BTreeSet<String> = osc_bridge::synthub::online::FORWARDED_TOOLS.iter().chain(&["take_sound", "load_preset"])
         .map(|n| n.to_string()).collect();
     assert_eq!(names, expected);
@@ -102,7 +102,7 @@ fn a_linked_session_offers_the_local_schemas_and_the_link_schemas_unchanged() {
     let (server, dir) = service();
     let reply = &linked_session(None, &server.base, &dir.path().join("cache"), &[], &[list()])[0];
     let offered: Vec<Value> = reply["result"]["tools"].as_array().unwrap().clone();
-    assert_eq!(offered.len(), 37);
+    assert_eq!(offered.len(), 39);
     let expected: Vec<Value> = osc_bridge::mcp::local_tool_schemas()["tools"].as_array().unwrap().iter()
         .chain(osc_bridge::synthub::mcp::linked_tool_schemas()["tools"].as_array().unwrap()).cloned().collect();
     let by_name = |tools: &[Value]| tools.iter().map(|t| (t["name"].as_str().unwrap().to_string(), t.clone())).collect::<std::collections::BTreeMap<_, _>>();

@@ -13,6 +13,8 @@ is tracked explicitly under each release.
 
 ### Changed
 
+- A linked copy offers `validate_fix` and `list_fixes` as the service publishes them and returns its answers as given. `list_fixes` names a device, so it is refused on a private device (or a name the service could not check) like `submit_fix`, with nothing sent, even with `confirm_private`; `validate_fix` names none and goes as written. Offline both answer as `submit_fix` does.
+
 - The embedded copy of the service's tools matches the online service again: several descriptions are reworded, `follow_author` takes `firmware`, and `report_result` and `report_preset` return `counted`. A linked agent reads what the service offers.
 
 - A declared OSC client (`--osc-client`) that reads a setting from its declared address gets the answer once, not twice; an undeclared reader still gets it once, and the other declared clients still get it.
