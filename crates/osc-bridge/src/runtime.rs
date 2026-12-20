@@ -189,7 +189,7 @@ impl Runtime {
         let osc_addr = sock.local_addr()?;
         serve_oscquery(&opts.oscquery_bind, std::slice::from_ref(dev.as_ref()), &sock, ws_local)?;
         let osc_clients = opts.osc_clients;
-        let udp_reply = udp_reply_to(sock.try_clone()?);
+        let udp_reply = udp_reply_to(sock.try_clone()?, osc_clients.clone());
 
         let serve = move || -> Result<()> {
             // Keep the MIDI input connection alive for the life of the loop.
@@ -1062,8 +1062,10 @@ pub type SendOsc = Arc<dyn Fn(OscMessage) + Send + Sync>;
 pub type ReplyTo = Arc<dyn Fn(SocketAddr, OscMessage) + Send + Sync>;
 
 /// The route back to a UDP sender: the bridge's own OSC socket.
-pub(crate) fn udp_reply_to(sock: UdpSocket) -> ReplyTo {
+/// A declared client (`--osc-client`) already hears what the bridge broadcasts, so it is not answered twice.
+pub(crate) fn udp_reply_to(sock: UdpSocket, declared: Vec<SocketAddr>) -> ReplyTo {
     Arc::new(move |to, m| {
+        if declared.contains(&to) { return; }
         if let Ok(bytes) = rosc::encoder::encode(&OscPacket::Message(m)) { let _ = sock.send_to(&bytes, to); }
     })
 }
@@ -1725,7 +1727,7 @@ fn bind_osc(opts: RuntimeOptions) -> Result<BoundRuntime> {
     let osc_addr = sock.local_addr()?;
     serve_oscquery(&opts.oscquery_bind, std::slice::from_ref(dev.as_ref()), &sock, ws_local)?;
     let osc_clients = opts.osc_clients;
-    let udp_reply = udp_reply_to(sock.try_clone()?);
+    let udp_reply = udp_reply_to(sock.try_clone()?, osc_clients.clone());
 
     let serve = move || -> Result<()> {
         eprintln!("Ready. Ctrl-C to stop.");

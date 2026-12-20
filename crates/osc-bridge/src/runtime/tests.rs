@@ -292,3 +292,96 @@ fn each_websocket_client_hears_the_midi_out_fault_of_a_read_once() {
         assert_eq!(heard, [1, 1], "{readers} reader(s)");
     }
 }
+
+// ---- a UDP client that reads a parameter hears the answer once ----
+
+fn udp_socket() -> UdpSocket {
+    let s = UdpSocket::bind("127.0.0.1:0").unwrap();
+    s.set_read_timeout(Some(std::time::Duration::from_millis(150))).unwrap();
+    s
+}
+
+fn udp_heard(socket: &UdpSocket, addr: &str) -> usize {
+    let mut buf = [0u8; 65536];
+    let mut count = 0;
+    while let Ok((n, _)) = socket.recv_from(&mut buf) {
+        if let Ok((_, OscPacket::Message(m))) = rosc::decoder::decode_udp(&buf[..n]) {
+            if m.addr == addr { count += 1; }
+        }
+    }
+    count
+}
+
+/// Two declared UDP clients (`--osc-client`) and an undeclared socket, on the bridge's own wiring
+/// (what it broadcasts goes to the declared clients, what it answers goes by `udp_reply_to`).
+/// `reader` reads the pan from the address `asker_of(declared, undeclared)`, then `device` speaks;
+/// gives how many messages at `addr` each of the two declared clients and the undeclared socket heard.
+fn udp_heard_by_each(
+    asker_of: impl Fn(&[UdpSocket; 2], &UdpSocket) -> SocketAddr,
+    addr: &str,
+    device_speaks: impl Fn(&DeviceDispatch, &SendOsc),
+) -> [usize; 3] {
+    let dev = device(r#","sysex":{"header":[240,67],"footer":[247]},
+        "params":{"value_type":"u7","set_frame":[{"arg":"p"},{"arg":"val"}],"get_frame":[{"arg":"p"}],
+        "entries":[{"osc":"/out/pan","pr":0,"p":9,"c":0,"r":0,"range":[0,127]}]},
+        "replies":[{"match_frame":[9,{"capture":"v"}],"emit_osc":"/n/out/pan","emit_args":[{"capture":"v"}]}]"#);
+    let (tx, rx) = bounded::<crate::programs::Paced>(8);
+    let st = DeviceDispatch::build(dev, tx);
+    let declared = [udp_socket(), udp_socket()];
+    let undeclared = udp_socket();
+    let declared_addrs: Vec<SocketAddr> = declared.iter().map(|s| s.local_addr().unwrap()).collect();
+    let out = udp_socket();
+    let targets = declared_addrs.clone();
+    let send_osc: SendOsc = Arc::new(move |m| {
+        let bytes = rosc::encoder::encode(&OscPacket::Message(m)).unwrap();
+        for t in &targets { let _ = out.send_to(&bytes, t); }
+    });
+    let reply_to = udp_reply_to(udp_socket(), declared_addrs);
+
+    let asker = asker_of(&declared, &undeclared);
+    let get = OscMessage { addr: "/n/param/get".into(), args: [0, 9, 0, 0].map(OscType::Int).to_vec() };
+    dispatch_packet_to_device(&st, OscPacket::Message(get), &send_osc, &reply_to, asker);
+    rx.recv_timeout(std::time::Duration::from_secs(5)).expect("the read is sent to the device");
+
+    device_speaks(&st, &send_osc);
+
+    [udp_heard(&declared[0], addr), udp_heard(&declared[1], addr), udp_heard(&undeclared, addr)]
+}
+
+fn pan_spoken(st: &DeviceDispatch, send_osc: &SendOsc) {
+    handle_midi_in(&[0xF0, 0x43, 9, 64, 0xF7], &st.device, send_osc, &st.routes, &st.scripts)
+}
+
+fn port_refuses(_: &DeviceDispatch, send_osc: &SendOsc) { midi_send_fault(send_osc, "port gone") }
+
+#[test]
+fn a_declared_udp_client_that_reads_from_its_declared_address_hears_the_answer_once() {
+    let heard = udp_heard_by_each(|d, _| d[0].local_addr().unwrap(), "/n/out/pan", pan_spoken);
+    assert_eq!(heard, [1, 1, 0]);
+}
+
+#[test]
+fn an_undeclared_udp_reader_and_the_declared_clients_each_hear_the_answer_once() {
+    let heard = udp_heard_by_each(|_, u| u.local_addr().unwrap(), "/n/out/pan", pan_spoken);
+    assert_eq!(heard, [1, 1, 1]);
+}
+
+#[test]
+fn a_declared_udp_client_that_reads_from_another_port_is_an_undeclared_reader() {
+    let other = udp_socket();
+    let heard = udp_heard_by_each(|_, _| other.local_addr().unwrap(), "/n/out/pan", pan_spoken);
+    assert_eq!(heard, [1, 1, 0]);
+    assert_eq!(udp_heard(&other, "/n/out/pan"), 1, "the address it read from hears the answer once");
+}
+
+#[test]
+fn a_declared_udp_client_that_reads_from_its_declared_address_hears_the_midi_out_fault_once() {
+    let heard = udp_heard_by_each(|d, _| d[0].local_addr().unwrap(), "/bridge/fault", port_refuses);
+    assert_eq!(heard, [1, 1, 0]);
+}
+
+#[test]
+fn an_undeclared_udp_reader_hears_the_midi_out_fault_once() {
+    let heard = udp_heard_by_each(|_, u| u.local_addr().unwrap(), "/bridge/fault", port_refuses);
+    assert_eq!(heard, [1, 1, 1]);
+}

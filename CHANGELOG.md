@@ -13,6 +13,8 @@ is tracked explicitly under each release.
 
 ### Changed
 
+- A declared OSC client (`--osc-client`) that reads a setting from its declared address gets the answer once, not twice; an undeclared reader still gets it once, and the other declared clients still get it.
+
 - `take_sound` and `load_preset` keep on the machine the replies of a private device, or of a device the machine cannot judge while the private list is not empty: they declare `confirm_private` (optional boolean, never sent to the service), and without `confirm_private: true` such a call is refused with the way to give the agreement.
 
 ### Added

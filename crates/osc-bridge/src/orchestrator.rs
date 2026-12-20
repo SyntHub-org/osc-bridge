@@ -555,7 +555,7 @@ impl Orchestrator {
         // Inbound OSC socket
         let sock = UdpSocket::bind(&cfg.osc.bind)
             .with_context(|| format!("bind {}", cfg.osc.bind))?;
-        let udp_reply: ReplyTo = udp_reply_to(sock.try_clone()?);
+        let udp_reply: ReplyTo = udp_reply_to(sock.try_clone()?, client_addrs.clone());
         let served: Vec<Device> = devices.iter().map(|d| d.device().clone()).collect();
         crate::runtime::serve_oscquery(&cfg.osc.oscquery_bind, &served, &sock, ws_local)?;
         eprintln!("Orchestrator ready. {} device(s) on {}", devices.len(), cfg.osc.bind);
