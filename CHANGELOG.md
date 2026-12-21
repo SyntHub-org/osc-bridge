@@ -11,6 +11,10 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+### Changed
+
+- The OSD reader moves to `osd` and `osd-formats` `=0.8.0-alpha.1` (one version of each in the build), the same as the hosted service, so a device described once plays the same in both. The bridge still reads only published OSD 0.7 sheets (`osd::PUBLISHED` stays 0.7): a 0.8 draft sheet received from a file or the service is refused with the reader's own fault, never read silently. A 0.7 sheet is read, recognised, played and exported as before; no test expectation changes.
+
 ## [0.32.0] — 2026-12-20
 
 ### Changed

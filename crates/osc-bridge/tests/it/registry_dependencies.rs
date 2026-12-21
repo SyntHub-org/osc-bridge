@@ -11,14 +11,14 @@ fn parsed(path: &str) -> toml::Table {
 }
 
 #[test]
-fn the_build_holds_one_osd_and_one_osd_formats_at_0_7_0_from_the_registry() {
+fn the_build_holds_one_osd_and_one_osd_formats_at_0_8_0_alpha_1_from_the_registry() {
     let lock = parsed(LOCK);
     for name in ["osd", "osd-formats"] {
         let found: Vec<(Option<&str>, Option<&str>)> = lock["package"].as_array().unwrap().iter()
             .filter(|p| p["name"].as_str() == Some(name))
             .map(|p| (p["version"].as_str(), p.get("source").and_then(|s| s.as_str())))
             .collect();
-        assert_eq!(found, [(Some("0.7.0"), Some(REGISTRY))], "{name}");
+        assert_eq!(found, [(Some("0.8.0-alpha.1"), Some(REGISTRY))], "{name}");
     }
 }
 

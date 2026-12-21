@@ -16,8 +16,8 @@ repository = "https://gitlab.com/Roomi-Fields/osc-bridge"
 [workspace.dependencies]
 midir = "0.10"
 # Open Synth Descriptors, as published on crates.io.
-osd = "0.7.0"
-osd-formats = "0.7.0"
+osd = "=0.8.0-alpha.1"
+osd-formats = "=0.8.0-alpha.1"
 rosc = "0.11"
 clap = { version = "4", features = ["derive"] }
 anyhow = "1"
