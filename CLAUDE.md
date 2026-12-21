@@ -36,7 +36,7 @@ A question no step of the circuit settles goes up to the supervisor, with its ev
 
 - `cargo build --release` builds the application. The version, edition, licence, lints and shared dependencies live in the root `Cargo.toml` (`[workspace.package]`, `[workspace.lints]`, `[workspace.dependencies]`); a crate joins the workspace by being listed in its `members`.
 - The tests make their temporary folders and files with `tempfile` (`common::temp` in `crates/osc-bridge/tests/`).
-- `python3 scripts/sync_version.py --check` keeps the published version mirrors equal (until the tools are Rust).
+- `python3 scripts/sync_version.py` writes the version of the root `Cargo.toml` into the published mirrors; with `--check` it writes nothing and fails on any drift (until the tools are Rust).
 - `npm test -- <paths>` runs the tests of the given paths, `npm run test:forcer -- <paths>` replays them for real, and `npm run verifier` runs the guards, the lint and the tests; no agent starts the test tool directly. The dependencies' licences allowed are in `deny.toml`.
 - Ticket prefix: `OB-`.
 - Push policy: the circuit commits each ticket's lot, and the integration queue moves main forward and pushes it; ask before rewriting history, deleting a branch, changing a CI that publishes a release, or acting outside the repository. Commits sent to other projects, and texts sent to them, carry no mention of AI.
