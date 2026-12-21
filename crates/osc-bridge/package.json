@@ -4,6 +4,7 @@
   "scripts": {
     "build": "cd ../.. && grillhouse construire crates/osc-bridge",
     "test:unit": "cd ../.. && grillhouse tests-du-paquet crates/osc-bridge",
-    "typecheck": "cd ../.. && grillhouse typer crates/osc-bridge"
+    "typecheck": "cd ../.. && grillhouse typer crates/osc-bridge",
+    "format:check": "cd ../.. && grillhouse controler-la-forme crates/osc-bridge"
   }
 }

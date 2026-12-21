@@ -81,6 +81,973 @@
       }
     }
   },
+  "forme-rust": {
+    "crates/osc-bridge/examples/refresh_service_tools.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/args.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/bridge_routes.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/capture.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/commands.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/detect.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/detect/tests.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/detect/tests/consent.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/detect/tests/same_names.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/detect/tests/system_usb.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/device.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/export.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/export/tests.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/frame.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/frame/tests.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/install.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/lib.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/librarian.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/librarian/tests.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/main.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/mcp.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/mcp/roles.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/mcp/tests.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/midi_codec.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/midi_port.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/midi_port/tests.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/orchestrator.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/orchestrator/links.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/orchestrator/tests.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/oscquery.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/oscquery/tests.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/programs.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/programs/tests.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/recognition.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/recognition/tests.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/recognition/tests/common_proof.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/recognition/tests/consent.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/recognition/tests/firmwares.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/routing.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/runtime.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/runtime/tests.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/scripting.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/scripting/luapat.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/scripting/natives.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/synthub/catalogue.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/synthub/catalogue/tests.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/synthub/command.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/synthub/connect.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/synthub/connect/private.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/synthub/connect/tests.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/synthub/learn.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/synthub/learn/tests.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/synthub/mcp.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/synthub/mcp/dialogue.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/synthub/mcp/tests.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/synthub/online.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/synthub/online/tests.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/synthub/relay_protocol.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/synthub/service_tools.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/synthub/take.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/tests.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/src/ws.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/common/dialogue.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/common/mod.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/common/orchestrator_rig.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/common/port_system.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/common/service_tools.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/account_isolation_guard.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/agent_door_consent.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/bridge_status_and_broadcast.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/catalogue_index.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/checksum.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/checksum_after_script.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/checksum_lenient.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/cli_help_names_device.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/control_ways.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/custom_commands.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/descriptor_versions.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/detect_answer_count.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/detect_consent.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/detect_dialogue.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/detect_kept_sheets.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/detect_service_devices.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/detection_capture.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/detection_proofs.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/detection_units.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/driver_download.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/driver_freshness.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/driver_retry_in_session.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/dynamic_routing.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/electra_lua_api.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/electra_lua_runtime.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/electra_one.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/electra_one_driver.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/emitted_bytes.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/export_command.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/export_documents.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/export_formats.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/expression_order.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/fingerprint_sharing.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/first_driver_path.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/identity_request_fault.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/identity_usb_only.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/inspect_sysex_product_id.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/install_export.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/install_export_fetch.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/isolated_config.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/launch_control_xl_3.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/learn_mode.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/learn_service_matches.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/library_commands.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/link_chains.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/link_envelope.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/linked_routes.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/linked_tool_definitions.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/list_controls.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/list_routes_filter.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/live_links.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/log_frame_label.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/main.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/message_faults.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/midi_in_templates.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/midi_opening.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/midi_out.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/midi_single_opening.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/midi_through_opener.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/newer_version_notice.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/npm_publication.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/online_account.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/orchestrator_card_place.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/orchestrator_message_path.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/orchestrator_routing_e2e.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/orchestrator_start.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/osc_transport_e2e.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/osd_driver.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/out_queue.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/output_input_pairing.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/performance_routes.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/port_rules.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/possible_meanings.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/prefix_segments.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/preset_licence.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/presets_with_device.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/private_device_consent.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/private_device_designations.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/private_device_requests.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/private_device_take.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/private_devices_at_the_relay.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/private_devices_in_detection.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/published_surface.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/published_tool_lists.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/raw_syx_strict.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/read_reply_to_asker.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/recognition_ties.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/registry_dependencies.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/registry_publication.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/relay_account.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/relay_frames.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/release_deposit.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/roles.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/route_ways.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/script_log_and_checksum.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/scripting.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/scripting_integration.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/service_address.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/service_tools_comparison.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/service_tools_refresh.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/service_url_segments.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/session_end.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/single_executable.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/sounds_stored.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/synth_search.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/synthub_frontier_guard.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/sysex_way_numbers.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/take_invalid_hex.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/tier_order.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/trigger_oscquery.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/triggers.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/value_ranges.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it/ws_transport.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it_budget/orchestrator_message_time.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it_budget/session_end_time.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it_nuit/account_replaced_notice.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it_nuit/first_driver_path.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it_nuit/macos_build.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it_nuit/main.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it_nuit/npm_installer_install.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it_nuit/npm_publication.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it_nuit/registry_publication.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it_nuit/release_deposit.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it_nuit/release_script.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it_nuit/service_tools_command.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    },
+    "crates/osc-bridge/tests/it_nuit/service_tools_local_forms.rs": {
+      "rustfmt": {
+        "count": 1
+      }
+    }
+  },
   "lectures-des-tests-cargo": {
     "crates/osc-bridge/tests/it/single_executable.rs": {
       "lecture-de-document-ou-de-code": {

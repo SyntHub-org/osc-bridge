@@ -54,6 +54,9 @@
       "env": [
         "GRILLHOUSE_INDEX_DU_DEPOT"
       ]
+    },
+    "format:check": {
+      "outputs": []
     }
   }
 }
