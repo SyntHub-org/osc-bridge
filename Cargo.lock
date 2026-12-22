@@ -825,6 +825,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "synth-core",
  "tempfile",
  "tiny_http",
  "toml",
@@ -1237,6 +1238,9 @@ name = "synth-core"
 version = "0.34.0"
 dependencies = [
  "insta",
+ "osd",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]

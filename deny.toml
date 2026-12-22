@@ -34,6 +34,8 @@ ignore = true
 # Two versions of a crate are named, not refused.
 multiple-versions = "warn"
 wildcards = "deny"
+# A crate of this workspace, not published, is named by its path alone.
+allow-wildcard-paths = true
 
 [sources]
 # A crate from an unknown registry or repository is refused.

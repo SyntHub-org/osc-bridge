@@ -102,11 +102,6 @@
         "count": 1
       }
     },
-    "crates/osc-bridge/src/commands.rs": {
-      "rustfmt": {
-        "count": 1
-      }
-    },
     "crates/osc-bridge/src/detect.rs": {
       "rustfmt": {
         "count": 1
@@ -142,17 +137,7 @@
         "count": 1
       }
     },
-    "crates/osc-bridge/src/frame.rs": {
-      "rustfmt": {
-        "count": 1
-      }
-    },
     "crates/osc-bridge/src/frame/tests.rs": {
-      "rustfmt": {
-        "count": 1
-      }
-    },
-    "crates/osc-bridge/src/install.rs": {
       "rustfmt": {
         "count": 1
       }
@@ -182,11 +167,6 @@
         "count": 1
       }
     },
-    "crates/osc-bridge/src/mcp/roles.rs": {
-      "rustfmt": {
-        "count": 1
-      }
-    },
     "crates/osc-bridge/src/mcp/tests.rs": {
       "rustfmt": {
         "count": 1
@@ -203,11 +183,6 @@
       }
     },
     "crates/osc-bridge/src/midi_port/tests.rs": {
-      "rustfmt": {
-        "count": 1
-      }
-    },
-    "crates/osc-bridge/src/orchestrator.rs": {
       "rustfmt": {
         "count": 1
       }
@@ -258,11 +233,6 @@
       }
     },
     "crates/osc-bridge/src/routing.rs": {
-      "rustfmt": {
-        "count": 1
-      }
-    },
-    "crates/osc-bridge/src/runtime/tests.rs": {
       "rustfmt": {
         "count": 1
       }
@@ -442,11 +412,6 @@
         "count": 1
       }
     },
-    "crates/osc-bridge/tests/it/descriptor_versions.rs": {
-      "rustfmt": {
-        "count": 1
-      }
-    },
     "crates/osc-bridge/tests/it/detect_answer_count.rs": {
       "rustfmt": {
         "count": 1
@@ -573,11 +538,6 @@
       }
     },
     "crates/osc-bridge/tests/it/inspect_sysex_product_id.rs": {
-      "rustfmt": {
-        "count": 1
-      }
-    },
-    "crates/osc-bridge/tests/it/install_export.rs": {
       "rustfmt": {
         "count": 1
       }
@@ -717,11 +677,6 @@
         "count": 1
       }
     },
-    "crates/osc-bridge/tests/it/osc_transport_e2e.rs": {
-      "rustfmt": {
-        "count": 1
-      }
-    },
     "crates/osc-bridge/tests/it/osd_driver.rs": {
       "rustfmt": {
         "count": 1
@@ -813,11 +768,6 @@
       }
     },
     "crates/osc-bridge/tests/it/recognition_ties.rs": {
-      "rustfmt": {
-        "count": 1
-      }
-    },
-    "crates/osc-bridge/tests/it/registry_dependencies.rs": {
       "rustfmt": {
         "count": 1
       }

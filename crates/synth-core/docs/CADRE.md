@@ -28,7 +28,7 @@
 - **R9** A message no route of the device accepts, or with arguments outside their range: a typed fault, nothing sent.
 - **R10** Sending a SysEx that may overwrite the device's memory without the caller's consent; only the identity request needs none.
 - **R11** A script that exceeds its time or memory budget.
-- **R16** A file whose SHA-256 differs from the descriptor's, a device outside `targets[].device`, a loader identity other than `install.enter.expect`, a revert whose checksum is not `install.revert.sha256`: a typed fault, nothing written.
+- **R16** A file whose SHA-256 differs from the descriptor's, a device outside `targets[].device`, a loader identity other than `install.enter.expect`, a revert whose checksum is not `install.revert.sha256`, a starting firmware that `install.starts_from` does not admit or that cannot be read, a USB identity expected from a host that cannot read one: a typed fault. Before the first pass, nothing is written; between two passes, another identity is `LoaderMismatch`, the next pass does not start, and the fault says the device is partly written. Every fault of a write gives what was expected and what was found when they exist, and whether something was already written.
 - **R17** Any write without the caller's consent.
 
 ## Invariants

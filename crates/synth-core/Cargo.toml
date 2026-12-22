@@ -10,6 +10,12 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+osd = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.10"
 
 [dev-dependencies]
 insta = "1"
+osd = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.10"

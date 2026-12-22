@@ -1107,6 +1107,38 @@ fn a_file_write_of_0_8_with_a_refusing_wait_or_cancel_reply_or_retries_sends_not
 }
 
 #[test]
+fn a_file_write_with_a_number_without_as_after_its_open_sends_nothing_and_names_it() {
+    for item in ["offset", "chunk_size", "size"] {
+        let sheet = json!({
+            "$schema": "https://w3id.org/osd/0.8/device.schema.json",
+            "device": {"name": "Box", "vendor": "Acme", "osc_prefix": "/box"},
+            "resources": [{
+                "resource": "X-Names", "canSet": "full", "mediaTypes": ["application/xml"],
+                "export": "midnam",
+                "via": {"file_write": {
+                    "path": ["Names", {"variable": "device", "suffix": ".midnam"}],
+                    "carried_by": "sysex",
+                    "steps": [
+                        {"step": "open", "send": [240, 125, 1, 247]},
+                        {"step": "write", "chunk_bytes": 64, "coding": "msb_first_7in8",
+                         "send": [240, 125, 5, {"file": item}, {"file": "chunk"}, 247]},
+                        {"step": "close", "send": [240, 125, 1, 247]}
+                    ]
+                }}
+            }]
+        });
+        let root = temp("install-number-without-as");
+        files(root.path(), &[("acme/box.json", &sheet.to_string())]);
+        let target = osc_bridge::device::load(root.path().join("acme/box.json"))
+            .unwrap_or_else(|e| panic!("{e:#}"));
+        let mut bench = Bench::new(&["Box MIDI 1"], |_| None);
+        let refused = run(&source(), &target, true, &mut bench).0.expect_err(item);
+        assert!(bench.sent.is_empty(), "{item}: {:?}", bench.messages());
+        assert!(refused.contains("`as`"), "{item}: {refused}");
+    }
+}
+
+#[test]
 fn loading_a_sheet_whose_file_write_is_not_played_warns_of_it() {
     for (key, sheet) in [
         (

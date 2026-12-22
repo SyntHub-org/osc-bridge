@@ -5,6 +5,10 @@
 members = ["crates/osc-bridge", "crates/synth-core"]
 resolver = "2"
 
+# Which crate may depend on which (docs/ARCHITECTURE.md §3).
+[workspace.metadata.grillhouse.frontieres]
+osc-bridge = ["synth-core"]
+
 [workspace.package]
 version = "0.34.0"
 edition = "2021"

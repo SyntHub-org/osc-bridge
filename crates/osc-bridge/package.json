@@ -1,6 +1,9 @@
 {
   "name": "osc-bridge",
   "private": true,
+  "dependencies": {
+    "synth-core": "*"
+  },
   "scripts": {
     "build": "cd ../.. && grillhouse construire crates/osc-bridge",
     "test:unit": "cd ../.. && grillhouse tests-du-paquet crates/osc-bridge",

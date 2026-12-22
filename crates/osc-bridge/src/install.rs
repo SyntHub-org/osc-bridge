@@ -8,16 +8,12 @@
 //! (the device is not read first): without the person's consent nothing is
 //! sent, and what would be written is returned.
 
-use std::collections::HashMap;
-use std::time::Duration;
+use std::time::Instant;
 
-use osd::{
-    Device, FileItem, FramePart, FrameToken, NumberAs, ReplyToken, SendToken, Step, StepKind,
-};
-use serde_json::Value;
+use osd::{Device, FileItem, SendToken, StepKind};
+use synth_core::{End, Fault, Host, Job, MidiMessage, Outputs, Write};
 
 use crate::export::{self, Format, Loss};
-use crate::frame::{self, Bindings};
 use crate::midi_port::Midi;
 use crate::programs::Clock;
 
@@ -112,6 +108,25 @@ pub fn install(
             unplayed.join("`, `")
         ));
     }
+    let unnumbered = write
+        .steps
+        .iter()
+        .flatten()
+        .flat_map(|s| &s.send)
+        .any(|token| {
+            matches!(
+                token,
+                SendToken::File {
+                    item: FileItem::Size | FileItem::Offset | FileItem::ChunkSize,
+                    as_: None,
+                }
+            )
+        });
+    if unnumbered {
+        return Err(format!(
+            "{name} declares a file write with a number without `as`, which is not played: nothing is sent"
+        ));
+    }
     let way = format!("{:?}", osd::CarriedBy::Sysex).to_lowercase();
     let format: Format = resource
         .export
@@ -141,8 +156,17 @@ pub fn install(
     if !confirm_overwrite {
         return Ok(done);
     }
-    let steps = write.steps.as_deref().unwrap_or_default();
-    done.messages = play(steps, &done.path, &file, &port, midi, clock, &name)?;
+    let job = Job::File {
+        steps: write.steps.clone().unwrap_or_default(),
+        path: done.path.clone(),
+        device: osd::ForDevice {
+            descriptor: None,
+            vendor: target.device.vendor.clone().unwrap_or_default(),
+            model: target.device.name.clone(),
+            remarks: Default::default(),
+        },
+    };
+    done.messages = play(job, &done.path, &file, &port, midi, clock, &name)?;
     done.written = true;
     Ok(done)
 }
@@ -169,20 +193,12 @@ fn port_of(target: &Device, outputs: &[String]) -> Option<String> {
         .cloned()
 }
 
-/// The facts a message of a step is made of.
-struct Facts<'a> {
-    path: &'a str,
-    size: usize,
-    offset: usize,
-    chunk: &'a [u8],
-    captured: &'a HashMap<String, String>,
-}
-
-/// How long a reply is waited for when the step declares no delay.
-const DEFAULT_REPLY_TIMEOUT_MS: i64 = 1000;
-
+/// Run the write of the core on the port of the target; the number of messages sent.
+///
+/// The time given to the write is the one that passed for it: what the clock slept and what was
+/// waited for a reply.
 fn play(
-    steps: &[Step],
+    job: Job,
     path: &str,
     file: &[u8],
     port: &str,
@@ -190,230 +206,123 @@ fn play(
     clock: &mut dyn Clock,
     name: &str,
 ) -> Result<usize, String> {
-    let mut run = Run {
-        path,
-        size: file.len(),
-        port,
-        midi,
-        clock,
-        name,
-        sent: 0,
-        captured: HashMap::new(),
+    let host = Host {
+        usb_identity: false,
     };
-    for kind in [StepKind::Open, StepKind::Write] {
-        if let Err(why) = run.step(steps, kind, file) {
-            let failed = stopped(kind, name, run.sent, why);
-            // Nothing is open on the target while the open message has not gone.
-            return Err(if run.sent == 0 {
-                failed
-            } else {
-                run.give_up(steps, kind, failed)
-            });
+    let mut write = Write::start(job, file, host)
+        .map_err(|fault| format!("the file write on {name} is refused: {}", why(&fault)))?;
+    let mut now = Instant::now();
+    let consent = write
+        .poll(now)
+        .consent
+        .ok_or_else(|| format!("the file write on {name} asks no consent"))?;
+    write.consent(consent.id, true);
+    let context = format!("write {path} on {name}");
+    let mut sent = 0;
+    let mut out = write.poll(now);
+    loop {
+        let mut failed = None;
+        for message in &out.messages {
+            if let Some(End::Failed(fault)) = &out.end {
+                // The message that follows a fault is the close, sent once.
+                let close = midi.send(port, std::slice::from_ref(&message.0), &context);
+                return Err(failure(fault, Some(close), path, name, sent));
+            }
+            if let Err(e) = midi.send(port, std::slice::from_ref(&message.0), &context) {
+                failed = Some(e);
+                break;
+            }
+            sent += 1;
         }
-    }
-    run.step(steps, StepKind::Close, file).map_err(|why| {
-        // The writes went: the file is whole, but the close did not, so it may still be open.
-        format!("{}; the file {path} may have stayed open on {name}: check the device before using it again", stopped(StepKind::Close, name, run.sent, why))
-    })?;
-    Ok(run.sent)
-}
-
-/// One file write on its way to the target.
-struct Run<'a> {
-    path: &'a str,
-    size: usize,
-    port: &'a str,
-    midi: &'a mut dyn Midi,
-    clock: &'a mut dyn Clock,
-    name: &'a str,
-    /// The messages sent so far.
-    sent: usize,
-    /// What the replies gave.
-    captured: HashMap<String, String>,
-}
-
-impl Run<'_> {
-    fn step(&mut self, steps: &[Step], kind: StepKind, file: &[u8]) -> Result<(), String> {
-        let step = declared(steps, kind)?;
-        let chunk_bytes = step.chunk_bytes.unwrap_or(1).max(1) as usize;
-        let chunks: Vec<&[u8]> = if kind == StepKind::Write {
-            file.chunks(chunk_bytes).collect()
+        if let Some(e) = failed {
+            out = write.send_failed(&e);
+            continue;
+        }
+        match &out.end {
+            Some(End::Done) => return Ok(sent),
+            Some(End::Failed(fault)) => return Err(failure(fault, None, path, name, sent)),
+            Some(End::Stopped { .. }) => return Err(format!("the file write on {name} stopped")),
+            None => {}
+        }
+        let wake = out
+            .wake
+            .ok_or_else(|| format!("the file write on {name} waits for nothing"))?;
+        let wait = wake.saturating_duration_since(now);
+        out = if out.awaiting_reply {
+            match reply(&mut write, port, midi.received(wait), now) {
+                Some(out) => out,
+                None => {
+                    now = wake;
+                    write.poll(now)
+                }
+            }
         } else {
-            vec![&[]]
+            if !wait.is_zero() {
+                clock.sleep(wait);
+                now = wake;
+            }
+            write.poll(now)
         };
-        for (i, chunk) in chunks.iter().enumerate() {
-            self.send(step, i * chunk_bytes, chunk)?;
-            if let Some(reply) = &step.reply {
-                self.await_reply(reply, step.reply_timeout_ms)?;
-            }
-            if let Some(ms) = step.delay_ms.filter(|ms| *ms > 0) {
-                self.clock.sleep(Duration::from_millis(ms as u64));
-            }
-        }
-        Ok(())
-    }
-
-    fn send(&mut self, step: &Step, offset: usize, chunk: &[u8]) -> Result<(), String> {
-        let message = build(
-            step,
-            &Facts {
-                path: self.path,
-                size: self.size,
-                offset,
-                chunk,
-                captured: &self.captured,
-            },
-        )?;
-        self.midi.send(
-            self.port,
-            &[message],
-            &format!("write {} on {}", self.path, self.name),
-        )?;
-        self.sent += 1;
-        Ok(())
-    }
-
-    fn await_reply(
-        &mut self,
-        reply: &[ReplyToken],
-        declared_ms: Option<i64>,
-    ) -> Result<(), String> {
-        let wait =
-            Duration::from_millis(declared_ms.unwrap_or(DEFAULT_REPLY_TIMEOUT_MS).max(0) as u64);
-        for (from, m) in self.midi.received(wait) {
-            if from != self.port {
-                continue;
-            }
-            if let Some(c) = recognise(reply, &m)? {
-                self.captured.extend(c);
-                return Ok(());
-            }
-        }
-        Err(format!("no reply within {} ms", wait.as_millis()))
-    }
-
-    /// After a failure at `kind`, the open message gone: send the close once, and
-    /// say in the error whether it went and what state the file may be in. A close
-    /// that cannot be built (it needs what the open did not return) is not sent.
-    fn give_up(&mut self, steps: &[Step], kind: StepKind, failed: String) -> String {
-        let close = declared(steps, StepKind::Close).and_then(|step| self.send(step, 0, &[]));
-        let mut said = match &close {
-            Ok(()) => format!("{failed}; the close message was sent"),
-            Err(why) => format!("{failed}; the close message did not go ({why}): the file may have stayed open on {}", self.name),
-        };
-        if kind == StepKind::Write {
-            said.push_str(&format!(
-                "; the file {} on {} is incomplete: reinstall it",
-                self.path, self.name
-            ));
-        }
-        said
     }
 }
 
-fn declared(steps: &[Step], kind: StepKind) -> Result<&Step, String> {
-    steps
-        .iter()
-        .find(|s| s.step == kind)
-        .ok_or_else(|| format!("no {} step is declared", step_name(kind)))
+/// Give the write the messages of the target until one moves it on; None when none does.
+fn reply(
+    write: &mut Write,
+    port: &str,
+    received: Vec<(String, Vec<u8>)>,
+    now: Instant,
+) -> Option<Outputs> {
+    received
+        .into_iter()
+        .filter(|(from, _)| from == port)
+        .map(|(_, message)| write.receive(MidiMessage(message), now))
+        .find(|out| !out.awaiting_reply || !out.messages.is_empty() || out.end.is_some())
 }
 
-/// The error of a step that fails on the way: the step reached and the
-/// messages already sent.
-fn stopped(kind: StepKind, name: &str, sent: usize, why: String) -> String {
-    format!(
-        "{} step of the file write on {name}: {why} ({sent} message(s) already sent, no retry)",
-        step_name(kind)
-    )
+fn why(fault: &Fault) -> &str {
+    fault.found.as_deref().unwrap_or("refused")
+}
+
+/// The error of a write that failed on the way: the step reached, the messages already sent,
+/// what became of the close (`close` is how its sending went) and what state the file may be in.
+fn failure(
+    fault: &Fault,
+    close: Option<Result<(), String>>,
+    path: &str,
+    name: &str,
+    sent: usize,
+) -> String {
+    let kind = fault.step.unwrap_or(StepKind::Open);
+    let failed = format!(
+        "{} step of the file write on {name}: {} ({sent} message(s) already sent, no retry)",
+        step_name(kind),
+        why(fault)
+    );
+    // The writes went: the file is whole, but the close did not, so it may still be open.
+    if kind == StepKind::Close {
+        return format!("{failed}; the file {path} may have stayed open on {name}: check the device before using it again");
+    }
+    // Nothing is open on the target while the open message has not gone.
+    if sent == 0 {
+        return failed;
+    }
+    let close = close.or_else(|| fault.close_unbuilt.clone().map(Err));
+    let mut said = match close {
+        Some(Err(why)) => format!(
+            "{failed}; the close message did not go ({why}): the file may have stayed open on {name}"
+        ),
+        _ => format!("{failed}; the close message was sent"),
+    };
+    if kind == StepKind::Write {
+        said.push_str(&format!(
+            "; the file {path} on {name} is incomplete: reinstall it"
+        ));
+    }
+    said
 }
 
 /// The word a descriptor gives a step: `open`, `write`, `close`.
 fn step_name(kind: StepKind) -> String {
     format!("{kind:?}").to_lowercase()
-}
-
-fn build(step: &Step, facts: &Facts) -> Result<Vec<u8>, String> {
-    let none = Bindings::new();
-    let mut out = Vec::new();
-    for tok in &step.send {
-        match tok {
-            SendToken::Frame(t) => {
-                frame::append_token(t, &none, &mut out).map_err(|e| e.to_string())?
-            }
-            SendToken::Text(s) => out.extend_from_slice(s.as_bytes()),
-            SendToken::File { item, as_ } => match item {
-                FileItem::Path => out.extend_from_slice(facts.path.as_bytes()),
-                FileItem::Chunk => {
-                    let coding = step
-                        .coding
-                        .ok_or("a chunk is sent by a step without a coding")?;
-                    out.extend(osd::encode_chunk(coding, facts.chunk));
-                }
-                FileItem::Size => number(facts.size, *as_, &mut out)?,
-                FileItem::Offset => number(facts.offset, *as_, &mut out)?,
-                FileItem::ChunkSize => number(facts.chunk.len(), *as_, &mut out)?,
-            },
-            SendToken::Captured { name, .. } => {
-                let v = facts.captured.get(name).ok_or_else(|| {
-                    format!("'{name}' was not captured from the reply of the open step")
-                })?;
-                out.extend_from_slice(v.as_bytes());
-            }
-        }
-    }
-    Ok(out)
-}
-
-/// A number as ASCII digits; refused written any other way.
-fn number(n: usize, as_: Option<NumberAs>, out: &mut Vec<u8>) -> Result<(), String> {
-    match as_ {
-        Some(NumberAs::Decimal) => {
-            out.extend_from_slice(n.to_string().as_bytes());
-            Ok(())
-        }
-        None => Err("a number is written `as` decimal".into()),
-    }
-}
-
-/// What `message` captures when it fits `reply` (a prefix of the message, its
-/// closing F7 left out); None when it does not fit.
-fn recognise(
-    reply: &[ReplyToken],
-    message: &[u8],
-) -> Result<Option<HashMap<String, String>>, String> {
-    let body = message.strip_suffix(&[0xF7]).unwrap_or(message);
-    let mut at = 0usize;
-    let mut got = HashMap::new();
-    for tok in reply {
-        match tok {
-            ReplyToken::Frame(FrameToken::Byte(b)) => {
-                if body.get(at) != Some(b) {
-                    return Ok(None);
-                }
-                at += 1;
-            }
-            ReplyToken::Frame(FrameToken::Part(FramePart::Any | FramePart::Capture(_))) => {
-                if at >= body.len() {
-                    return Ok(None);
-                }
-                at += 1;
-            }
-            ReplyToken::Frame(_) => {
-                return Err("a reply element this gesture does not recognise".into())
-            }
-            ReplyToken::CaptureJson(key) => {
-                let Ok(json) = serde_json::from_slice::<Value>(&body[at.min(body.len())..]) else {
-                    return Ok(None);
-                };
-                let text = match json.get(key) {
-                    Some(Value::Number(n)) => n.to_string(),
-                    Some(Value::String(s)) => s.clone(),
-                    _ => return Ok(None),
-                };
-                got.insert(key.clone(), text);
-                at = body.len();
-            }
-        }
-    }
-    Ok(Some(got))
 }

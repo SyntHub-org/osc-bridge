@@ -29,6 +29,7 @@ base64.workspace = true
 tempfile.workspace = true
 osd.workspace = true
 osd-formats.workspace = true
+synth-core = { path = "../synth-core" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 coremidi = "0.8"
