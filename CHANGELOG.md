@@ -11,6 +11,10 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+### Fixed
+
+- A control of `cc_params` whose way is `pBend` or `chPress` now sends a Pitch Bend (14 bits; 0-16383, 8192 the centre, without a range) or a Channel Pressure (0-127 without a range) instead of answering `/bridge/fault`. The first way written that the engine sends is used, so such a way now goes before a `cc`, `nrpn` or `rpn` written after it.
+
 ### Changed
 
 - The bytes of a control follow the width its driver writes: an NRPN or an RPN of `value_bits` 14 sends CC 6 then CC 38 whatever the maximum of its range, of 7 sends CC 6 alone, and a CC of two numbers sends both. A driver of 0.4 or 0.5, which does not say the width, keeps its bytes, and `list_routes` gives the width really sent.

@@ -152,7 +152,7 @@ fn a_way_that_holds_in_a_context_or_a_slice_is_passed_over() {
 #[test]
 fn a_way_of_a_kind_the_engine_cannot_send_is_passed_over() {
     let d = controls(json!([{ "osc": "/a", "scale": [0, 127], "ways": [
-        { "ctrlType": "pBend" }, { "ctrlType": "chPress" }, { "ctrlType": "pPress", "ctrlIndex": [3] },
+        { "ctrlType": "pPress", "ctrlIndex": [3] },
         { "ctrlType": "note", "ctrlIndex": [4] }, nrpn(1, 2, 7, [0, 127]) ] }]));
     assert_eq!(
         sent(&d, "/box/a", &[5]),
@@ -226,7 +226,9 @@ fn a_control_without_a_way_loads_sends_nothing_and_answers_a_fault_at_its_addres
 fn a_control_whose_ways_the_engine_cannot_send_answers_a_fault_at_its_address() {
     let mut deaf = cc(json!([13]));
     deaf["recognize"] = json!("none");
-    let d = controls(json!([{ "osc": "/a", "ways": [{ "ctrlType": "pBend" }, deaf] }]));
+    let d = controls(
+        json!([{ "osc": "/a", "ways": [{ "ctrlType": "pPress", "ctrlIndex": [3] }, deaf] }]),
+    );
     refused(&d, "/box/a", &[5]);
 }
 
@@ -243,6 +245,161 @@ fn a_control_whose_ways_hold_only_in_a_context_or_a_slice_names_them_in_its_faul
     assert!(reason.contains("`in`"), "{reason}");
     let reason = refused(&d, "/box/slice", &[5]);
     assert!(reason.contains("slice"), "{reason}");
+}
+
+// ---- Pitch Bend and Channel Pressure ----------------------------------------
+
+fn p_bend() -> Value {
+    json!({ "ctrlType": "pBend" })
+}
+
+fn ch_press() -> Value {
+    json!({ "ctrlType": "chPress" })
+}
+
+/// `way` with `key` set to `value`.
+fn with(mut way: Value, key: &str, value: Value) -> Value {
+    way[key] = value;
+    way
+}
+
+/// A driver whose one control, `/box/a`, has `ways` and the reference scale `scale`, if written.
+/// One control claims a Pitch Bend or a Channel Pressure, so each case has a driver of its own.
+fn one(scale: Option<[i64; 2]>, ways: Value) -> osc_bridge::Device {
+    let mut entry = json!({ "osc": "/a", "ways": ways });
+    if let Some(scale) = scale {
+        entry["scale"] = json!(scale);
+    }
+    controls(json!([entry]))
+}
+
+#[test]
+fn a_pitch_bend_way_sends_the_value_on_14_bits_low_byte_first() {
+    let d = one(None, json!([p_bend()]));
+    for (value, low, high) in [
+        (0, 0, 0),
+        (127, 127, 0),
+        (300, 44, 2),
+        (8192, 0, 64),
+        (16383, 127, 127),
+    ] {
+        assert_eq!(
+            sent(&d, "/box/a", &[value]),
+            [vec![0xE0, low, high]],
+            "{value}"
+        );
+    }
+    let ranged = one(None, json!([with(p_bend(), "range", json!([0, 8000]))]));
+    assert_eq!(sent(&ranged, "/box/a", &[8000]), [vec![0xE0, 64, 62]]);
+}
+
+#[test]
+fn a_channel_pressure_way_sends_the_value_in_one_data_byte() {
+    let d = one(None, json!([ch_press()]));
+    for value in [0, 64, 127] {
+        assert_eq!(
+            sent(&d, "/box/a", &[value]),
+            [vec![0xD0, value as u8]],
+            "{value}"
+        );
+    }
+    let ranged = one(None, json!([with(ch_press(), "range", json!([0, 100]))]));
+    assert_eq!(sent(&ranged, "/box/a", &[100]), [vec![0xD0, 100]]);
+}
+
+#[test]
+fn a_pitch_bend_or_channel_pressure_takes_its_channel_as_a_cc_does() {
+    let d = loaded(json!({
+        "$schema": "https://w3id.org/osd/0.7/device.schema.json",
+        "device": { "name": "Box", "vendor": "Acme", "osc_prefix": "/box" },
+        "cc_params": { "channel": 3, "entries": [
+            { "osc": "/bend", "ways": [p_bend()] },
+            { "osc": "/press", "ways": [ch_press()] }
+        ] }
+    }));
+    assert_eq!(sent(&d, "/box/bend", &[8192]), [vec![0xE3, 0, 64]]);
+    assert_eq!(sent(&d, "/box/press", &[5]), [vec![0xD3, 5]]);
+    assert_eq!(sent(&d, "/box/bend", &[8192, 9]), [vec![0xE9, 0, 64]]);
+    assert_eq!(sent(&d, "/box/press", &[5, 15]), [vec![0xDF, 5]]);
+    refused(&d, "/box/bend", &[8192, 16]);
+    refused(&d, "/box/press", &[5, -1]);
+}
+
+#[test]
+fn a_pitch_bend_or_channel_pressure_refuses_a_value_outside_its_range() {
+    for (way, outside) in [(p_bend(), [-1, 16384]), (ch_press(), [-1, 128])] {
+        let d = one(None, json!([way]));
+        for value in outside {
+            refused(&d, "/box/a", &[value]);
+        }
+    }
+    let wide_press = with(ch_press(), "range", json!([0, 200]));
+    let wide_bend = with(p_bend(), "range", json!([0, 20000]));
+    for (way, value) in [(wide_press, 150), (wide_bend, 17000)] {
+        let reason = refused(&one(None, json!([way])), "/box/a", &[value]);
+        assert!(reason.contains(&value.to_string()), "{reason}");
+    }
+}
+
+#[test]
+fn a_pitch_bend_or_channel_pressure_way_with_a_negative_minimum_sends_nothing() {
+    let bend = with(p_bend(), "range", json!([-8192, 8191]));
+    let press = with(ch_press(), "range", json!([-64, 63]));
+    for way in [bend, press] {
+        let d = one(None, json!([way, cc(json!([10]))]));
+        let reason = refused(&d, "/box/a", &[0]);
+        assert!(
+            reason.contains("range") && reason.contains("cod"),
+            "{reason}"
+        );
+    }
+}
+
+#[test]
+fn a_scale_other_than_the_range_of_the_pitch_bend_is_converted_linearly_without_recentring() {
+    let signed = one(Some([-64, 63]), json!([p_bend()]));
+    assert_eq!(sent(&signed, "/box/a", &[0]), [vec![0xE0, 64, 64]], "8256");
+    assert_eq!(sent(&signed, "/box/a", &[-64]), [vec![0xE0, 0, 0]]);
+    assert_eq!(sent(&signed, "/box/a", &[63]), [vec![0xE0, 127, 127]]);
+    refused(&signed, "/box/a", &[64]);
+    let half = one(Some([0, 2]), json!([p_bend()]));
+    assert_eq!(
+        sent(&half, "/box/a", &[1]),
+        [vec![0xE0, 0, 64]],
+        "8191.5 goes up"
+    );
+    let press = one(Some([-64, 63]), json!([ch_press()]));
+    assert_eq!(sent(&press, "/box/a", &[0]), [vec![0xD0, 64]]);
+}
+
+#[test]
+fn a_pitch_bend_or_channel_pressure_written_first_is_sent_before_a_later_cc_nrpn_or_rpn() {
+    let bend = one(Some([0, 127]), json!([p_bend(), cc(json!([74]))]));
+    assert_eq!(sent(&bend, "/box/a", &[127]), [vec![0xE0, 127, 127]]);
+    for later in [nrpn(1, 2, 7, [0, 127]), rpn(1, 7, [0, 127])] {
+        let press = one(None, json!([ch_press(), later]));
+        assert_eq!(sent(&press, "/box/a", &[9]), [vec![0xD0, 9]]);
+    }
+    let cc_first = one(Some([0, 127]), json!([cc(json!([75])), p_bend()]));
+    assert_eq!(sent(&cc_first, "/box/a", &[9]), [vec![0xB0, 75, 9]]);
+}
+
+#[test]
+fn a_pitch_bend_or_channel_pressure_way_deaf_or_bound_to_a_context_or_a_slice_is_passed_over() {
+    for way in [p_bend(), ch_press()] {
+        for (key, value) in [
+            ("recognize", json!("none")),
+            ("in", json!({ "mode": "single" })),
+            ("slice", json!([0, 63])),
+        ] {
+            let passed = with(way.clone(), key, value);
+            let d = one(Some([0, 127]), json!([passed, cc(json!([20]))]));
+            assert_eq!(sent(&d, "/box/a", &[5]), [vec![0xB0, 20, 5]], "{key}");
+        }
+    }
+    let deaf = with(ch_press(), "recognize", json!("none"));
+    let d = one(None, json!([deaf, p_bend()]));
+    assert_eq!(sent(&d, "/box/a", &[8192]), [vec![0xE0, 0, 64]]);
 }
 
 // ---- the data bytes of a way ------------------------------------------------

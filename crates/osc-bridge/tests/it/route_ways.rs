@@ -94,6 +94,32 @@ fn list_routes_gives_each_control_its_ways_as_0_7_writes_them_in_their_order() {
 }
 
 #[test]
+fn list_routes_announces_a_pitch_bend_or_channel_pressure_control_with_the_fields_of_a_cc() {
+    let r = routes(json!({
+        "$schema": "https://w3id.org/osd/0.7/device.schema.json",
+        "device": { "name": "Box", "vendor": "Acme", "osc_prefix": "/box" },
+        "cc_params": { "entries": [
+            { "osc": "/cc", "ways": [{ "ctrlType": "cc", "ctrlIndex": [10] }] },
+            { "osc": "/bend", "ways": [{ "ctrlType": "pBend" }] },
+            { "osc": "/press", "ways": [{ "ctrlType": "chPress" }] }
+        ] }
+    }));
+    let cc = &r["cc_params"];
+    let fields = |i: usize| {
+        cc[i]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(fields(1), fields(0), "{r}");
+    assert_eq!(fields(2), fields(0), "{r}");
+    assert_eq!(cc[1]["range"], json!([0, 16383]), "{r}");
+    assert_eq!(cc[2]["range"], json!([0, 127]), "{r}");
+}
+
+#[test]
 fn list_routes_gives_no_flat_field_of_an_earlier_version() {
     let r = routes(driver());
     for table in ["cc_params", "params"] {

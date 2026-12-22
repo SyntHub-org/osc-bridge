@@ -610,11 +610,11 @@ fn try_midi_out(
         "/pitchbend" => {
             // value_u14: 0..16383, centre 8192
             let v = read!(args::value(a.first()?, [0, 16383], "pitchbend")) as u16;
-            vec![0xE0 | read!(channel(1)), (v & 0x7F) as u8, (v >> 7) as u8]
+            pitch_bend(read!(channel(1)), v)
         }
         "/aftertouch" => {
             let v = read!(value(a.first()?, "pressure"));
-            vec![0xD0 | read!(channel(1)), v]
+            channel_pressure(read!(channel(1)), v)
         }
         "/poly_aftertouch" => {
             let (note, v) = (a.first()?, a.get(1)?);
@@ -633,6 +633,16 @@ fn try_midi_out(
         }
     };
     Some(Ok(bytes))
+}
+
+/// The Pitch Bend message of `value` (14 bits, low byte first) on channel `ch`.
+fn pitch_bend(ch: u8, value: u16) -> Vec<u8> {
+    vec![0xE0 | ch, (value & 0x7F) as u8, ((value >> 7) & 0x7F) as u8]
+}
+
+/// The Channel Pressure message of `value` on channel `ch`.
+fn channel_pressure(ch: u8, value: u8) -> Vec<u8> {
+    vec![0xD0 | ch, value & 0x7F]
 }
 
 /// Whether the driver holds Lua: what `osd` says the reader needs.
@@ -1731,7 +1741,7 @@ fn handle_message(
                 &msg.addr,
                 ans,
             )?;
-            cc_messages(way, *default_ch, entry.in_way(val, way), &msg.args)
+            control_messages(way, *default_ch, entry.in_way(val, way), &msg.args)
         };
         match sent() {
             Ok(frames) => {
@@ -2072,15 +2082,16 @@ fn entry_value(
 }
 
 /// The kinds of way a control of `cc_params` is sent by.
-const CONTROL_KINDS: [&str; 3] = ["cc", "nrpn", "rpn"];
+const CONTROL_KINDS: [&str; 5] = ["cc", "nrpn", "rpn", "pBend", "chPress"];
 
-/// The Control Change messages that send `value` (already in the scale of
-/// `way`) by a way of `CONTROL_KINDS`: a CC (+ its second CC), or a parameter
-/// number (NRPN 99/98 or RPN 101/100) then data entry 6 (+38). A CC of two numbers
-/// and a way of `value_bits` 14 send two data bytes, any other way one. A value the
+/// The messages that send `value` (already in the scale of
+/// `way`) by a way of `CONTROL_KINDS`: a Pitch Bend, a Channel Pressure, a CC
+/// (+ its second CC), or a parameter number (NRPN 99/98 or RPN 101/100) then data
+/// entry 6 (+38). A Pitch Bend is 14 bits, a Channel Pressure 7; a CC of two numbers
+/// and an NRPN or RPN of `value_bits` 14 send two data bytes, any other way one. A value the
 /// width does not hold, and a range with a negative minimum, are refused. `args` is the OSC call: value,
 /// then the NRPN LSB for a way with `nrpn_lsb_range`, then an optional channel.
-fn cc_messages(
+fn control_messages(
     way: &Way,
     default_ch: u8,
     value: i64,
@@ -2091,7 +2102,8 @@ fn cc_messages(
         Some(a) => args::index(a, [0, 15], "channel")? as u8,
         None => default_ch,
     };
-    let status = 0xB0 | (ch & 0x0F);
+    let ch = ch & 0x0F;
+    let status = 0xB0 | ch;
     let [min, max] = way.scale();
     if min < 0 {
         return Err(format!(
@@ -2105,6 +2117,8 @@ fn cc_messages(
         .map(|n| (*n & 0x7F) as u8)
         .collect();
     let wide = match way.ctrl_type.as_str() {
+        "pBend" => true,
+        "chPress" => false,
         "cc" => numbers.len() == 2,
         _ => way.value_bits == Some(14),
     };
@@ -2114,6 +2128,11 @@ fn cc_messages(
         return Err(format!(
             "{asked} does not fit this way: {value} on it, above the {limit} its {bits} bits hold"
         ));
+    }
+    match way.ctrl_type.as_str() {
+        "pBend" => return Ok(vec![pitch_bend(ch, value as u16)]),
+        "chPress" => return Ok(vec![channel_pressure(ch, value as u8)]),
+        _ => {}
     }
     let msb = if wide {
         ((value >> 7) & 0x7F) as u8
