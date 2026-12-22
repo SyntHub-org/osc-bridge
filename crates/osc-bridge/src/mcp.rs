@@ -447,7 +447,7 @@ pub fn local_tool_schemas() -> Value {
             },
             {
                 "name": "list_routes",
-                "description": "Return the OSC routes a device exposes: declarative commands (OSC paths it accepts), cc/nrpn params, sysex params, named note triggers (drum sounds), the playing addresses of a driver with midi_out (performance: note on/off, pitchbend, aftertouch, program change, cc, with their arguments, bounds and default channel; an address the driver writes in full is not there: it is listed with its own entry, a custom command excepted, which has none), and reply patterns. `filter` keeps the routes carrying a word and `limit` bounds each list; `remaining` counts what was not given. Each param carries its 'ways' as OSD 0.7 writes them. A cc/nrpn param whose message may mean several things also carries 'possible_meanings', each to be confirmed: a value sent to its address goes by the ways of the control, within its 'range' (outside it, nothing is sent and the answer is a fault); the 'ways' and 'range' of a meaning inform, no send follows them, and a meaning whose ways do not contain those of the control is not reached by this address. Use this to discover what a device can do.",
+                "description": "Return the OSC routes a device exposes: declarative commands (OSC paths it accepts), cc/nrpn params, sysex params, named note triggers (drum sounds), the playing addresses of a driver with midi_out (performance: note on/off, pitchbend, aftertouch, program change, cc, with their arguments, bounds and default channel; an address the driver writes in full is not there: it is listed with its own entry, a custom command excepted, which has none), and reply patterns. `filter` keeps the routes carrying a word and `limit` bounds each list; `remaining` counts what was not given. Each param carries its 'ways' as the OSD version the sheet is read in writes them. A cc/nrpn param whose message may mean several things also carries 'possible_meanings', each to be confirmed: a value sent to its address goes by the ways of the control, within its 'range' (outside it, nothing is sent and the answer is a fault); the 'ways' and 'range' of a meaning inform, no send follows them, and a meaning whose ways do not contain those of the control is not reached by this address. Use this to discover what a device can do.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -471,7 +471,7 @@ pub fn local_tool_schemas() -> Value {
                         },
                         "cc_params": {
                             "type": "array",
-                            "description": "CC / NRPN parameters, each mapped to an OSC address. Every entry carries 'ways' (the messages that reach the control, as OSD 0.7 writes them, in order of preference: ctrlType, ctrlIndex (pr, p, c, r and id for a sysex way), range, in, slice…; empty when the message is not known), 'range' (the scale a value sent to the address is in), 'usage' (what the values mean, or null) and an 'expects' field (continuous/switch/momentary/trigger/clock/discrete) describing the device-side nature of the control — informative only, the signal realization is the caller's concern. A value is sent by the first way that holds in every context. An entry whose message may mean several things also carries 'possible_meanings', in the driver's order, each with 'title', 'to_confirm': true and those of 'role', 'values', 'polarity', 'range' and 'ways' the driver writes: a value sent to the address goes by the ways of the control, within its 'range' (outside it, nothing is sent and the answer is a fault); the ways and range of a meaning inform, no send follows them, and a meaning whose ways do not contain those of the control is not reached by this address. An entry without possible meanings has no such field.",
+                            "description": "CC / NRPN parameters, each mapped to an OSC address. Every entry carries 'ways' (the messages that reach the control, as the OSD version the sheet is read in writes them, in order of preference: ctrlType, ctrlIndex (pr, p, c, r and id for a sysex way), range, in, slice…; empty when the message is not known), 'range' (the scale a value sent to the address is in; null when the sheet gives no scale and the control has a way of unknown width without a range, or only osc ways without a range), 'usage' (what the values mean, or null) and an 'expects' field (continuous/switch/momentary/trigger/clock/discrete) describing the device-side nature of the control — informative only, the signal realization is the caller's concern. A value is sent by the first way that holds in every context. An entry whose message may mean several things also carries 'possible_meanings', in the driver's order, each with 'title', 'to_confirm': true and those of 'role', 'values', 'polarity', 'range' and 'ways' the driver writes: a value sent to the address goes by the ways of the control, within its 'range' (outside it, nothing is sent and the answer is a fault); the ways and range of a meaning inform, no send follows them, and a meaning whose ways do not contain those of the control is not reached by this address. An entry without possible meanings has no such field.",
                             "items": { "type": "object" }
                         },
                         "params": {
@@ -1947,8 +1947,13 @@ fn list_routes_asked(index: &DeviceIndex, slug: &str, args: &Value) -> Result<Va
     let dev = load_device_by_slug(index, slug)?;
     let prefix = dev.device.osc_prefix.clone();
     let mut cmds: Vec<Value> = Vec::new();
+    // A MIDI driver sends the frame, whatever `osc` ways a command also writes.
+    let osc_driver = dev.device.transport.as_ref().is_some_and(|t| t.kind == osd::TransportKind::Osc);
     for c in dev.commands.iter().flatten() {
-        let mode = if c.forward.is_some() { "forward (OSC)" } else { "frame (MIDI/SysEx)" };
+        let mode = match crate::device::sent_message(c.forward.as_ref(), c.ways.as_deref()) {
+            Some(_) if osc_driver || c.forward.is_some() => "forward (OSC)",
+            _ => "frame (MIDI/SysEx)",
+        };
         cmds.push(json!({
             "address": format!("{prefix}{}", crate::device::address_text(&c.osc)),
             "args": c.args.iter().flatten().map(|a| json!({"name": a.name, "type": crate::device::arg_type_name(a.ty)})).collect::<Vec<_>>(),

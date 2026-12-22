@@ -1,6 +1,7 @@
-//! The MCP device tools give each control with the `ways` of OSD 0.7, as the driver writes
-//! them, in place of the flat fields of earlier versions; its `range` is the reference scale of
-//! the control and its `usage` the text of `value_description`.
+//! The MCP device tools give each control with its `ways`, as the OSD version the sheet is read
+//! in writes them, in place of the flat fields of earlier versions; its `range` is the reference
+//! scale of the control and its `usage` the text of `value_description`. A command says by its
+//! `mode` whether it leaves in OSC or as a frame.
 
 use crate::common::{files, temp, tool_call};
 use serde_json::{json, Value};
@@ -314,4 +315,67 @@ fn the_description_of_detect_hardware_says_the_fingerprint_is_of_osd_0_7() {
     let said = tool.to_string();
     assert!(said.contains("OSD 0.7 fingerprint"), "{said}");
     assert!(!said.contains("OSD 0.6"), "{said}");
+}
+
+/// The `mode` `list_routes` gives each command of `document`, by address.
+fn modes(document: Value) -> Vec<(String, String)> {
+    routes(document)["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            (
+                c["address"].as_str().unwrap().into(),
+                c["mode"].as_str().unwrap().into(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn list_routes_says_a_command_of_0_8_sent_by_its_ways_goes_in_osc() {
+    let document = json!({
+        "$schema": "https://w3id.org/osd/0.8/device.schema.json",
+        "device": { "name": "Box", "vendor": "Acme", "osc_prefix": "/box", "transport": { "kind": "osc", "host": "127.0.0.1", "port": 9 } },
+        "commands": [{ "osc": "/play", "ways": [{ "ctrlType": "osc", "path": "/transport/play", "args": [] }] }]
+    });
+    assert_eq!(
+        modes(document),
+        [("/box/play".into(), "forward (OSC)".into())]
+    );
+}
+
+#[test]
+fn list_routes_says_a_command_of_a_midi_driver_with_an_osc_way_goes_as_a_frame() {
+    let document = json!({
+        "$schema": "https://w3id.org/osd/0.8/device.schema.json",
+        "device": { "name": "Box", "vendor": "Acme", "osc_prefix": "/box" },
+        "commands": [{ "osc": "/ping", "frame": [240, 125, 247], "ways": [{ "ctrlType": "osc", "path": "/transport/ping", "args": [] }] }]
+    });
+    assert_eq!(
+        modes(document),
+        [("/box/ping".into(), "frame (MIDI/SysEx)".into())]
+    );
+}
+
+#[test]
+fn list_routes_says_a_command_goes_as_a_forward_or_as_a_frame_by_what_it_sends() {
+    let osc = json!({
+        "$schema": "https://w3id.org/osd/0.7/device.schema.json",
+        "device": { "name": "Box", "vendor": "Acme", "osc_prefix": "/box", "transport": { "kind": "osc", "host": "127.0.0.1", "port": 9 } },
+        "commands": [{ "osc": "/play", "forward": { "path": "/transport/play", "args": [] } }]
+    });
+    assert_eq!(modes(osc), [("/box/play".into(), "forward (OSC)".into())]);
+    for version in ["0.7", "0.8"] {
+        let midi = json!({
+            "$schema": format!("https://w3id.org/osd/{version}/device.schema.json"),
+            "device": { "name": "Box", "vendor": "Acme", "osc_prefix": "/box" },
+            "commands": [{ "osc": "/ping", "frame": [240, 125, 247] }]
+        });
+        assert_eq!(
+            modes(midi),
+            [("/box/ping".into(), "frame (MIDI/SysEx)".into())],
+            "{version}"
+        );
+    }
 }
