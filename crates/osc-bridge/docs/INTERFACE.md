@@ -118,6 +118,14 @@ A strong proof (identity reply, USB ids), without its version, that two or more 
 
 `recognition::rank` weighs a card built on a device against that device, when both are candidates. The device comes first, whatever the number and the identifiers of those cards: a proof it carries too puts none of them before it. A card comes before its device only on a proof the device does not carry (identity reply, USB ids, port name, reply to the maker's own request, maker, the version read being the card's own, a name found in the port), and only when the version read does not contradict its own: a card it contradicts stays behind its device, whatever proof it carries. The other cards sharing such a proof all come before it. Their `score` follows this order: the device takes the best score of the cards behind it, and a card before it scores above it.
 
+### The more precise identity rule
+
+Between two devices, `recognition::rank` gives a reply to the more precise rule, as an IP routing table gives a packet to the most precise route. A rule (`identity.reply`) is more precise than another when it fixes every byte the other fixes, and at least one more; a byte left free (`any`, `device_id`) is not fixed. In a Universal Identity Reply (`F0 7E <dev> 06 02`, maker of 1 or 3 bytes, family, model, 4 version bytes, `F7`) the four version bytes do not count: they tell the software's revision, not the device. In the reply to a maker's own request every fixed byte counts. A rule that fixes a version byte still checks it.
+
+A device, its firmware cards with it, loses a reply when each of its rules recognising it is less precise than a rule of another device recognising it; one card as precise keeps the reply for all of them. A card that also requires a `reply_text` or a `script` verifies what the other ignores, so it is never less precise, and two cards whose `unpack` differs are not compared. Rules of which neither is more precise stay as they are, and nothing is compared between a device and its own cards.
+
+A reply lost gives nothing: no identity reply proof, no benefit of the maker's own request, no version read, and it counts for no proof shared by the cards of one device. The other replies, the USB ids and the port names prove as before.
+
 ### Firmwares that answer alike
 
 Two cards are in an equality when the identity reply recognises both with the same proofs: the natures and kinds published, the port recognised by `identity.ports`, the USB id, the reply to the maker's own request, and how the version read compares with the card's (same, other, unknown). The points of a name or a slug found in the port order the cards without telling them apart, and so does the length of the reply text a card declares. The equality that counts is the one of the first card of the ranking (`recognition::rank`).

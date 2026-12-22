@@ -11,6 +11,10 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+### Changed
+
+- Between two devices whose identity rules recognise the same reply, the more precise one now wins: a device whose rules all fix fewer bytes than another's is no longer recognised by that reply, so the other is recognised alone, with its run command. The four version bytes of a Universal Identity Reply do not count between two devices; a card that also requires a `reply_text` or a `script` keeps its proof.
+
 ## [0.33.0] — 2026-12-21
 
 ### Changed
