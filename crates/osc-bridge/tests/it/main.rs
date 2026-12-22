@@ -60,6 +60,7 @@ mod midi_out;
 mod midi_single_opening;
 mod midi_through_opener;
 mod newer_version_notice;
+mod not_played;
 mod npm_publication;
 mod npm_release_links;
 mod online_account;

@@ -749,7 +749,7 @@ fn a_0_6_driver_says_the_width_so_a_narrow_range_of_14_bits_sends_both_bytes() {
 /// narrow NRPN and two-CC ways.
 fn built_on(target: &str, card: &str) -> osc_bridge::Device {
     let control = |version: &str, address: &str, lsb: u8| match version {
-        "0.7" => json!({ "osc": address, "ways": [nrpn(3, lsb, 14, [0, 127])] }),
+        "0.7" | "0.8" => json!({ "osc": address, "ways": [nrpn(3, lsb, 14, [0, 127])] }),
         _ => json!({ "osc": address, "nrpn_msb": 3, "nrpn_lsb": lsb, "range": [0, 127] }),
     };
     let stock = of_version(
@@ -788,6 +788,133 @@ fn a_0_5_card_keeps_the_bytes_of_its_own_settings_and_not_of_those_of_its_0_7_ta
     assert_eq!(sent(&d, "/box/kept", &[5]), entry(3, 1, 0, Some(5)));
     assert_eq!(sent(&d, "/box/replaced", &[5]), entry(3, 12, 5, None));
     assert_eq!(sent(&d, "/box/added", &[5]), entry(3, 3, 5, None));
+}
+
+#[test]
+fn a_set_holding_a_0_8_file_sends_the_bytes_the_same_files_send_in_one_version() {
+    // (target, card, then the data bytes of the control taken from the target, of the one the card
+    // replaces and of the one it adds): each file keeps the width its own version says.
+    let narrow = (5, None);
+    let wide = (0, Some(5));
+    for (target, card, kept, replaced, added) in [
+        ("0.7", "0.8", wide, wide, wide),
+        ("0.8", "0.7", wide, wide, wide),
+        ("0.5", "0.8", narrow, wide, wide),
+        ("0.4", "0.8", narrow, wide, wide),
+        ("0.8", "0.5", wide, narrow, narrow),
+        ("0.8", "0.4", wide, narrow, narrow),
+    ] {
+        let d = built_on(target, card);
+        for (address, lsb, (high, low)) in [
+            ("/box/kept", 1, kept),
+            ("/box/replaced", 12, replaced),
+            ("/box/added", 3, added),
+        ] {
+            assert_eq!(
+                sent(&d, address, &[5]),
+                entry(3, lsb, high, low),
+                "{target} under {card}: {address}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_0_7_sheet_with_a_0_8_maker_profile_sends_the_bytes_of_the_same_sheet_with_a_0_7_one() {
+    for version in ["0.7", "0.8"] {
+        let mut profile = json!({"$schema":"https://w3id.org/osd/0.8/profile.schema.json","programs":{"banks":[{"name":"A","size":100}],"before":[[240,125,9,247]]}});
+        profile["$schema"] = json!(format!(
+            "https://w3id.org/osd/{version}/profile.schema.json"
+        ));
+        let root = temp("ways-profile");
+        files(root.path(), &[
+            ("acme/_profile.json", &profile.to_string()),
+            ("acme/box.json", &json!({"$schema":"https://w3id.org/osd/0.7/device.schema.json","device":{"name":"Box","vendor":"Acme","osc_prefix":"/box"},"programs":{"profile":"acme"},"cc_params":{"channel":0,"entries":[{"osc":"/a","ways":[{"ctrlType":"nrpn","ctrlIndex":[3,1],"value_bits":14,"range":[0,127]}]}]}}).to_string()),
+        ]);
+        let d = osc_bridge::device::load(root.path().join("acme/box.json"))
+            .unwrap_or_else(|e| panic!("{version}: {e:#}"));
+        assert_eq!(
+            sent(&d, "/box/a", &[5]),
+            entry(3, 1, 0, Some(5)),
+            "{version}"
+        );
+        assert_eq!(
+            sent(&d, "/box/program/recall", &[0, 4]),
+            [vec![0xF0, 125, 9, 0xF7], vec![0xC0, 3]],
+            "{version}"
+        );
+    }
+}
+
+// ---- the width a 0.8 sheet does not know, and its signed ways ----------------
+
+#[test]
+fn an_nrpn_or_rpn_of_unknown_width_sends_nothing_with_or_without_a_range_and_says_so() {
+    let d = loaded(
+        json!({"$schema":"https://w3id.org/osd/0.8/device.schema.json","device":{"name":"Box","vendor":"Acme","osc_prefix":"/box"},"cc_params":{"channel":0,"entries":[{"osc":"/bare","ways":[{"ctrlType":"nrpn","ctrlIndex":[1,2],"value_bits":"unknown"}]},{"osc":"/ranged","ways":[{"ctrlType":"nrpn","ctrlIndex":[1,3],"value_bits":"unknown","range":[0,100]}]},{"osc":"/signed","ways":[{"ctrlType":"nrpn","ctrlIndex":[1,4],"value_bits":"unknown","range":[-100,100]}]},{"osc":"/rbare","ways":[{"ctrlType":"rpn","ctrlIndex":[0,1],"value_bits":"unknown"}]},{"osc":"/rranged","ways":[{"ctrlType":"rpn","ctrlIndex":[0,2],"value_bits":"unknown","range":[0,24]}]}]}}),
+    );
+    for address in [
+        "/box/bare",
+        "/box/ranged",
+        "/box/signed",
+        "/box/rbare",
+        "/box/rranged",
+    ] {
+        for value in [0, 5] {
+            let why = refused(&d, address, &[value]);
+            assert!(
+                why.contains("width") && why.contains("unknown"),
+                "{address} {value}: {why}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_signed_way_without_a_range_sends_the_signed_scale_of_its_width_in_twos_complement() {
+    let d = loaded(
+        json!({"$schema":"https://w3id.org/osd/0.8/device.schema.json","device":{"name":"Box","vendor":"Acme","osc_prefix":"/box"},"cc_params":{"channel":0,"entries":[{"osc":"/narrow","ways":[{"ctrlType":"cc","ctrlIndex":[20],"sign_mode":"twos_complement"}]},{"osc":"/pair","ways":[{"ctrlType":"cc","ctrlIndex":[21,53],"value_bits":14,"sign_mode":"twos_complement"}]},{"osc":"/nrpn/wide","ways":[{"ctrlType":"nrpn","ctrlIndex":[3,2],"value_bits":14,"sign_mode":"twos_complement"}]},{"osc":"/nrpn/narrow","ways":[{"ctrlType":"nrpn","ctrlIndex":[3,1],"value_bits":7,"sign_mode":"twos_complement"}]},{"osc":"/scaled","scale":[0,127],"ways":[{"ctrlType":"cc","ctrlIndex":[22],"sign_mode":"twos_complement"}]}]}}),
+    );
+    let cc = |n: u8, v: u8| vec![0xB0, n, v];
+    for (value, byte) in [(-64, 64), (-1, 127), (0, 0), (63, 63)] {
+        assert_eq!(sent(&d, "/box/narrow", &[value]), [cc(20, byte)], "{value}");
+        assert_eq!(
+            sent(&d, "/box/nrpn/narrow", &[value]),
+            entry(3, 1, byte, None),
+            "{value}"
+        );
+    }
+    for (value, high, low) in [
+        (-8192, 64, 0),
+        (-3600, 99, 112),
+        (-1, 127, 127),
+        (8191, 63, 127),
+    ] {
+        assert_eq!(
+            sent(&d, "/box/nrpn/wide", &[value]),
+            entry(3, 2, high, Some(low)),
+            "{value}"
+        );
+        assert_eq!(
+            sent(&d, "/box/pair", &[value]),
+            [cc(21, high), cc(53, low)],
+            "{value}"
+        );
+    }
+    for value in [-65, 64] {
+        refused(&d, "/box/narrow", &[value]);
+        refused(&d, "/box/nrpn/narrow", &[value]);
+    }
+    refused(&d, "/box/nrpn/wide", &[8192]);
+}
+
+#[test]
+fn a_signed_way_under_an_unsigned_scale_receives_the_value_scaled_on_its_signed_scale() {
+    let d = loaded(
+        json!({"$schema":"https://w3id.org/osd/0.8/device.schema.json","device":{"name":"Box","vendor":"Acme","osc_prefix":"/box"},"cc_params":{"channel":0,"entries":[{"osc":"/narrow","ways":[{"ctrlType":"cc","ctrlIndex":[20],"sign_mode":"twos_complement"}]},{"osc":"/pair","ways":[{"ctrlType":"cc","ctrlIndex":[21,53],"value_bits":14,"sign_mode":"twos_complement"}]},{"osc":"/nrpn/wide","ways":[{"ctrlType":"nrpn","ctrlIndex":[3,2],"value_bits":14,"sign_mode":"twos_complement"}]},{"osc":"/nrpn/narrow","ways":[{"ctrlType":"nrpn","ctrlIndex":[3,1],"value_bits":7,"sign_mode":"twos_complement"}]},{"osc":"/scaled","scale":[0,127],"ways":[{"ctrlType":"cc","ctrlIndex":[22],"sign_mode":"twos_complement"}]}]}}),
+    );
+    assert_eq!(sent(&d, "/box/scaled", &[0]), [vec![0xB0, 22, 64]]);
+    assert_eq!(sent(&d, "/box/scaled", &[127]), [vec![0xB0, 22, 63]]);
 }
 
 #[test]

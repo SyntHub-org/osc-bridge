@@ -11,13 +11,15 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use osd::{Device, FileItem, FramePart, FrameToken, NumberAs, ReplyToken, SendToken, Step, StepKind};
+use osd::{
+    Device, FileItem, FramePart, FrameToken, NumberAs, ReplyToken, SendToken, Step, StepKind,
+};
 use serde_json::Value;
 
 use crate::export::{self, Format, Loss};
 use crate::frame::{self, Bindings};
-use crate::programs::Clock;
 use crate::midi_port::Midi;
+use crate::programs::Clock;
 
 /// What the gesture did, or, without consent, would do.
 #[derive(Debug, Clone, PartialEq)]
@@ -50,8 +52,20 @@ pub fn install_command(
 ) -> anyhow::Result<Installed> {
     let source = crate::device::load(source)?;
     let target = crate::device::load(target)?;
-    let mut midi = open().map_err(|e| anyhow::anyhow!("{} cannot be reached (MIDI system): {e}", export::device_title(&target)))?;
-    install(&source, &target, confirm_overwrite, midi.as_mut(), &mut crate::programs::SystemClock).map_err(anyhow::Error::msg)
+    let mut midi = open().map_err(|e| {
+        anyhow::anyhow!(
+            "{} cannot be reached (MIDI system): {e}",
+            export::device_title(&target)
+        )
+    })?;
+    install(
+        &source,
+        &target,
+        confirm_overwrite,
+        midi.as_mut(),
+        &mut crate::programs::SystemClock,
+    )
+    .map_err(anyhow::Error::msg)
 }
 
 /// Put the export of `source` on `target`, by the way `target`'s descriptor
@@ -69,18 +83,61 @@ pub fn install(
         .iter()
         .flatten()
         .filter(|r| r.can_set != osd::CanSet::None)
-        .find_map(|r| r.via.as_ref()?.file_write.as_ref().filter(|w| w.steps.is_some()).map(|w| (r, w)))
-        .ok_or_else(|| format!("{name} declares no format it receives by a file written: nothing to put on it"))?;
+        .find_map(|r| {
+            r.via
+                .as_ref()?
+                .file_write
+                .as_ref()
+                .filter(|w| w.steps.is_some())
+                .map(|w| (r, w))
+        })
+        .ok_or_else(|| {
+            format!("{name} declares no format it receives by a file written: nothing to put on it")
+        })?;
     if write.carried_by != Some(osd::CarriedBy::Sysex) {
-        return Err(format!("{name} declares no way it receives {} that is known here (carried_by sysex)", resource.export));
+        return Err(format!(
+            "{name} declares no way it receives {} that is known here (carried_by sysex)",
+            resource.export
+        ));
+    }
+    let unplayed: Vec<&str> = write
+        .steps
+        .iter()
+        .flatten()
+        .flat_map(crate::device::unplayed_step_keys)
+        .collect();
+    if !unplayed.is_empty() {
+        return Err(format!(
+            "{name} declares a file write with `{}`, which is not played: nothing is sent",
+            unplayed.join("`, `")
+        ));
     }
     let way = format!("{:?}", osd::CarriedBy::Sysex).to_lowercase();
-    let format: Format = resource.export.parse().map_err(|e: anyhow::Error| format!("{name}: {e}"))?;
-    let path = osd::resource_path(target, &resource.resource, source).map_err(|e| format!("{name}: {e}"))?;
-    let port = port_of(target, &midi.outputs()).ok_or_else(|| format!("{name} is not plugged: no MIDI output port is its own"))?;
-    let out = export::export(source, format).map_err(|e| format!("the export of {} as {} cannot be built: {e}", export::device_title(source), format.name()))?;
+    let format: Format = resource
+        .export
+        .parse()
+        .map_err(|e: anyhow::Error| format!("{name}: {e}"))?;
+    let path = osd::resource_path(target, &resource.resource, source)
+        .map_err(|e| format!("{name}: {e}"))?;
+    let port = port_of(target, &midi.outputs())
+        .ok_or_else(|| format!("{name} is not plugged: no MIDI output port is its own"))?;
+    let out = export::export(source, format).map_err(|e| {
+        format!(
+            "the export of {} as {} cannot be built: {e}",
+            export::device_title(source),
+            format.name()
+        )
+    })?;
     let file = out.value.into_bytes();
-    let mut done = Installed { format: format.name().into(), way, path, size: file.len(), lost: out.lost, written: false, messages: 0 };
+    let mut done = Installed {
+        format: format.name().into(),
+        way,
+        path,
+        size: file.len(),
+        lost: out.lost,
+        written: false,
+        messages: 0,
+    };
     if !confirm_overwrite {
         return Ok(done);
     }
@@ -94,13 +151,22 @@ pub fn install(
 /// (a rule without direction or of the output direction), or, for a descriptor
 /// without rules, a port name that holds its own name.
 fn port_of(target: &Device, outputs: &[String]) -> Option<String> {
-    let rules = target.identity.as_ref().map(|i| crate::device::kept_list(&i.ports)).unwrap_or_default();
+    let rules = target
+        .identity
+        .as_ref()
+        .map(|i| crate::device::kept_list(&i.ports))
+        .unwrap_or_default();
     let own = [target.device.name.clone()];
-    outputs.iter().find(|p| if rules.is_empty() {
-        crate::recognition::port_matches(&own, p)
-    } else {
-        crate::recognition::rules_match(rules, None, p)
-    }).cloned()
+    outputs
+        .iter()
+        .find(|p| {
+            if rules.is_empty() {
+                crate::recognition::port_matches(&own, p)
+            } else {
+                crate::recognition::rules_match(rules, None, p)
+            }
+        })
+        .cloned()
 }
 
 /// The facts a message of a step is made of.
@@ -115,13 +181,34 @@ struct Facts<'a> {
 /// How long a reply is waited for when the step declares no delay.
 const DEFAULT_REPLY_TIMEOUT_MS: i64 = 1000;
 
-fn play(steps: &[Step], path: &str, file: &[u8], port: &str, midi: &mut dyn Midi, clock: &mut dyn Clock, name: &str) -> Result<usize, String> {
-    let mut run = Run { path, size: file.len(), port, midi, clock, name, sent: 0, captured: HashMap::new() };
+fn play(
+    steps: &[Step],
+    path: &str,
+    file: &[u8],
+    port: &str,
+    midi: &mut dyn Midi,
+    clock: &mut dyn Clock,
+    name: &str,
+) -> Result<usize, String> {
+    let mut run = Run {
+        path,
+        size: file.len(),
+        port,
+        midi,
+        clock,
+        name,
+        sent: 0,
+        captured: HashMap::new(),
+    };
     for kind in [StepKind::Open, StepKind::Write] {
         if let Err(why) = run.step(steps, kind, file) {
             let failed = stopped(kind, name, run.sent, why);
             // Nothing is open on the target while the open message has not gone.
-            return Err(if run.sent == 0 { failed } else { run.give_up(steps, kind, failed) });
+            return Err(if run.sent == 0 {
+                failed
+            } else {
+                run.give_up(steps, kind, failed)
+            });
         }
     }
     run.step(steps, StepKind::Close, file).map_err(|why| {
@@ -149,7 +236,11 @@ impl Run<'_> {
     fn step(&mut self, steps: &[Step], kind: StepKind, file: &[u8]) -> Result<(), String> {
         let step = declared(steps, kind)?;
         let chunk_bytes = step.chunk_bytes.unwrap_or(1).max(1) as usize;
-        let chunks: Vec<&[u8]> = if kind == StepKind::Write { file.chunks(chunk_bytes).collect() } else { vec![&[]] };
+        let chunks: Vec<&[u8]> = if kind == StepKind::Write {
+            file.chunks(chunk_bytes).collect()
+        } else {
+            vec![&[]]
+        };
         for (i, chunk) in chunks.iter().enumerate() {
             self.send(step, i * chunk_bytes, chunk)?;
             if let Some(reply) = &step.reply {
@@ -163,14 +254,32 @@ impl Run<'_> {
     }
 
     fn send(&mut self, step: &Step, offset: usize, chunk: &[u8]) -> Result<(), String> {
-        let message = build(step, &Facts { path: self.path, size: self.size, offset, chunk, captured: &self.captured })?;
-        self.midi.send(self.port, &[message], &format!("write {} on {}", self.path, self.name))?;
+        let message = build(
+            step,
+            &Facts {
+                path: self.path,
+                size: self.size,
+                offset,
+                chunk,
+                captured: &self.captured,
+            },
+        )?;
+        self.midi.send(
+            self.port,
+            &[message],
+            &format!("write {} on {}", self.path, self.name),
+        )?;
         self.sent += 1;
         Ok(())
     }
 
-    fn await_reply(&mut self, reply: &[ReplyToken], declared_ms: Option<i64>) -> Result<(), String> {
-        let wait = Duration::from_millis(declared_ms.unwrap_or(DEFAULT_REPLY_TIMEOUT_MS).max(0) as u64);
+    fn await_reply(
+        &mut self,
+        reply: &[ReplyToken],
+        declared_ms: Option<i64>,
+    ) -> Result<(), String> {
+        let wait =
+            Duration::from_millis(declared_ms.unwrap_or(DEFAULT_REPLY_TIMEOUT_MS).max(0) as u64);
         for (from, m) in self.midi.received(wait) {
             if from != self.port {
                 continue;
@@ -193,20 +302,29 @@ impl Run<'_> {
             Err(why) => format!("{failed}; the close message did not go ({why}): the file may have stayed open on {}", self.name),
         };
         if kind == StepKind::Write {
-            said.push_str(&format!("; the file {} on {} is incomplete: reinstall it", self.path, self.name));
+            said.push_str(&format!(
+                "; the file {} on {} is incomplete: reinstall it",
+                self.path, self.name
+            ));
         }
         said
     }
 }
 
 fn declared(steps: &[Step], kind: StepKind) -> Result<&Step, String> {
-    steps.iter().find(|s| s.step == kind).ok_or_else(|| format!("no {} step is declared", step_name(kind)))
+    steps
+        .iter()
+        .find(|s| s.step == kind)
+        .ok_or_else(|| format!("no {} step is declared", step_name(kind)))
 }
 
 /// The error of a step that fails on the way: the step reached and the
 /// messages already sent.
 fn stopped(kind: StepKind, name: &str, sent: usize, why: String) -> String {
-    format!("{} step of the file write on {name}: {why} ({sent} message(s) already sent, no retry)", step_name(kind))
+    format!(
+        "{} step of the file write on {name}: {why} ({sent} message(s) already sent, no retry)",
+        step_name(kind)
+    )
 }
 
 /// The word a descriptor gives a step: `open`, `write`, `close`.
@@ -219,12 +337,16 @@ fn build(step: &Step, facts: &Facts) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     for tok in &step.send {
         match tok {
-            SendToken::Frame(t) => frame::append_token(t, &none, &mut out).map_err(|e| e.to_string())?,
+            SendToken::Frame(t) => {
+                frame::append_token(t, &none, &mut out).map_err(|e| e.to_string())?
+            }
             SendToken::Text(s) => out.extend_from_slice(s.as_bytes()),
             SendToken::File { item, as_ } => match item {
                 FileItem::Path => out.extend_from_slice(facts.path.as_bytes()),
                 FileItem::Chunk => {
-                    let coding = step.coding.ok_or("a chunk is sent by a step without a coding")?;
+                    let coding = step
+                        .coding
+                        .ok_or("a chunk is sent by a step without a coding")?;
                     out.extend(osd::encode_chunk(coding, facts.chunk));
                 }
                 FileItem::Size => number(facts.size, *as_, &mut out)?,
@@ -232,7 +354,9 @@ fn build(step: &Step, facts: &Facts) -> Result<Vec<u8>, String> {
                 FileItem::ChunkSize => number(facts.chunk.len(), *as_, &mut out)?,
             },
             SendToken::Captured { name, .. } => {
-                let v = facts.captured.get(name).ok_or_else(|| format!("'{name}' was not captured from the reply of the open step"))?;
+                let v = facts.captured.get(name).ok_or_else(|| {
+                    format!("'{name}' was not captured from the reply of the open step")
+                })?;
                 out.extend_from_slice(v.as_bytes());
             }
         }
@@ -253,7 +377,10 @@ fn number(n: usize, as_: Option<NumberAs>, out: &mut Vec<u8>) -> Result<(), Stri
 
 /// What `message` captures when it fits `reply` (a prefix of the message, its
 /// closing F7 left out); None when it does not fit.
-fn recognise(reply: &[ReplyToken], message: &[u8]) -> Result<Option<HashMap<String, String>>, String> {
+fn recognise(
+    reply: &[ReplyToken],
+    message: &[u8],
+) -> Result<Option<HashMap<String, String>>, String> {
     let body = message.strip_suffix(&[0xF7]).unwrap_or(message);
     let mut at = 0usize;
     let mut got = HashMap::new();
@@ -271,9 +398,13 @@ fn recognise(reply: &[ReplyToken], message: &[u8]) -> Result<Option<HashMap<Stri
                 }
                 at += 1;
             }
-            ReplyToken::Frame(_) => return Err("a reply element this gesture does not recognise".into()),
+            ReplyToken::Frame(_) => {
+                return Err("a reply element this gesture does not recognise".into())
+            }
             ReplyToken::CaptureJson(key) => {
-                let Ok(json) = serde_json::from_slice::<Value>(&body[at.min(body.len())..]) else { return Ok(None) };
+                let Ok(json) = serde_json::from_slice::<Value>(&body[at.min(body.len())..]) else {
+                    return Ok(None);
+                };
                 let text = match json.get(key) {
                     Some(Value::Number(n)) => n.to_string(),
                     Some(Value::String(s)) => s.clone(),

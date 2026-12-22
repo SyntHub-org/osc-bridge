@@ -836,9 +836,9 @@ dependencies = [
 
 [[package]]
 name = "osd"
-version = "0.8.0-alpha.1"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b2a550ee532460d3c414b9cde681462d75c2895d870761ad89dff5eb65efa83c"
+checksum = "8e25021eeb926d74205894d9ab1ff74b5eb5d997460161016e930aac771a2f8f"
 dependencies = [
  "regex-syntax",
  "serde_json",
@@ -847,9 +847,9 @@ dependencies = [
 
 [[package]]
 name = "osd-formats"
-version = "0.8.0-alpha.1"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4d0a8c5e89a761822246c791d9d66ebefdc3ad254c27a67cee706fd76c5dc241"
+checksum = "78aa6d96954e5f753ed7a56e742229e27611fd941217405e973c420e41166bed"
 dependencies = [
  "osd",
  "serde_json",

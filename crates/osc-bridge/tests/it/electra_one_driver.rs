@@ -66,19 +66,25 @@ fn upload_script_registers_one_route_per_cc7_control() {
         args_str: vec![PRESET.to_string()],
         ..Default::default()
     };
-    let out = e.run_script_with(Profile::PresetIngest, &cmd.script, ctx).unwrap();
+    let out = e
+        .run_script_with(Profile::PresetIngest, &cmd.script, ctx)
+        .unwrap();
     assert!(out.is_some(), "script returned ctx, not nil");
 
     let g = routes.lock().unwrap();
     assert_eq!(g.by_cc.len(), 4, "4 cc7 controls → 4 routes");
 
     // Spot-check addresses were normalized and page-indexed.
-    let r = g.lookup_osc("/electra1/page1/osc1_pitch").expect("osc1 pitch on page1");
+    let r = g
+        .lookup_osc("/electra1/page1/osc1_pitch")
+        .expect("osc1 pitch on page1");
     assert_eq!(r.cc, 20);
     assert_eq!(r.channel, 0, "device 1 → channel 1 → 0-indexed");
     assert_eq!(r.page, Some(1));
 
-    let r = g.lookup_osc("/electra1/page2/cutoff").expect("cutoff on page2");
+    let r = g
+        .lookup_osc("/electra1/page2/cutoff")
+        .expect("cutoff on page2");
     assert_eq!(r.cc, 74);
     assert_eq!(r.channel, 4, "device 2 channel 5 → 0-indexed 4");
     assert_eq!(r.page, Some(2));
@@ -92,17 +98,37 @@ fn upload_script_is_idempotent() {
     let routes = DynamicRoutes::handle();
     let e = ScriptEngine::new_with_routes(routes.clone()).unwrap();
     for _ in 0..3 {
-        let ctx = ScriptContext { args_str: vec![PRESET.into()], ..Default::default() };
-        let _ = e.run_script_with(Profile::PresetIngest, &cmd.script, ctx).unwrap();
+        let ctx = ScriptContext {
+            args_str: vec![PRESET.into()],
+            ..Default::default()
+        };
+        let _ = e
+            .run_script_with(Profile::PresetIngest, &cmd.script, ctx)
+            .unwrap();
     }
-    assert_eq!(routes.lock().unwrap().by_cc.len(), 4, "no duplicate accumulation");
+    assert_eq!(
+        routes.lock().unwrap().by_cc.len(),
+        4,
+        "no duplicate accumulation"
+    );
 }
 
 #[test]
 fn page_switched_reply_updates_current_page_via_script() {
     let d = electra();
-    let page_reply = d.replies.iter().flatten().find(|r| address_text(&r.emit_osc).starts_with("/page/switched")).unwrap();
-    assert!(page_reply.script.is_some(), "page/switched must have a reply script");
+    let page_reply = d
+        .replies
+        .iter()
+        .flatten()
+        .find(|r| {
+            r.emit_osc.clone()
+                .is_some_and(|a| address_text(&a).starts_with("/page/switched"))
+        })
+        .unwrap();
+    assert!(
+        page_reply.script.is_some(),
+        "page/switched must have a reply script"
+    );
 
     let routes = DynamicRoutes::handle();
     let e = ScriptEngine::new_with_routes(routes.clone()).unwrap();
@@ -113,10 +139,12 @@ fn page_switched_reply_updates_current_page_via_script() {
     let ctx = ScriptContext {
         bindings,
         direction: "midi_to_osc".into(),
-        command: address_text(&page_reply.emit_osc),
+        command: address_text(&page_reply.emit_osc.clone().unwrap()),
         ..Default::default()
     };
-    let _ = e.run_script(page_reply.script.as_ref().unwrap(), ctx).unwrap();
+    let _ = e
+        .run_script(page_reply.script.as_ref().unwrap(), ctx)
+        .unwrap();
     assert_eq!(routes.lock().unwrap().current_page, Some(3));
 }
 
@@ -132,43 +160,68 @@ fn upload_script_emits_sysex_blocks_for_hardware_push() {
         args_str: vec![PRESET.into()],
         ..Default::default()
     };
-    let _ = e.run_script_with(Profile::PresetIngest, &cmd.script, ctx).unwrap();
+    let _ = e
+        .run_script_with(Profile::PresetIngest, &cmd.script, ctx)
+        .unwrap();
 
     let emits = e.drain_emits();
     // Per Electra MK2 firmware 4.x docs, preset upload is a single SysEx:
     // F0 00 21 45 01 01 <json> F7 — no separate arm step.
     assert_eq!(emits.len(), 1, "upload is one SysEx block per Electra doc");
-    assert_eq!(&emits[0].bytes[0..2], &[0x01, 0x01], "opcode=upload, resource=Preset");
-    assert_eq!(&emits[0].bytes[2..], PRESET.as_bytes(), "JSON ASCII payload");
-    assert!(emits[0].wrap, "wrap=true so runtime adds F0 00 21 45 ... F7");
+    assert_eq!(
+        &emits[0].bytes[0..2],
+        &[0x01, 0x01],
+        "opcode=upload, resource=Preset"
+    );
+    assert_eq!(
+        &emits[0].bytes[2..],
+        PRESET.as_bytes(),
+        "JSON ASCII payload"
+    );
+    assert!(
+        emits[0].wrap,
+        "wrap=true so runtime adds F0 00 21 45 ... F7"
+    );
 }
 
 #[test]
 fn routes_list_introspection_returns_entry_per_route() {
     let d = electra();
     let upload = custom(&d, "/preset/upload").unwrap();
-    let list = custom(&d, "/routes/list")
-        .expect("/routes/list introspection endpoint must exist");
+    let list = custom(&d, "/routes/list").expect("/routes/list introspection endpoint must exist");
 
     let routes = DynamicRoutes::handle();
     let e = ScriptEngine::new_with_routes(routes).unwrap();
 
     // Seed with the 4-control preset.
-    let _ = e.run_script_with(
-        Profile::PresetIngest,
-        &upload.script,
-        ScriptContext { args_str: vec![PRESET.into()], ..Default::default() },
-    ).unwrap();
+    let _ = e
+        .run_script_with(
+            Profile::PresetIngest,
+            &upload.script,
+            ScriptContext {
+                args_str: vec![PRESET.into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
     let _ = e.drain_osc_emits(); // discard any upload-time emits
 
     // Query routes.
-    let _ = e.run_script(&list.script, ScriptContext::default()).unwrap();
+    let _ = e
+        .run_script(&list.script, ScriptContext::default())
+        .unwrap();
     let osc = e.drain_osc_emits();
 
     // 4 entries + 1 done marker.
     assert_eq!(osc.len(), 5, "4 routes + done sentinel");
-    let entries: Vec<_> = osc.iter().filter(|m| m.addr == "/electra1/routes/entry").collect();
-    let done: Vec<_> = osc.iter().filter(|m| m.addr == "/electra1/routes/done").collect();
+    let entries: Vec<_> = osc
+        .iter()
+        .filter(|m| m.addr == "/electra1/routes/entry")
+        .collect();
+    let done: Vec<_> = osc
+        .iter()
+        .filter(|m| m.addr == "/electra1/routes/done")
+        .collect();
     assert_eq!(entries.len(), 4);
     assert_eq!(done.len(), 1);
 
@@ -187,14 +240,21 @@ fn preset_current_reports_last_uploaded_name() {
     let routes = DynamicRoutes::handle();
     let e = ScriptEngine::new_with_routes(routes).unwrap();
 
-    let _ = e.run_script_with(
-        Profile::PresetIngest,
-        &upload.script,
-        ScriptContext { args_str: vec![PRESET.into()], ..Default::default() },
-    ).unwrap();
+    let _ = e
+        .run_script_with(
+            Profile::PresetIngest,
+            &upload.script,
+            ScriptContext {
+                args_str: vec![PRESET.into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
     let _ = e.drain_osc_emits();
 
-    let _ = e.run_script(&current.script, ScriptContext::default()).unwrap();
+    let _ = e
+        .run_script(&current.script, ScriptContext::default())
+        .unwrap();
     let osc = e.drain_osc_emits();
     assert_eq!(osc.len(), 1);
     assert_eq!(osc[0].addr, "/electra1/preset/current");
@@ -268,28 +328,48 @@ fn upload_then_page_switch_resolves_correct_cc_route() {
     // CC coming in on that page resolves to the right semantic address.
     let d = electra();
     let upload = custom(&d, "/preset/upload").unwrap();
-    let page_reply = d.replies.iter().flatten().find(|r| address_text(&r.emit_osc).starts_with("/page/switched")).unwrap();
+    let page_reply = d
+        .replies
+        .iter()
+        .flatten()
+        .find(|r| {
+            r.emit_osc.clone()
+                .is_some_and(|a| address_text(&a).starts_with("/page/switched"))
+        })
+        .unwrap();
 
     let routes = DynamicRoutes::handle();
     let e = ScriptEngine::new_with_routes(routes.clone()).unwrap();
 
     // 1. Upload.
-    let _ = e.run_script_with(
-        Profile::PresetIngest,
-        &upload.script,
-        ScriptContext { args_str: vec![PRESET.into()], ..Default::default() },
-    ).unwrap();
+    let _ = e
+        .run_script_with(
+            Profile::PresetIngest,
+            &upload.script,
+            ScriptContext {
+                args_str: vec![PRESET.into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
 
     // 2. Device reports page 2 is now active.
     let mut b = std::collections::HashMap::new();
     b.insert("page".into(), 2);
-    let _ = e.run_script(
-        page_reply.script.as_ref().unwrap(),
-        ScriptContext { bindings: b, ..Default::default() },
-    ).unwrap();
+    let _ = e
+        .run_script(
+            page_reply.script.as_ref().unwrap(),
+            ScriptContext {
+                bindings: b,
+                ..Default::default()
+            },
+        )
+        .unwrap();
 
     // 3. Incoming CC#74 on channel 5 (device 2) must resolve to /electra1/page2/cutoff.
     let g = routes.lock().unwrap();
-    let r = g.lookup_cc(4, 74).expect("page 2 active → cutoff route resolves");
+    let r = g
+        .lookup_cc(4, 74)
+        .expect("page 2 active → cutoff route resolves");
     assert_eq!(r.osc_addr, "/electra1/page2/cutoff");
 }

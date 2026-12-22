@@ -11,6 +11,12 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+### Added
+
+- osc-bridge reads OSD up to 0.8, without an option: the OSD reader moves to `osd` and `osd-formats` `=0.8.0`. A sheet or profile of 0.4 to 0.7 is converted to 0.7 as before; a 0.8 file is read as written, and a set that holds one is read in 0.8. An OSC sheet of 0.8 sends and reports its messages through its `ways` and `emit`; a signed way without a range sends the signed scale of its width in two's complement.
+- A 0.8 sheet loads even when it describes what the bridge does not play, and `lint`, `inspect` and the start of the bridge warn of it: a way with a `byte_order`, an NRPN or RPN of `value_bits` `"unknown"`, a command argument or parameter value of type `s7` or `s14` over MIDI, a trigger held to a context (`in`), the OSC messages of a trigger, a file write with `reply_nak`, `reply_wait`, `reply_cancel` or `retries`, and each reply that reports nothing or cannot be read and each subscription that cannot be sent. A call on one sends nothing and answers with a fault that names it; a playable way written after a way that is not played is sent.
+- A control whose way is of unknown width is listed with the range the sheet gives, and with a null range when it gives none.
+
 ### Fixed
 
 - An address a driver writes in full (a trigger, a setting of `cc_params`, a SysEx parameter or a command) now goes before the playing route of the same address (`/pitchbend`, `/aftertouch`, `/cc/<number>`…): it sends the message, scale or range, default channel and arguments the driver writes. When that entry cannot send (no way the engine can send, a refused value, a missing argument), the answer is `/bridge/fault` and nothing leaves. `list_routes` no longer lists in `performance` a playing address the driver takes, a custom command included.

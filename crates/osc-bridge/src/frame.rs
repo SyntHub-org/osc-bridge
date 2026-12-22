@@ -21,12 +21,24 @@ pub enum Value {
 }
 
 impl Bindings {
-    pub fn new() -> Self { Self::default() }
-    pub fn set_u7(&mut self, k: &str, v: u8) { self.0.insert(k.into(), Value::U7(v & 0x7F)); }
-    pub fn set_u14(&mut self, k: &str, v: u16) { self.0.insert(k.into(), Value::U14(v & 0x3FFF)); }
-    pub fn set_s32(&mut self, k: &str, v: i32) { self.0.insert(k.into(), Value::S32(v)); }
-    pub fn set_bytes(&mut self, k: &str, v: Vec<u8>) { self.0.insert(k.into(), Value::Bytes(v)); }
-    pub fn get(&self, k: &str) -> Option<&Value> { self.0.get(k) }
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn set_u7(&mut self, k: &str, v: u8) {
+        self.0.insert(k.into(), Value::U7(v & 0x7F));
+    }
+    pub fn set_u14(&mut self, k: &str, v: u16) {
+        self.0.insert(k.into(), Value::U14(v & 0x3FFF));
+    }
+    pub fn set_s32(&mut self, k: &str, v: i32) {
+        self.0.insert(k.into(), Value::S32(v));
+    }
+    pub fn set_bytes(&mut self, k: &str, v: Vec<u8>) {
+        self.0.insert(k.into(), Value::Bytes(v));
+    }
+    pub fn get(&self, k: &str) -> Option<&Value> {
+        self.0.get(k)
+    }
 }
 
 /// A checksum element of a frame: its algorithm, the offset it starts at
@@ -42,9 +54,15 @@ impl Checksum {
     /// The checksum a frame element stands for, if it is one.
     pub fn of_token(tok: &FrameToken) -> Option<Checksum> {
         match tok {
-            FrameToken::Part(FramePart::Checksum { algorithm, from, length }) => {
-                Some(Checksum { algorithm: *algorithm, from: *from as usize, length: length.map(|l| l as usize) })
-            }
+            FrameToken::Part(FramePart::Checksum {
+                algorithm,
+                from,
+                length,
+            }) => Some(Checksum {
+                algorithm: *algorithm,
+                from: *from as usize,
+                length: length.map(|l| l as usize),
+            }),
             _ => None,
         }
     }
@@ -64,7 +82,10 @@ impl Checksum {
     pub fn compute(&self, written: &[u8]) -> Result<u8> {
         let byte = self.sum(written)?;
         if byte > 0x7F {
-            bail!("{}: the checksum is {byte}, which does not fit in the 7 bits of a MIDI data byte", self.describe());
+            bail!(
+                "{}: the checksum is {byte}, which does not fit in the 7 bits of a MIDI data byte",
+                self.describe()
+            );
         }
         Ok(byte)
     }
@@ -72,15 +93,37 @@ impl Checksum {
     /// The sum of the bytes covered, whether or not a data byte holds it.
     fn sum(&self, written: &[u8]) -> Result<u8> {
         let end = match self.length {
-            Some(l) => self.from.checked_add(l).filter(|e| *e <= written.len())
-                .ok_or_else(|| anyhow!("{}: {} bytes from offset {} run past the {} bytes written", self.describe(), l, self.from, written.len()))?,
+            Some(l) => self
+                .from
+                .checked_add(l)
+                .filter(|e| *e <= written.len())
+                .ok_or_else(|| {
+                    anyhow!(
+                        "{}: {} bytes from offset {} run past the {} bytes written",
+                        self.describe(),
+                        l,
+                        self.from,
+                        written.len()
+                    )
+                })?,
             None => written.len(),
         };
-        let covered = written.get(self.from..end)
+        let covered = written
+            .get(self.from..end)
             .filter(|c| !c.is_empty())
-            .ok_or_else(|| anyhow!("{}: offset {} is past the {} bytes written", self.describe(), self.from, written.len()))?;
+            .ok_or_else(|| {
+                anyhow!(
+                    "{}: offset {} is past the {} bytes written",
+                    self.describe(),
+                    self.from,
+                    written.len()
+                )
+            })?;
         let Some(byte) = checksum_byte(self.algorithm, covered) else {
-            bail!("{}: the checksum holds two bytes, a frame takes one", self.describe());
+            bail!(
+                "{}: the checksum holds two bytes, a frame takes one",
+                self.describe()
+            );
         };
         Ok(byte)
     }
@@ -96,7 +139,11 @@ pub fn build_frame(device: &Device, tokens: &[FrameToken], bindings: &Bindings) 
 
 /// The device's SysEx header, empty when it declares none.
 pub(crate) fn sysex_header(device: &Device) -> &[u8] {
-    device.sysex.as_ref().and_then(|s| s.header.as_deref()).unwrap_or_default()
+    device
+        .sysex
+        .as_ref()
+        .and_then(|s| s.header.as_deref())
+        .unwrap_or_default()
 }
 
 /// Close a message the device's header opens with F0: F7 is added unless it
@@ -124,7 +171,11 @@ pub struct ChecksumSlot {
 /// Like `build_frame`, but each checksum is checked as covering bytes of the
 /// frame (its value is judged on the final bytes) then written as 0x00, and its place returned: the checksums are computed by
 /// `finish_checksums` once the command's script has run.
-pub fn build_frame_deferred(device: &Device, tokens: &[FrameToken], bindings: &Bindings) -> Result<(Vec<u8>, Vec<ChecksumSlot>)> {
+pub fn build_frame_deferred(
+    device: &Device,
+    tokens: &[FrameToken],
+    bindings: &Bindings,
+) -> Result<(Vec<u8>, Vec<ChecksumSlot>)> {
     let mut out = Vec::with_capacity(32);
     let mut slots = Vec::new();
     out.extend_from_slice(sysex_header(device));
@@ -132,7 +183,10 @@ pub fn build_frame_deferred(device: &Device, tokens: &[FrameToken], bindings: &B
         match Checksum::of_token(tok) {
             Some(c) => {
                 c.sum(&out)?;
-                slots.push(ChecksumSlot { pos: out.len(), checksum: c });
+                slots.push(ChecksumSlot {
+                    pos: out.len(),
+                    checksum: c,
+                });
                 out.push(0);
             }
             None => emit_token(tok, bindings, &mut out)?,
@@ -201,9 +255,18 @@ pub fn checksum_problems(tokens: &[FrameToken], base: usize) -> Vec<String> {
         if let Some(c) = Checksum::of_token(tok) {
             let what = c.describe();
             if c.from >= min {
-                problems.push(format!("{what}: offset {} is not before the checksum, written at offset {min}", c.from));
-            } else if let Some(l) = c.length.filter(|l| fixed && c.from.saturating_add(*l) > min) {
-                problems.push(format!("{what}: {l} bytes from offset {} run past the {min} bytes written", c.from));
+                problems.push(format!(
+                    "{what}: offset {} is not before the checksum, written at offset {min}",
+                    c.from
+                ));
+            } else if let Some(l) = c
+                .length
+                .filter(|l| fixed && c.from.saturating_add(*l) > min)
+            {
+                problems.push(format!(
+                    "{what}: {l} bytes from offset {} run past the {min} bytes written",
+                    c.from
+                ));
             }
             min += 1;
             continue;
@@ -211,10 +274,18 @@ pub fn checksum_problems(tokens: &[FrameToken], base: usize) -> Vec<String> {
         match tok {
             FrameToken::Part(FramePart::Identity { part, index: None }) => {
                 fixed = false;
-                if *part == IdentityPart::Family { min += 1; }
+                if *part == IdentityPart::Family {
+                    min += 1;
+                }
             }
-            FrameToken::Part(FramePart::Arg { encoding: Some(Encoding::Ascii | Encoding::Bytes), .. }) => fixed = false,
-            FrameToken::Part(FramePart::Arg { encoding: Some(Encoding::S32), .. }) => min += 5,
+            FrameToken::Part(FramePart::Arg {
+                encoding: Some(Encoding::Ascii | Encoding::Bytes),
+                ..
+            }) => fixed = false,
+            FrameToken::Part(FramePart::Arg {
+                encoding: Some(Encoding::S32),
+                ..
+            }) => min += 5,
             _ => min += 1,
         }
     }
@@ -227,7 +298,10 @@ pub fn checksum_problems(tokens: &[FrameToken], base: usize) -> Vec<String> {
 pub fn expand_identity(identity: &osd::Identity, tokens: &[FrameToken]) -> Result<Vec<FrameToken>> {
     let mut out = Vec::with_capacity(tokens.len());
     for t in tokens {
-        let FrameToken::Part(FramePart::Identity { part, index }) = t else { out.push(t.clone()); continue };
+        let FrameToken::Part(FramePart::Identity { part, index }) = t else {
+            out.push(t.clone());
+            continue;
+        };
         let bytes = match part {
             IdentityPart::Family => crate::device::kept_list(&identity.family),
             IdentityPart::Member => crate::device::kept_list(&identity.member),
@@ -235,7 +309,11 @@ pub fn expand_identity(identity: &osd::Identity, tokens: &[FrameToken]) -> Resul
         match index {
             Some(i) => {
                 let byte = bytes.get(*i as usize).ok_or_else(|| {
-                    anyhow!("identity {}: index {i} is outside its {} bytes", format!("{part:?}").to_lowercase(), bytes.len())
+                    anyhow!(
+                        "identity {}: index {i} is outside its {} bytes",
+                        format!("{part:?}").to_lowercase(),
+                        bytes.len()
+                    )
                 })?;
                 out.push(FrameToken::Byte(*byte));
             }
@@ -262,25 +340,48 @@ pub fn append_token(tok: &FrameToken, bindings: &Bindings, out: &mut Vec<u8>) ->
 fn emit_token(tok: &FrameToken, b: &Bindings, out: &mut Vec<u8>) -> Result<()> {
     match tok {
         FrameToken::Byte(v) => out.push(*v),
-        FrameToken::Placeholder(s) => bail!("'{s}' is an OSD 0.4 placeholder: convert the driver to 0.5 (osd convert)"),
+        FrameToken::Placeholder(s) => {
+            bail!("'{s}' is an OSD 0.4 placeholder: convert the driver to 0.5 (osd convert)")
+        }
         FrameToken::Part(FramePart::DeviceId) => emit_arg("dev", None, None, b, out)?,
-        FrameToken::Part(FramePart::Arg { name, encoding, add }) => emit_arg(name, *encoding, *add, b, out)?,
+        FrameToken::Part(FramePart::Arg {
+            name,
+            encoding,
+            add,
+        }) => emit_arg(name, *encoding, *add, b, out)?,
         FrameToken::Part(FramePart::Identity { part, .. }) => {
             bail!("the {part:?} bytes of the model are not expanded in this frame")
         }
-        FrameToken::Part(FramePart::Capture(n)) => bail!("a capture ({n}) is for a message recognised, not one sent"),
-        FrameToken::Part(FramePart::Any) => bail!("`any` is for a message recognised, not one sent"),
-        FrameToken::Part(FramePart::Checksum { .. }) => unreachable!("checksums are written by the callers"),
+        FrameToken::Part(FramePart::Capture(n)) => {
+            bail!("a capture ({n}) is for a message recognised, not one sent")
+        }
+        FrameToken::Part(FramePart::Any) => {
+            bail!("`any` is for a message recognised, not one sent")
+        }
+        FrameToken::Part(FramePart::Checksum { .. }) => {
+            unreachable!("checksums are written by the callers")
+        }
     }
     Ok(())
 }
 
-fn emit_arg(name: &str, encoding: Option<Encoding>, add: Option<u8>, b: &Bindings, out: &mut Vec<u8>) -> Result<()> {
-    let val = b.get(name).ok_or_else(|| anyhow!("unbound placeholder '{name}'"))?;
+fn emit_arg(
+    name: &str,
+    encoding: Option<Encoding>,
+    add: Option<u8>,
+    b: &Bindings,
+    out: &mut Vec<u8>,
+) -> Result<()> {
+    let val = b
+        .get(name)
+        .ok_or_else(|| anyhow!("unbound placeholder '{name}'"))?;
     // `add`: the value plus N on seven bits, a channel in a status nibble (Korg `3g`).
     if let Some(n) = add {
         return match val {
-            Value::U7(v) => { out.push(seven_bits(name, u16::from(*v) + u16::from(n))?); Ok(()) }
+            Value::U7(v) => {
+                out.push(seven_bits(name, u16::from(*v) + u16::from(n))?);
+                Ok(())
+            }
             _ => bail!("expected u7 for '{name}'"),
         };
     }
@@ -292,12 +393,12 @@ fn emit_arg(name: &str, encoding: Option<Encoding>, add: Option<u8>, b: &Binding
         },
         Some(Encoding::U14Msb) => match val {
             Value::U14(v) => out.push(((*v >> 7) & 0x7F) as u8),
-            Value::U7(v)  => out.push((*v >> 7) & 0x7F), // almost always 0 but handle
+            Value::U7(v) => out.push((*v >> 7) & 0x7F), // almost always 0 but handle
             Value::S32(_) | Value::Bytes(_) => bail!("expected u14_msb for '{name}'"),
         },
         Some(Encoding::U14Lsb) => match val {
             Value::U14(v) => out.push((*v & 0x7F) as u8),
-            Value::U7(v)  => out.push(*v & 0x7F),
+            Value::U7(v) => out.push(*v & 0x7F),
             Value::S32(_) | Value::Bytes(_) => bail!("expected u14_lsb for '{name}'"),
         },
         // Two's complement, bits 28-31 then 21-27, 14-20, 7-13, 0-6.
@@ -324,7 +425,9 @@ fn emit_arg(name: &str, encoding: Option<Encoding>, add: Option<u8>, b: &Binding
 
 /// The data byte of `n`, refused when 7 bits cannot hold it.
 fn seven_bits(name: &str, n: u16) -> Result<u8> {
-    u8::try_from(n).ok().filter(|b| *b <= 0x7F)
+    u8::try_from(n)
+        .ok()
+        .filter(|b| *b <= 0x7F)
         .ok_or_else(|| anyhow!("'{name}': {n} does not fit in the 7 bits of a MIDI data byte"))
 }
 
@@ -344,15 +447,20 @@ pub fn coerce_arg(spec: &osd::Arg, osc_arg: &rosc::OscType) -> Result<Value> {
     let number = |width: [i64; 2]| -> Result<i64> {
         let [lo, hi] = spec.range.unwrap_or(width);
         let range = [lo.max(width[0]), hi.min(width[1])];
-        crate::args::value(osc_arg, range, &format!("arg '{}'", spec.name)).map_err(anyhow::Error::msg)
+        crate::args::value(osc_arg, range, &format!("arg '{}'", spec.name))
+            .map_err(anyhow::Error::msg)
     };
     match spec.ty {
         ArgType::U7 => Ok(Value::U7(number([0, 127])? as u8)),
         ArgType::U14 => Ok(Value::U14(number([0, 16383])? as u16)),
-        ArgType::S32 => Ok(Value::S32(number([i32::MIN.into(), i32::MAX.into()])? as i32)),
+        ArgType::S32 => Ok(Value::S32(
+            number([i32::MIN.into(), i32::MAX.into()])? as i32
+        )),
         ArgType::Bool => Ok(Value::U7(number([0, 1])? as u8)),
         ArgType::Enum => {
-            let values = spec.values.as_ref()
+            let values = spec
+                .values
+                .as_ref()
                 .ok_or_else(|| anyhow!("enum arg '{}' missing values map", spec.name))?;
             let key = match osc_arg {
                 String(s) => s.clone(),
@@ -364,15 +472,23 @@ pub fn coerce_arg(spec: &osd::Arg, osc_arg: &rosc::OscType) -> Result<Value> {
             };
             let byte = match values.get(&key) {
                 Some(v) => *v,
-                None => key.parse::<i64>().map_err(|_| anyhow!("enum arg '{}' has no value for '{key}'", spec.name))?,
+                None => key
+                    .parse::<i64>()
+                    .map_err(|_| anyhow!("enum arg '{}' has no value for '{key}'", spec.name))?,
             };
-            let byte = crate::args::within(byte, [0, 127], &format!("enum arg '{}'", spec.name)).map_err(anyhow::Error::msg)?;
+            let byte = crate::args::within(byte, [0, 127], &format!("enum arg '{}'", spec.name))
+                .map_err(anyhow::Error::msg)?;
             Ok(Value::U7(byte as u8))
         }
         ArgType::String => match osc_arg {
             String(s) => Ok(Value::Bytes(s.as_bytes().to_vec())),
             _ => bail!("arg '{}' expects string", spec.name),
         },
+        ArgType::S7 | ArgType::S14 => bail!(
+            "arg '{}' is of type `{}`, which is not played over MIDI",
+            spec.name,
+            crate::device::arg_type_name(spec.ty)
+        ),
         other => bail!("unsupported arg type '{other:?}' for '{}'", spec.name),
     }
 }
@@ -381,15 +497,36 @@ pub fn coerce_arg(spec: &osd::Arg, osc_arg: &rosc::OscType) -> Result<Value> {
 /// sent by, and the value, refused outside the reference scale of the entry then
 /// scaled to the way. A number of the way that an argument of `set_frame` cannot
 /// hold whole is refused.
-pub fn bindings_for_param_set(pt: &osd::Params, entry: &osd::ParamEntry, way: &osd::Way, val: &rosc::OscType) -> Result<Bindings> {
+pub fn bindings_for_param_set(
+    pt: &osd::Params,
+    entry: &osd::ParamEntry,
+    way: &osd::Way,
+    val: &rosc::OscType,
+) -> Result<Bindings> {
     check_numbers_fit(pt.set_frame.as_deref().unwrap_or_default(), way)?;
     let mut b = bindings_for_param_get(way);
-    let val_int = crate::args::value(val, entry.reference_scale(), "param value").map_err(anyhow::Error::msg)?;
-    let sent = entry.in_way(val_int, way);
+    let scale = match entry.reference_scale() {
+        Some(scale) => scale,
+        // `osd` says why the scale is unknown.
+        None => {
+            return Err(entry.in_way(0, way).err().map_or_else(
+                || anyhow!("param value: no known scale"),
+                anyhow::Error::from,
+            ))
+        }
+    };
+    let val_int = crate::args::value(val, scale, "param value").map_err(anyhow::Error::msg)?;
+    let sent = entry.in_way(val_int, way)?;
     match pt.value_type {
         Some(osd::ValueType::U7) => b.set_u7("val", sent as u8),
         Some(osd::ValueType::U14) => b.set_u14("val", sent as u16),
         Some(osd::ValueType::S32) => b.set_s32("val", sent as i32),
+        Some(osd::ValueType::S7) => {
+            bail!("the parameters are of `value_type` `s7`, which is not played")
+        }
+        Some(osd::ValueType::S14) => {
+            bail!("the parameters are of `value_type` `s14`, which is not played")
+        }
         None => bail!("the parameters declare no value_type: no SysEx value to set"),
     }
     Ok(b)
@@ -404,16 +541,29 @@ pub(crate) fn sysex_numbers(way: &osd::Way) -> [i64; 4] {
 /// The numbers of a SysEx way under the names of the arguments they fill.
 fn named_numbers(way: &osd::Way) -> impl Iterator<Item = (&'static str, i64)> {
     let [pr, p, c, r] = sysex_numbers(way);
-    [("pr", pr), ("p", p), ("c", c), ("r", r)].into_iter().chain(way.id.map(|id| ("id", id)))
+    [("pr", pr), ("p", p), ("c", c), ("r", r)]
+        .into_iter()
+        .chain(way.id.map(|id| ("id", id)))
 }
 
 /// Refuse a number of `way` outside 0 to 127 that an argument of `frame` would
 /// truncate: one with no `encoding`, or with `add`, holds seven bits.
 fn check_numbers_fit(frame: &[FrameToken], way: &osd::Way) -> Result<()> {
     for token in frame {
-        let FrameToken::Part(FramePart::Arg { name, encoding, add }) = token else { continue };
-        if encoding.is_some() && add.is_none() { continue; }
-        if let Some((_, number)) = named_numbers(way).find(|(n, v)| n == name && !(0..=0x7F).contains(v)) {
+        let FrameToken::Part(FramePart::Arg {
+            name,
+            encoding,
+            add,
+        }) = token
+        else {
+            continue;
+        };
+        if encoding.is_some() && add.is_none() {
+            continue;
+        }
+        if let Some((_, number)) =
+            named_numbers(way).find(|(n, v)| n == name && !(0..=0x7F).contains(v))
+        {
             bail!("the way gives {name} = {number}: the argument '{name}' of the frame holds 0 to 127");
         }
     }
@@ -429,7 +579,11 @@ pub fn bindings_for_param_get(way: &osd::Way) -> Bindings {
             0..=0x7F => b.set_u7(name, number as u8),
             0x80..=0x3FFF => b.set_u14(name, number as u16),
             // A number past 32 bits has no coding in a frame: its argument stays unbound.
-            _ => if let Ok(number) = i32::try_from(number) { b.set_s32(name, number) },
+            _ => {
+                if let Ok(number) = i32::try_from(number) {
+                    b.set_s32(name, number)
+                }
+            }
         }
     }
     b

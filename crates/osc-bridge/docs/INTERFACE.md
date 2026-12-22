@@ -41,9 +41,9 @@ The application offers three published surfaces: its command line, its MCP tools
 
 ## The driver format
 
-osc-bridge reads and writes Open Synth Descriptors (OSD) 0.7, through the `osd` reader published on crates.io.
+osc-bridge reads Open Synth Descriptors (OSD) sheets up to version 0.8, and writes them in 0.7, through the `osd` reader published on crates.io.
 
-- **One conversion.** Every driver and profile, from a file, a folder, the cache or the service, is converted to 0.7 (`osd::convert_to`) before it is read and resolved. The file kept on disk stays as it was received.
+- **One conversion.** A sheet or profile of version 0.4 to 0.7, from a file, a folder, the cache or the service, is converted to 0.7 (`osd::convert_to`), and a 0.8 file is read as written; a set that holds a 0.8 file is read in 0.8. The file kept on disk stays as it was received.
 - **A refused document.** A document the converter or the reader refuses is an error naming the file and `osd`'s fault: when it is loaded; when the index is built, one line per refused file on the standard error; and as the answer of every device tool that names its `maker/name` id. `list_devices` leaves it out. When the service gives a refused document and the cache holds an earlier copy that reads, that copy is served, and the refusal goes to the standard error.
 - **Controls that claim one message.** The controls of an earlier driver that claim one same message are read as one control at the address `osd` takes from the message (`/cc/N`), with its possible meanings; their former addresses are controls no more, including where a reply or a script still names them, and a message sent to one answers `/bridge/fault` (unknown address). Two identical controls are still a refused document.
 - **A device.** Its maker is `identity.manufacturerId` (the `maker` proof, the `MID:` line of `inspect`). A device has no `revision`: its title is « Vendor Name », and `list_devices` gives no such field. The engine closes with F7 a message the SysEx header opens with F0.

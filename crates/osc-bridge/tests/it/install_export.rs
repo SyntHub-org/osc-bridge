@@ -10,8 +10,8 @@
 
 use crate::common::{files, temp, tool_call, FakeHardware};
 use osc_bridge::install::install;
-use osc_bridge::programs::Clock;
 use osc_bridge::midi_port::Midi;
+use osc_bridge::programs::Clock;
 use serde_json::{json, Value};
 use std::time::Duration;
 
@@ -51,7 +51,11 @@ fn with(bytes: &[u8], text: &str, tail: &[u8]) -> Vec<u8> {
 /// conformance suite for a Deluge, with a small chunk so that a file takes several writes.
 fn deluge() -> osd::Device {
     let head: Vec<Value> = HEAD.iter().map(|b| json!(b)).collect();
-    let reply: Vec<Value> = REPLY_HEAD.iter().map(|b| json!(b)).chain([json!("any")]).collect();
+    let reply: Vec<Value> = REPLY_HEAD
+        .iter()
+        .map(|b| json!(b))
+        .chain([json!("any")])
+        .collect();
     let cat = |a: &[Value], b: Vec<Value>| -> Vec<Value> { a.iter().cloned().chain(b).collect() };
     read(json!({
         "$schema": SCHEMA,
@@ -105,7 +109,9 @@ fn rack() -> osd::Device {
 }
 
 fn silent_target() -> osd::Device {
-    read(json!({"$schema": SCHEMA, "device": {"name": "Mute", "vendor": "Zed", "osc_prefix": "/mute"}}))
+    read(
+        json!({"$schema": SCHEMA, "device": {"name": "Mute", "vendor": "Zed", "osc_prefix": "/mute"}}),
+    )
 }
 
 // ---- the ports: a recorded exchange --------------------------------------------------------
@@ -126,7 +132,17 @@ struct Bench {
 
 impl Bench {
     fn new(ports: &[&str], answer: fn(&[u8]) -> Option<Vec<u8>>) -> Self {
-        Bench { ports: ports.iter().map(|p| p.to_string()).collect(), waiting: vec![], sent: vec![], attempts: 0, fail_at: None, broken_from: None, waits: vec![], deaf: false, answer }
+        Bench {
+            ports: ports.iter().map(|p| p.to_string()).collect(),
+            waiting: vec![],
+            sent: vec![],
+            attempts: 0,
+            fail_at: None,
+            broken_from: None,
+            waits: vec![],
+            deaf: false,
+            answer,
+        }
     }
     fn messages(&self) -> Vec<Vec<u8>> {
         self.sent.iter().map(|(_, m)| m.clone()).collect()
@@ -140,7 +156,9 @@ impl Midi for Bench {
     fn send(&mut self, port: &str, messages: &[Vec<u8>], _why: &str) -> Result<(), String> {
         for m in messages {
             self.attempts += 1;
-            if self.fail_at == Some(self.attempts) || self.broken_from.is_some_and(|n| self.attempts >= n) {
+            if self.fail_at == Some(self.attempts)
+                || self.broken_from.is_some_and(|n| self.attempts >= n)
+            {
                 return Err("port closed".into());
             }
             self.sent.push((port.to_string(), m.clone()));
@@ -178,9 +196,17 @@ fn deluge_answers(m: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     if has(m, "\"open\"") {
-        Some(with(&[REPLY_HEAD.as_slice(), &[0]].concat(), "{\"fid\":7}", &[0xF7]))
+        Some(with(
+            &[REPLY_HEAD.as_slice(), &[0]].concat(),
+            "{\"fid\":7}",
+            &[0xF7],
+        ))
     } else {
-        Some(with(&[REPLY_HEAD.as_slice(), &[0]].concat(), "{\"err\":0}", &[0xF7]))
+        Some(with(
+            &[REPLY_HEAD.as_slice(), &[0]].concat(),
+            "{\"err\":0}",
+            &[0xF7],
+        ))
     }
 }
 
@@ -196,7 +222,12 @@ fn rack_answers(m: &[u8]) -> Option<Vec<u8>> {
 
 /// The file the export of `source` in `format` gives, as osd-formats writes it.
 fn exported(source: &osd::Device, format: osd_formats::Format) -> osd_formats::Translated<String> {
-    let resolved = osd::Resolved { device: source.clone(), files: Vec::new(), capabilities: Vec::new(), inherited: Vec::new() };
+    let resolved = osd::Resolved {
+        device: source.clone(),
+        files: Vec::new(),
+        capabilities: Vec::new(),
+        inherited: Vec::new(),
+    };
     osd_formats::export(&resolved, format).unwrap_or_else(|e| panic!("{e}"))
 }
 
@@ -205,14 +236,25 @@ fn exported(source: &osd::Device, format: osd_formats::Format) -> osd_formats::T
 fn pack(chunk: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     for group in chunk.chunks(7) {
-        let high = group.iter().enumerate().fold(0u8, |acc, (i, b)| acc | ((b >> 7) << i));
+        let high = group
+            .iter()
+            .enumerate()
+            .fold(0u8, |acc, (i, b)| acc | ((b >> 7) << i));
         out.push(high);
         out.extend(group.iter().map(|b| b & 0x7F));
     }
     out
 }
 
-fn run(src: &osd::Device, target: &osd::Device, confirm: bool, bench: &mut Bench) -> (Result<osc_bridge::install::Installed, String>, Vec<Duration>) {
+fn run(
+    src: &osd::Device,
+    target: &osd::Device,
+    confirm: bool,
+    bench: &mut Bench,
+) -> (
+    Result<osc_bridge::install::Installed, String>,
+    Vec<Duration>,
+) {
     let mut clock = FakeClock::default();
     let r = install(src, target, confirm, bench, &mut clock);
     (r, clock.asked)
@@ -223,20 +265,37 @@ fn run(src: &osd::Device, target: &osd::Device, confirm: bool, bench: &mut Bench
 #[test]
 fn a_deluge_described_by_its_descriptor_receives_the_definition_file_as_a_file_written_by_sysex() {
     let (src, target) = (source(), deluge());
-    let file = exported(&src, osd_formats::Format::Deluge).value.into_bytes();
-    assert!(file.is_ascii() && file.len() > 128, "a file of several chunks: {}", file.len());
+    let file = exported(&src, osd_formats::Format::Deluge)
+        .value
+        .into_bytes();
+    assert!(
+        file.is_ascii() && file.len() > 128,
+        "a file of several chunks: {}",
+        file.len()
+    );
     let mut bench = Bench::new(&["Deluge MIDI 1"], deluge_answers);
     let (r, _) = run(&src, &target, true, &mut bench);
     let done = r.unwrap_or_else(|e| panic!("{e}"));
 
-    let mut expected = vec![with(&HEAD, "{\"open\":{\"path\":\"MIDI_DEVICES/DEFINITION/Acme/Box.xml\",\"write\":1}}", &[0xF7])];
+    let mut expected = vec![with(
+        &HEAD,
+        "{\"open\":{\"path\":\"MIDI_DEVICES/DEFINITION/Acme/Box.xml\",\"write\":1}}",
+        &[0xF7],
+    )];
     for (n, chunk) in file.chunks(64).enumerate() {
-        let text = format!("{{\"write\":{{\"fid\":7,\"addr\":{},\"size\":{}}}}}", n * 64, chunk.len());
+        let text = format!(
+            "{{\"write\":{{\"fid\":7,\"addr\":{},\"size\":{}}}}}",
+            n * 64,
+            chunk.len()
+        );
         expected.push([with(&HEAD, &text, &[0]), pack(chunk), vec![0xF7]].concat());
     }
     expected.push(with(&HEAD, "{\"close\":{\"fid\":7}}", &[0xF7]));
     assert_eq!(bench.messages(), expected);
-    assert!(bench.sent.iter().all(|(p, _)| p == "Deluge MIDI 1"), "the port of the target");
+    assert!(
+        bench.sent.iter().all(|(p, _)| p == "Deluge MIDI 1"),
+        "the port of the target"
+    );
     assert!(done.written);
     assert_eq!(done.messages, expected.len());
 }
@@ -248,7 +307,10 @@ fn the_path_is_filled_from_the_vendor_and_the_name_of_the_device_placed() {
     let (r, _) = run(&other, &deluge(), true, &mut bench);
     let done = r.unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(done.path, "MIDI_DEVICES/DEFINITION/Maker Inc/Model 2.xml");
-    assert!(has(&bench.messages()[0], "MIDI_DEVICES/DEFINITION/Maker Inc/Model 2.xml"));
+    assert!(has(
+        &bench.messages()[0],
+        "MIDI_DEVICES/DEFINITION/Maker Inc/Model 2.xml"
+    ));
 }
 
 // ---- no consent, nothing sent ---------------------------------------------------------------
@@ -288,7 +350,9 @@ fn a_write_on_the_target_is_always_taken_for_one_that_may_overwrite() {
 #[test]
 fn a_target_that_is_not_a_deluge_receives_the_format_by_the_way_its_descriptor_says() {
     let (src, target) = (source(), rack());
-    let file = exported(&src, osd_formats::Format::Midnam).value.into_bytes();
+    let file = exported(&src, osd_formats::Format::Midnam)
+        .value
+        .into_bytes();
     assert!(file.is_ascii(), "the file stays in 7 bits");
     let mut bench = Bench::new(&["Rack One"], rack_answers);
     let (r, asked) = run(&src, &target, true, &mut bench);
@@ -301,13 +365,23 @@ fn a_target_that_is_not_a_deluge_receives_the_format_by_the_way_its_descriptor_s
     ]
     .concat()];
     for (n, chunk) in file.chunks(200).enumerate() {
-        expected.push([with(&[240, 0, 32, 9, 4], &format!("DATA 5 {}", n * 200), &[0]), pack(chunk), vec![0xF7]].concat());
+        expected.push(
+            [
+                with(&[240, 0, 32, 9, 4], &format!("DATA 5 {}", n * 200), &[0]),
+                pack(chunk),
+                vec![0xF7],
+            ]
+            .concat(),
+        );
     }
     expected.push(vec![240, 0, 32, 9, 5, b'5', 0xF7]);
     assert_eq!(bench.messages(), expected);
     assert_eq!(done.format, "midnam");
     assert_eq!(done.path, "Names/Box.midnam");
-    assert!(asked.contains(&Duration::from_millis(5)), "the pause the descriptor declares: {asked:?}");
+    assert!(
+        asked.contains(&Duration::from_millis(5)),
+        "the pause the descriptor declares: {asked:?}"
+    );
 }
 
 // ---- refusals, before any message -----------------------------------------------------------
@@ -345,7 +419,8 @@ fn a_source_whose_export_cannot_be_built_is_refused_with_the_reason_and_nothing_
 // ---- a failure on the way -------------------------------------------------------------------
 
 #[test]
-fn a_send_that_fails_on_the_way_says_the_step_reached_and_the_messages_already_sent_without_retry() {
+fn a_send_that_fails_on_the_way_says_the_step_reached_and_the_messages_already_sent_without_retry()
+{
     let mut bench = Bench::new(&["Deluge MIDI 1"], deluge_answers);
     bench.fail_at = Some(3); // the open and the first write went, the second write fails
     let (r, _) = run(&source(), &deluge(), true, &mut bench);
@@ -355,7 +430,10 @@ fn a_send_that_fails_on_the_way_says_the_step_reached_and_the_messages_already_s
     assert!(e.contains("port closed"), "{e}");
     assert_eq!(bench.sent.len(), 3, "the open, the first write, the close");
     assert_eq!(bench.messages()[2], deluge_close());
-    assert_eq!(bench.attempts, 4, "no retry: the failed write, then the close");
+    assert_eq!(
+        bench.attempts, 4,
+        "no retry: the failed write, then the close"
+    );
 }
 
 #[test]
@@ -377,7 +455,16 @@ fn deluge_close() -> Vec<u8> {
 
 fn steps_of(device: &mut osd::Device) -> &mut Vec<osd::Step> {
     let resource = &mut device.resources.as_mut().unwrap()[0];
-    resource.via.as_mut().unwrap().file_write.as_mut().unwrap().steps.as_mut().unwrap()
+    resource
+        .via
+        .as_mut()
+        .unwrap()
+        .file_write
+        .as_mut()
+        .unwrap()
+        .steps
+        .as_mut()
+        .unwrap()
 }
 
 /// Every captured value of the step `at` changed by `by`.
@@ -392,7 +479,12 @@ fn replace_captured(device: &mut osd::Device, at: usize, by: impl Fn(&mut osd::S
 /// A Deluge whose close names the file by its path: it needs nothing from the open.
 fn closing_by_path() -> osd::Device {
     let mut d = deluge();
-    replace_captured(&mut d, 2, |t| *t = osd::SendToken::File { item: osd::FileItem::Path, as_: None });
+    replace_captured(&mut d, 2, |t| {
+        *t = osd::SendToken::File {
+            item: osd::FileItem::Path,
+            as_: None,
+        }
+    });
     d
 }
 
@@ -409,7 +501,11 @@ fn failed(target: &osd::Device, bench: &mut Bench) -> String {
 }
 
 fn closes(bench: &Bench) -> usize {
-    bench.sent.iter().filter(|(_, m)| has(m, "\"close\"")).count()
+    bench
+        .sent
+        .iter()
+        .filter(|(_, m)| has(m, "\"close\""))
+        .count()
 }
 
 #[test]
@@ -418,7 +514,10 @@ fn a_write_left_without_reply_sends_the_close_once_and_keeps_the_cause_and_the_s
     let e = failed(&deluge(), &mut bench);
     assert_eq!(bench.sent.len(), 3, "open, one write, close");
     assert_eq!(bench.messages()[2], deluge_close());
-    assert!(e.contains("write") && e.contains("no reply") && e.contains("close"), "{e}");
+    assert!(
+        e.contains("write") && e.contains("no reply") && e.contains("close"),
+        "{e}"
+    );
 }
 
 #[test]
@@ -438,7 +537,10 @@ fn a_write_message_that_cannot_be_built_sends_the_close_once() {
     let e = failed(&target, &mut bench);
     assert_eq!(bench.sent.len(), 2, "open, close");
     assert_eq!(bench.messages()[1], deluge_close());
-    assert!(e.contains("write") && e.contains("coding") && e.contains("close"), "{e}");
+    assert!(
+        e.contains("write") && e.contains("coding") && e.contains("close"),
+        "{e}"
+    );
 }
 
 #[test]
@@ -447,11 +549,21 @@ fn the_error_says_whether_the_close_went() {
     went.fail_at = Some(3);
     let mut refused = Bench::new(&["Deluge MIDI 1"], deluge_answers);
     refused.broken_from = Some(3);
-    let (with_close, without) = (failed(&deluge(), &mut went), failed(&deluge(), &mut refused));
+    let (with_close, without) = (
+        failed(&deluge(), &mut went),
+        failed(&deluge(), &mut refused),
+    );
     assert_eq!((closes(&went), closes(&refused)), (1, 0));
-    assert_eq!((went.attempts, refused.attempts), (4, 4), "the close is tried once");
+    assert_eq!(
+        (went.attempts, refused.attempts),
+        (4, 4),
+        "the close is tried once"
+    );
     for e in [&with_close, &without] {
-        assert!(e.contains("write") && e.contains("port closed") && e.contains("close"), "{e}");
+        assert!(
+            e.contains("write") && e.contains("port closed") && e.contains("close"),
+            "{e}"
+        );
     }
     assert_ne!(with_close, without);
 }
@@ -462,9 +574,15 @@ fn an_open_left_without_reply_sends_a_close_that_needs_nothing_from_it() {
     bench.deaf = true;
     let e = failed(&closing_by_path(), &mut bench);
     assert_eq!(bench.sent.len(), 2, "open, close");
-    assert!(has(&bench.messages()[1], "MIDI_DEVICES/DEFINITION/Acme/Box.xml"));
+    assert!(has(
+        &bench.messages()[1],
+        "MIDI_DEVICES/DEFINITION/Acme/Box.xml"
+    ));
     assert_eq!(closes(&bench), 1);
-    assert!(e.contains("open") && e.contains("no reply") && e.contains("close"), "{e}");
+    assert!(
+        e.contains("open") && e.contains("no reply") && e.contains("close"),
+        "{e}"
+    );
 }
 
 #[test]
@@ -536,7 +654,8 @@ fn a_close_that_cannot_be_built() -> osd::Device {
 }
 
 #[test]
-fn a_close_that_fails_after_the_writes_says_the_file_may_have_stayed_open_and_to_check_the_device() {
+fn a_close_that_fails_after_the_writes_says_the_file_may_have_stayed_open_and_to_check_the_device()
+{
     let mut unanswered = Bench::new(&["Deluge MIDI 1"], answers_all_but_the_close);
     let mut refused = Bench::new(&["Deluge MIDI 1"], deluge_answers);
     refused.broken_from = Some(unanswered_attempts()); // every attempt from the close on is refused
@@ -544,16 +663,39 @@ fn a_close_that_fails_after_the_writes_says_the_file_may_have_stayed_open_and_to
     let cases = [
         (failed(&deluge(), &mut unanswered), "no reply"),
         (failed(&deluge(), &mut refused), "port closed"),
-        (failed(&a_close_that_cannot_be_built(), &mut unbuilt), "token"),
+        (
+            failed(&a_close_that_cannot_be_built(), &mut unbuilt),
+            "token",
+        ),
     ];
-    assert_eq!((closes(&unanswered), closes(&unbuilt)), (1, 0), "the close is tried once, or cannot be built");
-    assert_eq!(refused.attempts, unanswered_attempts(), "the refused close is tried once");
+    assert_eq!(
+        (closes(&unanswered), closes(&unbuilt)),
+        (1, 0),
+        "the close is tried once, or cannot be built"
+    );
+    assert_eq!(
+        refused.attempts,
+        unanswered_attempts(),
+        "the refused close is tried once"
+    );
     for (e, cause) in cases {
-        assert!(e.contains("close") && e.contains(cause), "the step and the cause: {e}");
-        assert!(e.contains("message(s) already sent"), "the count of messages: {e}");
-        assert!(e.contains("may have stayed open") && e.contains("Deluge"), "{e}");
+        assert!(
+            e.contains("close") && e.contains(cause),
+            "the step and the cause: {e}"
+        );
+        assert!(
+            e.contains("message(s) already sent"),
+            "the count of messages: {e}"
+        );
+        assert!(
+            e.contains("may have stayed open") && e.contains("Deluge"),
+            "{e}"
+        );
         assert!(e.contains("check"), "{e}");
-        assert!(!e.contains("incomplete"), "the file is not said incomplete: {e}");
+        assert!(
+            !e.contains("incomplete"),
+            "the file is not said incomplete: {e}"
+        );
     }
 }
 
@@ -562,20 +704,34 @@ fn a_close_that_fails_after_the_writes_says_the_file_may_have_stayed_open_and_to
 #[test]
 fn a_step_that_waits_for_a_reply_without_a_declared_delay_waits_1000_ms() {
     let mut target = deluge();
-    steps_of(&mut target).iter_mut().for_each(|s| s.reply_timeout_ms = None);
+    steps_of(&mut target)
+        .iter_mut()
+        .for_each(|s| s.reply_timeout_ms = None);
     let mut bench = Bench::new(&["Deluge MIDI 1"], deluge_answers);
-    run(&source(), &target, true, &mut bench).0.unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(bench.waits, vec![Duration::from_millis(1000); bench.sent.len()]);
+    run(&source(), &target, true, &mut bench)
+        .0
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        bench.waits,
+        vec![Duration::from_millis(1000); bench.sent.len()]
+    );
 }
 
 #[test]
 fn a_declared_reply_delay_is_waited_as_declared() {
     for declared in [1u64, 250, 3000] {
         let mut target = deluge();
-        steps_of(&mut target).iter_mut().for_each(|s| s.reply_timeout_ms = Some(declared as i64));
+        steps_of(&mut target)
+            .iter_mut()
+            .for_each(|s| s.reply_timeout_ms = Some(declared as i64));
         let mut bench = Bench::new(&["Deluge MIDI 1"], deluge_answers);
-        run(&source(), &target, true, &mut bench).0.unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(bench.waits, vec![Duration::from_millis(declared); bench.sent.len()]);
+        run(&source(), &target, true, &mut bench)
+            .0
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            bench.waits,
+            vec![Duration::from_millis(declared); bench.sent.len()]
+        );
     }
 }
 
@@ -583,16 +739,28 @@ fn a_declared_reply_delay_is_waited_as_declared() {
 
 /// The bytes packed in `msb_first_7in8`.
 fn unpack(packed: &[u8]) -> Vec<u8> {
-    packed.chunks(8).flat_map(|g| g[1..].iter().enumerate().map(|(i, b)| b | (((g[0] >> i) & 1) << 7))).collect()
+    packed
+        .chunks(8)
+        .flat_map(|g| {
+            g[1..]
+                .iter()
+                .enumerate()
+                .map(|(i, b)| b | (((g[0] >> i) & 1) << 7))
+        })
+        .collect()
 }
 
 #[test]
 fn without_a_declared_chunk_size_each_chunk_is_sent_at_its_offset() {
-    let file = exported(&source(), osd_formats::Format::Deluge).value.into_bytes();
+    let file = exported(&source(), osd_formats::Format::Deluge)
+        .value
+        .into_bytes();
     let mut target = deluge();
     steps_of(&mut target)[1].chunk_bytes = None;
     let mut bench = Bench::new(&["Deluge MIDI 1"], deluge_answers);
-    run(&source(), &target, true, &mut bench).0.unwrap_or_else(|e| panic!("{e}"));
+    run(&source(), &target, true, &mut bench)
+        .0
+        .unwrap_or_else(|e| panic!("{e}"));
 
     let mut written = Vec::new();
     let messages = bench.messages();
@@ -601,7 +769,11 @@ fn without_a_declared_chunk_size_each_chunk_is_sent_at_its_offset() {
         let end = body.iter().position(|b| *b == 0).unwrap();
         let head: Value = serde_json::from_slice(&body[..end]).unwrap();
         let chunk = unpack(&body[end + 1..]);
-        assert_eq!(head["write"]["addr"], json!(written.len()), "the offset of this chunk");
+        assert_eq!(
+            head["write"]["addr"],
+            json!(written.len()),
+            "the offset of this chunk"
+        );
         assert_eq!(head["write"]["size"], json!(chunk.len()));
         written.extend(chunk);
     }
@@ -642,7 +814,9 @@ fn rack_coding(coding: &str) -> osd::Device {
 
 /// The chunks the write messages carry when `src` is installed on the rack in `coding`, and the file.
 fn written_chunks(src: &osd::Device, coding: &str) -> (Vec<Vec<u8>>, Vec<u8>) {
-    let file = exported(src, osd_formats::Format::Midnam).value.into_bytes();
+    let file = exported(src, osd_formats::Format::Midnam)
+        .value
+        .into_bytes();
     let mut bench = Bench::new(&["Rack One MIDI 1"], rack_answers);
     let (r, _) = run(src, &rack_coding(coding), true, &mut bench);
     r.unwrap_or_else(|e| panic!("{coding}: {e}"));
@@ -674,18 +848,34 @@ fn a_chunk_in_msb_first_7in8_puts_the_high_bit_of_byte_k_of_the_group_at_bit_k()
 fn a_chunk_without_coding_is_written_as_the_bytes_of_the_file() {
     let (chunks, file) = written_chunks(&source(), "none");
     assert!(file.is_ascii());
-    assert_eq!(chunks, file.chunks(60).map(<[u8]>::to_vec).collect::<Vec<_>>());
-    assert_eq!(chunks, file.chunks(60).map(|c| read_coding("none", c)).collect::<Vec<_>>());
+    assert_eq!(
+        chunks,
+        file.chunks(60).map(<[u8]>::to_vec).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        chunks,
+        file.chunks(60)
+            .map(|c| read_coding("none", c))
+            .collect::<Vec<_>>()
+    );
 }
 
 #[test]
 fn a_written_chunk_carries_the_bytes_the_osd_reader_gives_for_each_coding_in_7_bits() {
     let src = accented_source();
-    for coding in ["msb_first_7in8", "mcoded7", "nibbles_msb_first", "bits7_lsb_first"] {
+    for coding in [
+        "msb_first_7in8",
+        "mcoded7",
+        "nibbles_msb_first",
+        "bits7_lsb_first",
+    ] {
         let (chunks, file) = written_chunks(&src, coding);
         let expected: Vec<Vec<u8>> = file.chunks(60).map(|c| read_coding(coding, c)).collect();
         assert_eq!(chunks, expected, "{coding}");
-        assert!(chunks.iter().flatten().all(|b| *b < 0x80), "{coding}: 7 bits");
+        assert!(
+            chunks.iter().flatten().all(|b| *b < 0x80),
+            "{coding}: 7 bits"
+        );
     }
 }
 
@@ -696,7 +886,10 @@ fn catalogue() -> tempfile::TempDir {
     files(
         root.path(),
         &[
-            ("acme/box.json", &source_doc("Acme", "Box", true).to_string()),
+            (
+                "acme/box.json",
+                &source_doc("Acme", "Box", true).to_string(),
+            ),
             ("synthstrom/deluge.json", &deluge_doc().to_string()),
         ],
     );
@@ -744,18 +937,28 @@ fn call_on(
     let input = format!("{}\n", tool_call(1, "install_export", args));
     let mut out = Vec::new();
     osc_bridge::mcp::serve_with_midi(opts, input.as_bytes(), &mut out, open).unwrap();
-    let reply: Value = serde_json::from_str(String::from_utf8(out).unwrap().lines().next().unwrap()).unwrap();
+    let reply: Value =
+        serde_json::from_str(String::from_utf8(out).unwrap().lines().next().unwrap()).unwrap();
     reply["result"].clone()
 }
 
 fn text(r: &Value) -> String {
-    r["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n")
+    r["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| c["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[test]
 fn install_export_refuses_a_target_that_is_not_plugged_naming_it_before_any_send() {
     let root = catalogue();
-    let r = call(&root, json!({"device": "acme/box", "on": "synthstrom/deluge", "confirm_overwrite": true}));
+    let r = call(
+        &root,
+        json!({"device": "acme/box", "on": "synthstrom/deluge", "confirm_overwrite": true}),
+    );
     assert_eq!(r["isError"], json!(true), "{r}");
     assert!(text(&r).contains("Deluge"), "{}", text(&r));
 }
@@ -763,7 +966,10 @@ fn install_export_refuses_a_target_that_is_not_plugged_naming_it_before_any_send
 #[test]
 fn install_export_refuses_a_target_the_catalogue_does_not_know() {
     let root = catalogue();
-    let r = call(&root, json!({"device": "acme/box", "on": "nobody/nothing", "confirm_overwrite": true}));
+    let r = call(
+        &root,
+        json!({"device": "acme/box", "on": "nobody/nothing", "confirm_overwrite": true}),
+    );
     assert_eq!(r["isError"], json!(true), "{r}");
     assert!(text(&r).contains("nobody/nothing"), "{}", text(&r));
 }
@@ -777,14 +983,23 @@ fn install_export_refuses_a_call_without_a_target_naming_the_argument() {
 }
 
 #[test]
-fn the_export_command_function_refuses_a_target_that_is_not_plugged_naming_it_whatever_else_is_plugged() {
+fn the_export_command_function_refuses_a_target_that_is_not_plugged_naming_it_whatever_else_is_plugged(
+) {
     let root = catalogue();
     let src = root.path().join("acme/box.json");
     let target = root.path().join("synthstrom/deluge.json");
-    for hardware in [FakeHardware::none(), FakeHardware::with_ports(&["Some Keyboard", "Midi Through"])] {
-        let e = osc_bridge::install::install_command(&src, &target, true, &hardware.opener()).unwrap_err().to_string();
+    for hardware in [
+        FakeHardware::none(),
+        FakeHardware::with_ports(&["Some Keyboard", "Midi Through"]),
+    ] {
+        let e = osc_bridge::install::install_command(&src, &target, true, &hardware.opener())
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("Deluge"), "{e}");
-        assert!(hardware.sent.lock().unwrap().is_empty(), "nothing is sent to a port that is not the target's");
+        assert!(
+            hardware.sent.lock().unwrap().is_empty(),
+            "nothing is sent to a port that is not the target's"
+        );
     }
 }
 
@@ -793,9 +1008,14 @@ fn the_export_command_function_names_the_midi_system_and_the_cause_when_it_canno
     let root = catalogue();
     let src = root.path().join("acme/box.json");
     let target = root.path().join("synthstrom/deluge.json");
-    let e = osc_bridge::install::install_command(&src, &target, true, &crate::common::failing_opener("no sequencer"))
-        .unwrap_err()
-        .to_string();
+    let e = osc_bridge::install::install_command(
+        &src,
+        &target,
+        true,
+        &crate::common::failing_opener("no sequencer"),
+    )
+    .unwrap_err()
+    .to_string();
     assert!(e.contains("MIDI"), "{e}");
     assert!(e.contains("no sequencer"), "{e}");
 }
@@ -809,14 +1029,22 @@ fn install_export_names_the_midi_system_and_the_cause_when_it_cannot_be_opened()
         &crate::common::failing_opener("no sequencer"),
     );
     assert_eq!(r["isError"], json!(true), "{r}");
-    assert!(text(&r).contains("MIDI") && text(&r).contains("no sequencer"), "{}", text(&r));
+    assert!(
+        text(&r).contains("MIDI") && text(&r).contains("no sequencer"),
+        "{}",
+        text(&r)
+    );
 }
 
 #[test]
 fn install_export_takes_its_midi_from_the_opener_it_is_given() {
     let root = catalogue();
     let hardware = FakeHardware::with_ports(&["Some Keyboard"]);
-    let r = call_on(&root, json!({"device": "acme/box", "on": "synthstrom/deluge", "confirm_overwrite": true}), &hardware.opener());
+    let r = call_on(
+        &root,
+        json!({"device": "acme/box", "on": "synthstrom/deluge", "confirm_overwrite": true}),
+        &hardware.opener(),
+    );
     assert_eq!(r["isError"], json!(true), "{r}");
     assert!(text(&r).contains("Deluge"), "{}", text(&r));
     assert!(hardware.sent.lock().unwrap().is_empty());
@@ -831,6 +1059,74 @@ fn the_export_command_without_a_target_still_writes_the_document() {
         .arg(&src)
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert!(String::from_utf8(out.stdout).unwrap().contains("<midiDevice>"));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8(out.stdout)
+        .unwrap()
+        .contains("<midiDevice>"));
+}
+
+// ---- a 0.8 write the engine does not play -----------------------------------
+
+#[test]
+fn a_file_write_of_0_8_with_a_refusing_wait_or_cancel_reply_or_retries_sends_nothing_and_names_it()
+{
+    let load = |text: String| {
+        let root = temp("install-0-8");
+        files(root.path(), &[("acme/box.json", &text)]);
+        osc_bridge::device::load(root.path().join("acme/box.json"))
+            .unwrap_or_else(|e| panic!("{e:#}\n{text}"))
+    };
+    for (key, sheet) in [
+        (
+            "reply_nak",
+            serde_json::json!({"$schema":"https://w3id.org/osd/0.8/device.schema.json","device":{"name":"Box","vendor":"Acme","osc_prefix":"/box"},"resources":[{"resource":"X-Names","canSet":"full","mediaTypes":["application/xml"],"export":"midnam","via":{"file_write":{"path":["Names",{"variable":"device","suffix":".midnam"}],"carried_by":"sysex","steps":[{"step":"open","send":[240,125,1,247],"reply":[240,125,2,247],"reply_timeout_ms":100},{"step":"write","send":[240,125,5,{"file":"chunk"},247],"reply":[240,125,2,247],"reply_timeout_ms":100,"chunk_bytes":64,"coding":"msb_first_7in8","reply_nak":[240,125,6,247]},{"step":"close","send":[240,125,1,247],"reply":[240,125,2,247],"reply_timeout_ms":100}]}}}]}),
+        ),
+        (
+            "reply_wait",
+            serde_json::json!({"$schema":"https://w3id.org/osd/0.8/device.schema.json","device":{"name":"Box","vendor":"Acme","osc_prefix":"/box"},"resources":[{"resource":"X-Names","canSet":"full","mediaTypes":["application/xml"],"export":"midnam","via":{"file_write":{"path":["Names",{"variable":"device","suffix":".midnam"}],"carried_by":"sysex","steps":[{"step":"open","send":[240,125,1,247],"reply":[240,125,2,247],"reply_timeout_ms":100,"reply_wait":[240,125,7,247]},{"step":"write","send":[240,125,5,{"file":"chunk"},247],"reply":[240,125,2,247],"reply_timeout_ms":100,"chunk_bytes":64,"coding":"msb_first_7in8"},{"step":"close","send":[240,125,1,247],"reply":[240,125,2,247],"reply_timeout_ms":100}]}}}]}),
+        ),
+        (
+            "reply_cancel",
+            serde_json::json!({"$schema":"https://w3id.org/osd/0.8/device.schema.json","device":{"name":"Box","vendor":"Acme","osc_prefix":"/box"},"resources":[{"resource":"X-Names","canSet":"full","mediaTypes":["application/xml"],"export":"midnam","via":{"file_write":{"path":["Names",{"variable":"device","suffix":".midnam"}],"carried_by":"sysex","steps":[{"step":"open","send":[240,125,1,247],"reply":[240,125,2,247],"reply_timeout_ms":100},{"step":"write","send":[240,125,5,{"file":"chunk"},247],"reply":[240,125,2,247],"reply_timeout_ms":100,"chunk_bytes":64,"coding":"msb_first_7in8"},{"step":"close","send":[240,125,1,247],"reply":[240,125,2,247],"reply_timeout_ms":100,"reply_cancel":[240,125,8,247]}]}}}]}),
+        ),
+        (
+            "retries",
+            serde_json::json!({"$schema":"https://w3id.org/osd/0.8/device.schema.json","device":{"name":"Box","vendor":"Acme","osc_prefix":"/box"},"resources":[{"resource":"X-Names","canSet":"full","mediaTypes":["application/xml"],"export":"midnam","via":{"file_write":{"path":["Names",{"variable":"device","suffix":".midnam"}],"carried_by":"sysex","steps":[{"step":"open","send":[240,125,1,247],"reply":[240,125,2,247],"reply_timeout_ms":100},{"step":"write","send":[240,125,5,{"file":"chunk"},247],"reply":[240,125,2,247],"reply_timeout_ms":100,"chunk_bytes":64,"coding":"msb_first_7in8"},{"step":"close","send":[240,125,1,247],"reply":[240,125,2,247],"reply_timeout_ms":100,"retries":3}]}}}]}),
+        ),
+    ] {
+        let target = load(sheet.to_string());
+        let mut bench = Bench::new(&["Box MIDI 1"], |_| Some(vec![240, 125, 2, 247]));
+        let refused = run(&source(), &target, true, &mut bench).0.expect_err(key);
+        assert!(bench.sent.is_empty(), "{key}: {:?}", bench.messages());
+        assert!(refused.contains(key), "{key}: {refused}");
+    }
+}
+
+#[test]
+fn loading_a_sheet_whose_file_write_is_not_played_warns_of_it() {
+    for (key, sheet) in [
+        (
+            "reply_nak",
+            serde_json::json!({"$schema":"https://w3id.org/osd/0.8/device.schema.json","device":{"name":"Box","vendor":"Acme","osc_prefix":"/box"},"resources":[{"resource":"X-Names","canSet":"full","mediaTypes":["application/xml"],"export":"midnam","via":{"file_write":{"path":["Names",{"variable":"device","suffix":".midnam"}],"carried_by":"sysex","steps":[{"step":"open","send":[240,125,1,247],"reply":[240,125,2,247],"reply_timeout_ms":100},{"step":"write","send":[240,125,5,{"file":"chunk"},247],"reply":[240,125,2,247],"reply_timeout_ms":100,"chunk_bytes":64,"coding":"msb_first_7in8","reply_nak":[240,125,6,247]},{"step":"close","send":[240,125,1,247],"reply":[240,125,2,247],"reply_timeout_ms":100}]}}}]}),
+        ),
+        (
+            "retries",
+            serde_json::json!({"$schema":"https://w3id.org/osd/0.8/device.schema.json","device":{"name":"Box","vendor":"Acme","osc_prefix":"/box"},"resources":[{"resource":"X-Names","canSet":"full","mediaTypes":["application/xml"],"export":"midnam","via":{"file_write":{"path":["Names",{"variable":"device","suffix":".midnam"}],"carried_by":"sysex","steps":[{"step":"open","send":[240,125,1,247],"reply":[240,125,2,247],"reply_timeout_ms":100},{"step":"write","send":[240,125,5,{"file":"chunk"},247],"reply":[240,125,2,247],"reply_timeout_ms":100,"chunk_bytes":64,"coding":"msb_first_7in8"},{"step":"close","send":[240,125,1,247],"reply":[240,125,2,247],"reply_timeout_ms":100,"retries":3}]}}}]}),
+        ),
+    ] {
+        let root = temp("install-0-8-warning");
+        files(root.path(), &[("acme/box.json", &sheet.to_string())]);
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        osc_bridge::commands::inspect(&root.path().join("acme/box.json"), &mut out, &mut err)
+            .unwrap_or_else(|e| panic!("{e:#}"));
+        let said = String::from_utf8(err).unwrap();
+        assert!(
+            said.lines().any(|l| l.contains("WARN") && l.contains(key)),
+            "{key}: {said}"
+        );
+    }
 }

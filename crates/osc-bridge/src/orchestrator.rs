@@ -38,11 +38,9 @@
 //! map.to   = [0, 1]
 //! ```
 
+use crate::programs::Paced;
 use anyhow::{anyhow, bail, Context, Result};
 use crossbeam_channel::bounded;
-use crate::programs::Paced;
-#[cfg(test)]
-use std::time::Duration;
 use midir::{Ignore, MidiInput, MidiInputConnection, MidiOutput};
 use rosc::{OscMessage, OscPacket};
 use serde::Deserialize;
@@ -51,15 +49,19 @@ use std::fs;
 use std::net::{SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+#[cfg(test)]
+use std::time::Duration;
 
 use std::sync::OnceLock;
 
-use osd::Device;
+use crate::device::sent_message;
 use crate::runtime::{
-    answer_query, bridge_query_replies, bridge_status_replies, build_forward_msg, dispatch_osc_to_device,
-    dispatch_to_device, each_message_then_sync, handle_midi_in, match_osc_path, run_osc_reply_loop,
-    send_osc_to_target, udp_reply_to, ws_reply_to, DeviceDispatch, OscDeviceHandle, ReplyTo, SendOsc,
+    answer_query, bridge_query_replies, bridge_status_replies, build_forward_msg,
+    dispatch_osc_to_device, dispatch_to_device, each_message_then_sync, handle_midi_in,
+    match_osc_path, run_osc_reply_loop, send_osc_to_target, udp_reply_to, ws_reply_to,
+    DeviceDispatch, OscDeviceHandle, ReplyTo, SendOsc,
 };
+use osd::Device;
 
 mod links;
 pub use links::LinkTable;
@@ -81,7 +83,9 @@ fn apply_map(arg0: Option<&rosc::OscType>, map: &MapRule) -> Option<rosc::OscTyp
     };
     let [a0, a1] = map.from;
     let [b0, b1] = map.to;
-    if (a1 - a0).abs() < f64::EPSILON { return None; }
+    if (a1 - a0).abs() < f64::EPSILON {
+        return None;
+    }
     let t = ((v - a0) / (a1 - a0)).clamp(0.0, 1.0);
     let out = b0 + t * (b1 - b0);
     Some(OscType::Float(out as f32))
@@ -122,14 +126,17 @@ fn dispatch_into_owner(
     reply_to: &ReplyTo,
     from: SocketAddr,
 ) -> bool {
-    let owner = prefix_map.iter()
+    let owner = prefix_map
+        .iter()
         .filter(|(p, _)| crate::device::under_prefix(&msg.addr, p).is_some())
         .max_by_key(|(p, _)| p.len())
         .map(|(_, i)| *i);
     match owner {
         Some(idx) => {
             match &devices[idx] {
-                LoadedDevice::Midi(m) => dispatch_to_device(&m.dispatch, msg, send_osc, reply_to, from),
+                LoadedDevice::Midi(m) => {
+                    dispatch_to_device(&m.dispatch, msg, send_osc, reply_to, from)
+                }
                 LoadedDevice::Osc(h) => dispatch_osc_to_device(h, msg, send_osc, reply_to, from),
             }
             true
@@ -147,7 +154,9 @@ fn apply_routes(
     reply_to: &ReplyTo,
 ) {
     let mut chain = vec![msg.addr.clone()];
-    follow_links(msg, routes, devices, prefix_map, send_osc, reply_to, &mut chain);
+    follow_links(
+        msg, routes, devices, prefix_map, send_osc, reply_to, &mut chain,
+    );
 }
 
 /// Follow the links from `msg`: each message a link puts out goes to its
@@ -165,9 +174,13 @@ fn follow_links(
 ) {
     let depth = ROUTE_DEPTH.with(|c| c.get());
     if depth >= ROUTE_MAX_DEPTH {
-        if msg.addr == "/bridge/link/error" { return; }
+        if msg.addr == "/bridge/link/error" {
+            return;
+        }
         for r in routes {
-            let Some(caps) = match_osc_path(&r.from_parts, &msg.addr) else { continue };
+            let Some(caps) = match_osc_path(&r.from_parts, &msg.addr) else {
+                continue;
+            };
             let target = interp_to_template(&r.to_template, &caps);
             send_osc(OscMessage {
                 addr: "/bridge/link/error".into(),
@@ -181,21 +194,41 @@ fn follow_links(
         return;
     }
     for r in routes {
-        let Some(caps) = match_osc_path(&r.from_parts, &msg.addr) else { continue };
+        let Some(caps) = match_osc_path(&r.from_parts, &msg.addr) else {
+            continue;
+        };
         let new_addr = interp_to_template(&r.to_template, &caps);
         let new_args = if let Some(m) = &r.map {
             if let Some(mapped) = apply_map(msg.args.first(), m) {
                 let mut a = msg.args.clone();
-                if !a.is_empty() { a[0] = mapped; }
+                if !a.is_empty() {
+                    a[0] = mapped;
+                }
                 a
-            } else { msg.args.clone() }
-        } else { msg.args.clone() };
-        let new_msg = OscMessage { addr: new_addr.clone(), args: new_args };
+            } else {
+                msg.args.clone()
+            }
+        } else {
+            msg.args.clone()
+        };
+        let new_msg = OscMessage {
+            addr: new_addr.clone(),
+            args: new_args,
+        };
         eprintln!("  [route] {} -> {}", msg.addr, new_addr);
         ROUTE_DEPTH.with(|c| c.set(depth + 1));
-        let hit = dispatch_into_owner(new_msg.clone(), devices, prefix_map, send_osc, reply_to, internal_from());
+        let hit = dispatch_into_owner(
+            new_msg.clone(),
+            devices,
+            prefix_map,
+            send_osc,
+            reply_to,
+            internal_from(),
+        );
         chain.push(new_addr.clone());
-        follow_links(&new_msg, routes, devices, prefix_map, send_osc, reply_to, chain);
+        follow_links(
+            &new_msg, routes, devices, prefix_map, send_osc, reply_to, chain,
+        );
         chain.pop();
         ROUTE_DEPTH.with(|c| c.set(depth));
         if !hit {
@@ -285,10 +318,8 @@ pub struct DeviceConfig {
 impl OrchestratorConfig {
     pub fn load<P: AsRef<Path>>(path: P) -> Result<Self> {
         let p = path.as_ref();
-        let txt = fs::read_to_string(p)
-            .with_context(|| format!("reading {}", p.display()))?;
-        let cfg: Self = toml::from_str(&txt)
-            .with_context(|| format!("parsing {}", p.display()))?;
+        let txt = fs::read_to_string(p).with_context(|| format!("reading {}", p.display()))?;
+        let cfg: Self = toml::from_str(&txt).with_context(|| format!("parsing {}", p.display()))?;
         Ok(cfg)
     }
 }
@@ -313,7 +344,9 @@ impl LoadedDevice {
             LoadedDevice::Osc(h) => &h.device,
         }
     }
-    fn osc_prefix(&self) -> &str { &self.device().device.osc_prefix }
+    fn osc_prefix(&self) -> &str {
+        &self.device().device.osc_prefix
+    }
 }
 
 /// Deferred MIDI-IN attachment — collected during the load pass, wired up
@@ -339,23 +372,38 @@ impl Orchestrator {
         let cfg = OrchestratorConfig::load(config_path)?;
 
         // Parse OSC clients
-        let client_addrs: Vec<SocketAddr> = cfg.osc.clients.iter()
-            .map(|s| s.parse::<SocketAddr>()
-                .with_context(|| format!("parse osc.clients entry {s}")))
+        let client_addrs: Vec<SocketAddr> = cfg
+            .osc
+            .clients
+            .iter()
+            .map(|s| {
+                s.parse::<SocketAddr>()
+                    .with_context(|| format!("parse osc.clients entry {s}"))
+            })
             .collect::<Result<Vec<_>>>()?;
 
         // raw_send: broadcast to OSC clients only (no routing) — UDP and WS.
-        let ws_clients = cfg.osc.ws_bind.as_ref().map(|_| crate::ws::WsClients::new());
+        let ws_clients = cfg
+            .osc
+            .ws_bind
+            .as_ref()
+            .map(|_| crate::ws::WsClients::new());
         let osc_sock = Arc::new(UdpSocket::bind("0.0.0.0:0")?);
         let clients = client_addrs.clone();
         let sock_cb = osc_sock.clone();
         let ws_cb = ws_clients.clone();
         let raw_send: SendOsc = Arc::new(move |msg| {
             let ws_active = ws_cb.as_ref().is_some_and(|w| w.has_clients());
-            if clients.is_empty() && !ws_active { return; }
+            if clients.is_empty() && !ws_active {
+                return;
+            }
             if let Ok(bytes) = rosc::encoder::encode(&OscPacket::Message(msg)) {
-                for tgt in &clients { let _ = sock_cb.send_to(&bytes, tgt); }
-                if let Some(w) = &ws_cb { w.broadcast(&bytes); }
+                for tgt in &clients {
+                    let _ = sock_cb.send_to(&bytes, tgt);
+                }
+                if let Some(w) = &ws_cb {
+                    w.broadcast(&bytes);
+                }
             }
         });
 
@@ -372,47 +420,72 @@ impl Orchestrator {
                 }
                 dev.device.osc_prefix = pfx.clone();
             }
-            let is_osc = dev.device.transport.as_ref()
-                .map(|t| t.kind) == Some(osd::TransportKind::Osc);
+            let is_osc =
+                dev.device.transport.as_ref().map(|t| t.kind) == Some(osd::TransportKind::Osc);
 
             if is_osc {
                 // Software (OSC-transport) device. Apply optional host /
                 // port / reply_port overrides from bridge.toml before build.
                 if let Some(t) = dev.device.transport.as_mut() {
-                    if let Some(h) = &dc.host { t.host = Some(h.clone()); }
-                    if let Some(p) = dc.port { t.port = Some(i64::from(p)); }
-                    if let Some(rp) = dc.reply_port { t.reply_port = Some(i64::from(rp)); }
+                    if let Some(h) = &dc.host {
+                        t.host = Some(h.clone());
+                    }
+                    if let Some(p) = dc.port {
+                        t.port = Some(i64::from(p));
+                    }
+                    if let Some(rp) = dc.reply_port {
+                        t.reply_port = Some(i64::from(rp));
+                    }
                 }
-                let transport_reply_port = dev.device.transport.as_ref()
+                let transport_reply_port = dev
+                    .device
+                    .transport
+                    .as_ref()
                     .and_then(|t| t.reply_port)
                     .and_then(|p| u16::try_from(p).ok());
                 let handle = OscDeviceHandle::build(dev)
                     .with_context(|| format!("loading OSC device {}", dc.spec.display()))?;
-                eprintln!("  + {} → OSC {}", handle.device.device.osc_prefix, handle.target_addr);
+                eprintln!(
+                    "  + {} → OSC {}",
+                    handle.device.device.osc_prefix, handle.target_addr
+                );
                 let idx = devices.len();
                 if let Some(rp) = transport_reply_port {
-                    pending_osc_reply.push(PendingOscReply { device_idx: idx, reply_port: rp });
+                    pending_osc_reply.push(PendingOscReply {
+                        device_idx: idx,
+                        reply_port: rp,
+                    });
                 }
                 devices.push(LoadedDevice::Osc(handle));
             } else {
                 // Hardware (MIDI/SysEx) device — needs a MIDI OUT port.
-                let midi_out_port = dc.midi_out_port.ok_or_else(|| anyhow!(
-                    "{}: hardware device requires midi_out_port in bridge.toml",
-                    dev.device.name))?;
+                let midi_out_port = dc.midi_out_port.ok_or_else(|| {
+                    anyhow!(
+                        "{}: hardware device requires midi_out_port in bridge.toml",
+                        dev.device.name
+                    )
+                })?;
                 let output = MidiOutput::new("osc-bridge-out")?;
                 let ports = output.ports();
-                let port = ports.get(midi_out_port)
-                    .ok_or_else(|| anyhow!("{}: no MIDI out at idx {}", dev.device.name, midi_out_port))?
+                let port = ports
+                    .get(midi_out_port)
+                    .ok_or_else(|| {
+                        anyhow!("{}: no MIDI out at idx {}", dev.device.name, midi_out_port)
+                    })?
                     .clone();
                 let name = output.port_name(&port).unwrap_or_else(|_| "?".into());
-                let out_conn = output.connect(&port, "osc-bridge-out-conn")
+                let out_conn = output
+                    .connect(&port, "osc-bridge-out-conn")
                     .map_err(|e| anyhow!("midi out for {}: {e}", dev.device.name))?;
                 let (tx, rx) = bounded::<Paced>(1024);
                 let rate = u32::try_from(dev.device.rate_limit_hz.unwrap_or(0)).unwrap_or(0);
                 let fault_send = raw_send.clone();
                 crate::runtime::spawn_out_queue(out_conn, rx, rate, fault_send);
 
-                eprintln!("  + {} → out[{midi_out_port}] {name}", dev.device.osc_prefix);
+                eprintln!(
+                    "  + {} → out[{midi_out_port}] {name}",
+                    dev.device.osc_prefix
+                );
                 let idx = devices.len();
                 if let Some(in_idx) = dc.midi_in_port {
                     pending_midi_in.push(PendingMidiIn {
@@ -422,7 +495,10 @@ impl Orchestrator {
                     });
                 }
                 let dispatch = DeviceDispatch::build(dev, tx);
-                devices.push(LoadedDevice::Midi(MidiLoaded { dispatch, _midi_out_name: name }));
+                devices.push(LoadedDevice::Midi(MidiLoaded {
+                    dispatch,
+                    _midi_out_name: name,
+                }));
             }
         }
 
@@ -430,20 +506,33 @@ impl Orchestrator {
         let mut prefix_map: HashMap<String, usize> = HashMap::new();
         for (i, d) in devices.iter().enumerate() {
             if prefix_map.insert(d.osc_prefix().to_string(), i).is_some() {
-                bail!("duplicate osc_prefix {} — override it in bridge.toml", d.osc_prefix());
+                bail!(
+                    "duplicate osc_prefix {} — override it in bridge.toml",
+                    d.osc_prefix()
+                );
             }
         }
 
         // The table of links: the file's links, changed afterwards by the control addresses.
         if cfg.routes.len() > MAX_LINKS {
-            bail!("{} links declared, the table holds at most {MAX_LINKS}", cfg.routes.len());
+            bail!(
+                "{} links declared, the table holds at most {MAX_LINKS}",
+                cfg.routes.len()
+            );
         }
         let links = Arc::new(Links::new(&cfg.routes, &devices));
         if !cfg.routes.is_empty() {
             eprintln!("Routes: {} declared", cfg.routes.len());
             for r in &cfg.routes {
-                eprintln!("  {} -> {}{}", r.from, r.to,
-                    r.map.as_ref().map(|m| format!(" [map {:?} -> {:?}]", m.from, m.to)).unwrap_or_default());
+                eprintln!(
+                    "  {} -> {}{}",
+                    r.from,
+                    r.to,
+                    r.map
+                        .as_ref()
+                        .map(|m| format!(" [map {:?} -> {:?}]", m.from, m.to))
+                        .unwrap_or_default()
+                );
             }
         }
 
@@ -467,7 +556,14 @@ impl Orchestrator {
             Arc::new(move |msg: OscMessage| {
                 raw(msg.clone());
                 if let Some(self_send) = holder.get() {
-                    apply_routes(&msg, &links.table.snapshot(), &devices, &prefix_map, self_send, &nobody);
+                    apply_routes(
+                        &msg,
+                        &links.table.snapshot(),
+                        &devices,
+                        &prefix_map,
+                        self_send,
+                        &nobody,
+                    );
                 }
             })
         };
@@ -489,7 +585,12 @@ impl Orchestrator {
                     orch_dispatch(pkt, &devices, &prefix_map, &links, &send, &reply_to, from);
                 })
             };
-            let local = crate::ws::serve(bind, wsc.clone(), dispatch_cb, cfg.osc.ws_allow_origins.clone())?;
+            let local = crate::ws::serve(
+                bind,
+                wsc.clone(),
+                dispatch_cb,
+                cfg.osc.ws_allow_origins.clone(),
+            )?;
             eprintln!("WS IN    {local}");
             ws_local = Some(local);
         }
@@ -501,7 +602,8 @@ impl Orchestrator {
             let mut input = MidiInput::new("osc-bridge-in")?;
             input.ignore(Ignore::None);
             let in_ports = input.ports();
-            let in_port = in_ports.get(p.in_port)
+            let in_port = in_ports
+                .get(p.in_port)
                 .ok_or_else(|| anyhow!("{}: no MIDI in at idx {}", p.port_label, p.in_port))?
                 .clone();
             // Reuse the device's own dispatch state (Arc<Device> + scripts +
@@ -515,22 +617,24 @@ impl Orchestrator {
                 LoadedDevice::Osc(_) => unreachable!("pending_midi_in only built for MIDI devices"),
             };
             let send_cb = routed_send.clone();
-            let conn = input.connect(
-                &in_port,
-                &format!("osc-bridge-in-{}", p.port_label),
-                move |_, msg, _| {
-                    handle_midi_in(msg, &dev_cb, &send_cb, &routes_cb, &scripts_cb);
-                },
-                (),
-            ).map_err(|e| anyhow!("midi in for {}: {e}", p.port_label))?;
+            let conn = input
+                .connect(
+                    &in_port,
+                    &format!("osc-bridge-in-{}", p.port_label),
+                    move |_, msg, _| {
+                        handle_midi_in(msg, &dev_cb, &send_cb, &routes_cb, &scripts_cb);
+                    },
+                    (),
+                )
+                .map_err(|e| anyhow!("midi in for {}: {e}", p.port_label))?;
             keepalive.push(conn);
         }
 
         // --- Deferred wiring: OSC reply listeners for software devices ---
         for p in &pending_osc_reply {
             let bind = format!("0.0.0.0:{}", p.reply_port);
-            let reply_sock = UdpSocket::bind(&bind)
-                .with_context(|| format!("bind OSC reply socket {bind}"))?;
+            let reply_sock =
+                UdpSocket::bind(&bind).with_context(|| format!("bind OSC reply socket {bind}"))?;
             let dev_cb = devices[p.device_idx].device().clone();
             let dev_cb = Arc::new(dev_cb);
             let send_cb = routed_send.clone();
@@ -538,13 +642,23 @@ impl Orchestrator {
             std::thread::spawn(move || run_osc_reply_loop(reply_sock, dev_cb, send_cb));
         }
 
+        for d in devices.iter() {
+            for line in crate::device::not_played_lines(d.device()) {
+                eprintln!("{line}");
+            }
+        }
+
         // --- Fire startup subscriptions for software devices ---
         let empty: HashMap<String, rosc::OscType> = HashMap::new();
         for d in devices.iter() {
             if let LoadedDevice::Osc(h) = d {
                 for sub in h.device.subscriptions.iter().flatten() {
-                    if sub.on.is_some_and(|on| on != osd::SubscriptionOn::Startup) { continue; }
-                    if let Some(out_msg) = build_forward_msg(&sub.forward, &empty) {
+                    if sub.on.is_some_and(|on| on != osd::SubscriptionOn::Startup) {
+                        continue;
+                    }
+                    if let Some(out_msg) = sent_message(sub.forward.as_ref(), sub.ways.as_deref())
+                        .and_then(|f| build_forward_msg(&f, &empty))
+                    {
                         send_osc_to_target(&h.target_sock, h.target_addr, &out_msg);
                         eprintln!("  OSC SUB  {} -> {}", out_msg.addr, h.target_addr);
                     }
@@ -553,19 +667,28 @@ impl Orchestrator {
         }
 
         // Inbound OSC socket
-        let sock = UdpSocket::bind(&cfg.osc.bind)
-            .with_context(|| format!("bind {}", cfg.osc.bind))?;
+        let sock =
+            UdpSocket::bind(&cfg.osc.bind).with_context(|| format!("bind {}", cfg.osc.bind))?;
         let udp_reply: ReplyTo = udp_reply_to(sock.try_clone()?, client_addrs.clone());
         let served: Vec<Device> = devices.iter().map(|d| d.device().clone()).collect();
         crate::runtime::serve_oscquery(&cfg.osc.oscquery_bind, &served, &sock, ws_local)?;
-        eprintln!("Orchestrator ready. {} device(s) on {}", devices.len(), cfg.osc.bind);
-        for c in &client_addrs { eprintln!("OSC OUT  {c}"); }
+        eprintln!(
+            "Orchestrator ready. {} device(s) on {}",
+            devices.len(),
+            cfg.osc.bind
+        );
+        for c in &client_addrs {
+            eprintln!("OSC OUT  {c}");
+        }
 
         let mut buf = [0u8; 65536];
         loop {
             let (n, from) = match sock.recv_from(&mut buf) {
                 Ok(p) => p,
-                Err(e) => { eprintln!("recv: {e}"); continue; }
+                Err(e) => {
+                    eprintln!("recv: {e}");
+                    continue;
+                }
             };
             match rosc::decoder::decode_udp(&buf[..n]) {
                 Ok((_, pkt)) => {
@@ -576,7 +699,9 @@ impl Orchestrator {
                         if let Some(replies) = links.control(m) {
                             for r in replies {
                                 if !client_addrs.contains(&from) {
-                                    if let Ok(bytes) = rosc::encoder::encode(&OscPacket::Message(r.clone())) {
+                                    if let Ok(bytes) =
+                                        rosc::encoder::encode(&OscPacket::Message(r.clone()))
+                                    {
                                         let _ = sock.send_to(&bytes, from);
                                     }
                                 }
@@ -586,10 +711,19 @@ impl Orchestrator {
                         }
                     }
                     if matches!(&pkt, OscPacket::Message(m) if m.addr.starts_with("/bridge/")) {
-                        let devs: Vec<Device> = devices.iter().map(|d| d.device().clone()).collect();
+                        let devs: Vec<Device> =
+                            devices.iter().map(|d| d.device().clone()).collect();
                         answer_query(&sock, &pkt, from, &devs, &client_addrs);
                     }
-                    orch_dispatch(pkt, &devices, &prefix_map, &links, &routed_send, &udp_reply, from)
+                    orch_dispatch(
+                        pkt,
+                        &devices,
+                        &prefix_map,
+                        &links,
+                        &routed_send,
+                        &udp_reply,
+                        from,
+                    )
                 }
                 Err(e) => eprintln!("OSC decode err: {e}"),
             }
@@ -653,10 +787,13 @@ fn orch_handle(
     if !dispatch_into_owner(msg.clone(), devices, prefix_map, send_osc, reply_to, from) {
         // No device owns this address: a link may still follow it; else, outside
         // /bridge/ (which other paths handle), the sender is told, as a single device does.
-        let followed = routes.iter().any(|r| match_osc_path(&r.from_parts, &msg.addr).is_some());
+        let followed = routes
+            .iter()
+            .any(|r| match_osc_path(&r.from_parts, &msg.addr).is_some());
         if !followed {
             if !msg.addr.starts_with("/bridge/") {
-                crate::runtime::Answer::new(send_osc, reply_to, from).fault(&msg.addr, "unknown address");
+                crate::runtime::Answer::new(send_osc, reply_to, from)
+                    .fault(&msg.addr, "unknown address");
             }
             return;
         }
@@ -682,7 +819,10 @@ pub struct BenchPath {
 
 impl BenchPath {
     /// Load each device on its emission queue and build the table from `links`.
-    pub fn new(devices: Vec<(Device, crossbeam_channel::Sender<Paced>)>, links: &[RouteRule]) -> Self {
+    pub fn new(
+        devices: Vec<(Device, crossbeam_channel::Sender<Paced>)>,
+        links: &[RouteRule],
+    ) -> Self {
         let devices: Vec<LoadedDevice> = devices
             .into_iter()
             .map(|(dev, tx)| {
@@ -698,12 +838,24 @@ impl BenchPath {
             .map(|(i, d)| (d.osc_prefix().to_string(), i))
             .collect();
         let links = Links::new(links, &devices);
-        Self { devices, prefix_map, links }
+        Self {
+            devices,
+            prefix_map,
+            links,
+        }
     }
 
     /// Follow one message through the orchestrator; replies go to `send_osc`.
     pub fn dispatch(&self, msg: OscMessage, send_osc: &SendOsc, reply_to: &ReplyTo) {
-        orch_handle(msg, &self.devices, &self.prefix_map, &self.links, send_osc, reply_to, internal_from());
+        orch_handle(
+            msg,
+            &self.devices,
+            &self.prefix_map,
+            &self.links,
+            send_osc,
+            reply_to,
+            internal_from(),
+        );
     }
 }
 

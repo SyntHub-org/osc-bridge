@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 
 use crate::args;
 use crate::device::{
-    address_text, attached_docs, full_osc_path, prefixed, sendable_way, under_prefix,
+    address_text, attached_docs, emitted, full_osc_path, osc_arg_played, prefixed, sendable_way,
+    sent_message, under_prefix,
 };
 use crate::frame::{self, Bindings, Value};
 use crate::midi_codec;
@@ -259,6 +260,7 @@ pub type ScriptCell = Arc<OnceLock<Mutex<ScriptEngine>>>;
 
 /// One start-up line per fault the loaded driver carries: the driver, the field, the cause.
 pub fn fault_lines(dev: &Device) -> Vec<String> {
+    let not_played = crate::device::not_played_lines(dev);
     crate::device::faults(dev)
         .into_iter()
         .map(|f| {
@@ -267,6 +269,7 @@ pub fn fault_lines(dev: &Device) -> Vec<String> {
                 f.device, f.field, f.cause
             )
         })
+        .chain(not_played)
         .collect()
 }
 
@@ -384,6 +387,12 @@ pub fn trigger_note_on(dev: &Device, msg: &OscMessage) -> Option<Result<Vec<u8>,
         .iter()
         .find(|t| full_osc_path(dev, &t.osc) == msg.addr)?;
     let note_on = || -> Result<Vec<u8>, String> {
+        if t.held_in.is_some() {
+            return Err(format!(
+                "{} holds in some contexts (`in`): it is not played",
+                t.sound
+            ));
+        }
         let velocity = match msg.args.first() {
             // A boolean is no velocity: only a number is read here.
             Some(a) => args::number(a, [1, 127], "velocity")?,
@@ -860,7 +869,7 @@ fn run_reply_script(
     let Some(code) = &rp.script else {
         return true;
     };
-    let emit = address_text(&rp.emit_osc);
+    let emit = emitted(rp).map_or_else(String::new, |(a, _)| address_text(&a));
     let Some(m) = cell.get() else {
         ans.fault(&emit, "reply script skipped: script engine unavailable");
         return true;
@@ -1195,12 +1204,26 @@ pub fn handle_midi_in(
                 {
                     return;
                 }
-                let m = emit_reply_osc(
-                    &rp.emit_osc,
-                    rp.emit_args.as_deref(),
-                    &dev.device.osc_prefix,
-                    &bindings,
-                );
+                let m = match (&rp.emit, &rp.emit_osc) {
+                    (None, Some(address)) => emit_reply_osc(
+                        address,
+                        rp.emit_args.as_deref(),
+                        &dev.device.osc_prefix,
+                        &bindings,
+                    ),
+                    // An `emit` (0.8) says every argument, constants included.
+                    _ => {
+                        let Some((address, args)) = emitted(rp) else {
+                            return;
+                        };
+                        emit_osc_reply_typed(
+                            &address,
+                            Some(&args),
+                            &dev.device.osc_prefix,
+                            &numbers(&bindings),
+                        )
+                    }
+                };
                 record_received_value(scripts, dev, &m);
                 emit(m);
                 return;
@@ -1258,6 +1281,23 @@ fn match_reply(msg: &[u8], dev: &Device, pattern: &[osd::FrameToken]) -> Option<
         }
     }
     Some(b)
+}
+
+/// The numbers a SysEx reply captured, as OSC values.
+fn numbers(bindings: &Bindings) -> HashMap<String, OscType> {
+    bindings
+        .0
+        .iter()
+        .filter_map(|(name, v)| {
+            let n = match v {
+                Value::U7(n) => i32::from(*n),
+                Value::U14(n) => i32::from(*n),
+                Value::S32(n) => *n,
+                Value::Bytes(_) => return None,
+            };
+            Some((name.clone(), OscType::Int(n)))
+        })
+        .collect()
 }
 
 fn emit_reply_osc(
@@ -1767,15 +1807,19 @@ fn handle_message(
         let sent = || -> Result<Vec<Vec<u8>>, String> {
             let v = msg.args.first().ok_or("this address needs a value")?;
             let way = sendable_way(&entry.ways, &CONTROL_KINDS).map_err(|e| e.to_string())?;
-            let val = entry_value(
-                scripts,
-                entry.transform.as_ref(),
-                v,
-                entry.reference_scale(),
-                &msg.addr,
-                ans,
-            )?;
-            control_messages(way, *default_ch, entry.in_way(val, way), &msg.args)
+            let scale = match entry.reference_scale() {
+                Some(scale) => scale,
+                // `osd` says why the scale is unknown.
+                None => {
+                    return Err(entry
+                        .in_way(0, way)
+                        .err()
+                        .map_or_else(|| "no known scale".into(), |e| e.to_string()))
+                }
+            };
+            let val = entry_value(scripts, entry.transform.as_ref(), v, scale, &msg.addr, ans)?;
+            let carried = entry.in_way(val, way).map_err(|e| e.to_string())?;
+            control_messages(way, *default_ch, carried, &msg.args)
         };
         match sent() {
             Ok(frames) => {
@@ -1798,19 +1842,17 @@ fn handle_message(
             Ok(way) => way,
             Err(e) => return ans.fault(&msg.addr, e),
         };
+        let Some(scale) = entry.reference_scale() else {
+            return ans.fault(&msg.addr, "no known scale");
+        };
         // A transform takes the number received; the scale judges what it gives.
         let v = match &entry.transform {
-            Some(_) => match entry_value(
-                scripts,
-                entry.transform.as_ref(),
-                v,
-                entry.reference_scale(),
-                &msg.addr,
-                ans,
-            ) {
-                Ok(t) => OscType::Long(t),
-                Err(e) => return ans.fault(&msg.addr, e),
-            },
+            Some(_) => {
+                match entry_value(scripts, entry.transform.as_ref(), v, scale, &msg.addr, ans) {
+                    Ok(t) => OscType::Long(t),
+                    Err(e) => return ans.fault(&msg.addr, e),
+                }
+            }
             None => v.clone(),
         };
         match frame::bindings_for_param_set(pt, entry, way, &v) {
@@ -2140,7 +2182,9 @@ fn control_messages(
     };
     let ch = ch & 0x0F;
     let status = 0xB0 | ch;
-    let [min, max] = way.scale();
+    let [min, max] = way
+        .scale()
+        .ok_or("the width of this way is unknown: it is not sent")?;
     let signed = min < 0;
     if signed && matches!(way.ctrl_type.as_str(), "pBend" | "chPress") {
         return Err(format!(
@@ -2157,7 +2201,7 @@ fn control_messages(
         "pBend" => true,
         "chPress" => false,
         "cc" => numbers.len() == 2,
-        _ => way.value_bits == Some(14),
+        _ => way.value_bits == Some(osd::ValueBits::Fourteen),
     };
     let bits: u8 = if wide { 14 } else { 7 };
     let held = if signed {
@@ -2299,7 +2343,12 @@ fn bind_osc(opts: RuntimeOptions) -> Result<BoundRuntime> {
         let send_osc_cb = send_osc.clone();
         eprintln!("OSC REPLY {bind}");
         std::thread::spawn(move || run_osc_reply_loop(reply_sock, dev_cb, send_osc_cb));
-    } else if dev.replies.iter().flatten().any(|r| r.match_osc.is_some()) {
+    } else if dev
+        .replies
+        .iter()
+        .flatten()
+        .any(|r| r.match_osc.is_some() || r.ways.is_some())
+    {
         eprintln!(
             "WARN: device declares OSC replies but no transport.reply_port — they will never fire"
         );
@@ -2311,13 +2360,18 @@ fn bind_osc(opts: RuntimeOptions) -> Result<BoundRuntime> {
         if sub.on.is_some_and(|on| on != osd::SubscriptionOn::Startup) {
             continue;
         }
-        if let Some(out_msg) = build_forward_msg(&sub.forward, &empty_bindings) {
+        if let Some(out_msg) = sent_message(sub.forward.as_ref(), sub.ways.as_deref())
+            .and_then(|f| build_forward_msg(&f, &empty_bindings))
+        {
             send_osc_to_target(&target_sock, target_addr, &out_msg);
             eprintln!("OSC SUB  {} -> {target_addr}", out_msg.addr);
         }
     }
 
     eprintln!("Device:  {}", dev.device.name);
+    for line in crate::device::not_played_lines(&dev) {
+        eprintln!("{line}");
+    }
     eprintln!("OSC TGT  {target_addr}");
     eprintln!("OSC IN   {}", opts.osc_bind);
     for c in &opts.osc_clients {
@@ -2477,8 +2531,11 @@ pub fn handle_osc_message(
     for handler in cmds {
         if let Some(caps) = match_osc_path(&handler.pattern_parts, &msg.addr) {
             let cmd = &handler.cmd;
-            let Some(forward) = &cmd.forward else {
-                ans.fault(&msg.addr, "command matched but has no `forward` block");
+            let Some(forward) = sent_message(cmd.forward.as_ref(), cmd.ways.as_deref()) else {
+                ans.fault(
+                    &msg.addr,
+                    "command matched but has no `forward` block nor `ways` to send",
+                );
                 return;
             };
             if let Err(e) = judge_forward(cmd, &caps, &msg.args) {
@@ -2486,7 +2543,7 @@ pub fn handle_osc_message(
                 return;
             }
             let bindings = build_forward_bindings(cmd, &caps, &msg.args);
-            if let Some(out_msg) = build_forward_msg(forward, &bindings) {
+            if let Some(out_msg) = build_forward_msg(&forward, &bindings) {
                 send_osc_to_target(target_sock, target, &out_msg);
                 eprintln!(
                     "  [{from}] {} -> {} {:?}",
@@ -2524,6 +2581,8 @@ fn judge_forward(
         let width = match spec.ty {
             ArgType::U7 => [0, 127],
             ArgType::U14 => [0, 16383],
+            ArgType::S7 => [-64, 63],
+            ArgType::S14 => [-8192, 8191],
             ArgType::Bool => [0, 1],
             ArgType::Int | ArgType::S32 | ArgType::Float => [i32::MIN.into(), i32::MAX.into()],
             _ => continue,
@@ -2683,7 +2742,9 @@ fn osc_to_string(v: &OscType) -> String {
 fn coerce_str_to_osc(s: &str, ty: osd::ArgType) -> Option<OscType> {
     use osd::ArgType;
     match ty {
-        ArgType::Int | ArgType::U7 | ArgType::U14 => s.parse::<i32>().ok().map(OscType::Int),
+        ArgType::Int | ArgType::U7 | ArgType::U14 | ArgType::S7 | ArgType::S14 => {
+            s.parse::<i32>().ok().map(OscType::Int)
+        }
         ArgType::Float => s.parse::<f32>().ok().map(OscType::Float),
         ArgType::Bool => match s {
             "0" | "false" => Some(OscType::Bool(false)),
@@ -2797,48 +2858,18 @@ fn handle_osc_reply_packet(pkt: OscPacket, dev: &Device, send_osc: &SendOsc) {
                 return;
             }
             for r in dev.replies.iter().flatten() {
-                let Some(match_addr) = r.match_osc.as_ref().map(address_text) else {
+                let Some(typed) = recognised(r, &m) else {
                     continue;
                 };
-                let parts = parse_osc_tpl(&match_addr);
-                let Some(mut caps) = match_osc_path(&parts, &m.addr) else {
+                let Some((address, args)) = emitted(r) else {
                     continue;
                 };
-                let match_args = r.match_args.as_deref().unwrap_or_default();
-                if m.args.len() < match_args.len() {
-                    continue;
-                }
-                let mut typed: HashMap<String, OscType> = HashMap::new();
-                let mut ok = true;
-                for (i, ap) in match_args.iter().enumerate() {
-                    let Some(ty) = match_arg_type(&ap.ty) else {
-                        ok = false;
-                        break;
-                    };
-                    let v = coerce_osc_to_type(&m.args[i], ty);
-                    caps.insert(ap.name.clone(), osc_to_string(&v));
-                    typed.insert(ap.name.clone(), v);
-                    if !osc_type_matches(&m.args[i], ty) {
-                        ok = false;
-                        break;
-                    }
-                }
-                if !ok {
-                    continue;
-                }
-                // Also expose path captures as typed bindings (best-effort: as strings).
-                for (k, v) in &caps {
-                    typed
-                        .entry(k.clone())
-                        .or_insert_with(|| OscType::String(v.clone()));
-                }
-                let out_msg = emit_osc_reply_typed(
-                    &r.emit_osc,
-                    r.emit_args.as_deref(),
+                send_osc(emit_osc_reply_typed(
+                    &address,
+                    Some(&args),
                     &dev.device.osc_prefix,
                     &typed,
-                );
-                send_osc(out_msg);
+                ));
                 return;
             }
         }
@@ -2848,6 +2879,91 @@ fn handle_osc_reply_packet(pkt: OscPacket, dev: &Device, send_osc: &SendOsc) {
             }
         }
     }
+}
+
+/// What the reply `r` reads in `m`, typed, when `m` is one it recognises: its
+/// `match_osc` and `match_args`, else one of its `ways` (0.8).
+fn recognised(r: &osd::Reply, m: &OscMessage) -> Option<HashMap<String, OscType>> {
+    if let Some(address) = &r.match_osc {
+        let args = r
+            .match_args
+            .iter()
+            .flatten()
+            .map(|a| Some(ReplyArg::Named(&a.name, match_arg_type(&a.ty)?)))
+            .collect::<Option<Vec<_>>>()?;
+        return read_reply(address, &args, m);
+    }
+    r.ways.iter().flatten().find_map(|way| {
+        let args = way
+            .args
+            .iter()
+            .map(|a| {
+                if !osc_arg_played(a) {
+                    return None;
+                }
+                let ty = match a.ty {
+                    osd::OscType::Int32 => osd::ArgType::Int,
+                    osd::OscType::Float32 => osd::ArgType::Float,
+                    osd::OscType::Bool => osd::ArgType::Bool,
+                    _ => osd::ArgType::String,
+                };
+                match &a.value {
+                    osd::OscValue::Name(n) => Some(ReplyArg::Named(n, ty)),
+                    osd::OscValue::Const(v) => Some(ReplyArg::Constant(v, ty)),
+                    osd::OscValue::ControlValue => None,
+                }
+            })
+            .collect::<Option<Vec<_>>>()?;
+        read_reply(&way.path, &args, m)
+    })
+}
+
+/// An argument a reply expects: one it names, or a constant.
+enum ReplyArg<'a> {
+    Named(&'a str, osd::ArgType),
+    Constant(&'a serde_json::Value, osd::ArgType),
+}
+
+/// The captures of `address` and the arguments of `expected` read in `m`.
+fn read_reply(
+    address: &Address,
+    expected: &[ReplyArg],
+    m: &OscMessage,
+) -> Option<HashMap<String, OscType>> {
+    let caps = match_osc_path(&parse_osc_tpl(&address_text(address)), &m.addr)?;
+    if m.args.len() < expected.len() {
+        return None;
+    }
+    let mut typed = HashMap::new();
+    for (arg, expected) in m.args.iter().zip(expected) {
+        let (ReplyArg::Named(_, ty) | ReplyArg::Constant(_, ty)) = expected;
+        if !osc_type_matches(arg, *ty) {
+            return None;
+        }
+        let value = coerce_osc_to_type(arg, *ty);
+        match expected {
+            ReplyArg::Named(name, _) => {
+                typed.insert(name.to_string(), value);
+            }
+            ReplyArg::Constant(constant, _) => {
+                let same = match &value {
+                    OscType::Int(i) => constant.as_i64() == Some(i64::from(*i)),
+                    OscType::Float(f) => constant.as_f64().map(|c| c as f32) == Some(*f),
+                    OscType::Bool(b) => constant.as_bool() == Some(*b),
+                    OscType::String(s) => constant.as_str() == Some(s),
+                    _ => false,
+                };
+                if !same {
+                    return None;
+                }
+            }
+        }
+    }
+    // The captures of the address are bound too, as strings.
+    for (k, v) in caps {
+        typed.entry(k).or_insert(OscType::String(v));
+    }
+    Some(typed)
 }
 
 fn osc_type_matches(v: &OscType, ty: osd::ArgType) -> bool {
