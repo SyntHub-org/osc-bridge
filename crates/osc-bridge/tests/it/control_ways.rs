@@ -527,41 +527,129 @@ fn a_value_that_does_not_fit_the_width_of_the_way_is_refused_never_cut() {
     );
 }
 
+// ---- a signed range: two's complement ----------------------------------------
+
 #[test]
-fn a_way_whose_range_has_a_negative_minimum_sends_nothing_and_says_the_driver_gives_no_coding_for_it(
-) {
-    let signed = |mut way: Value| {
-        way["range"] = json!([-64, 63]);
-        way
-    };
-    let current = controls(json!([
-        { "osc": "/cc", "ways": [signed(cc(json!([10])))] },
-        { "osc": "/two_cc", "ways": [signed(two_cc(9, [0, 1]))] },
-        { "osc": "/nrpn", "ways": [nrpn(3, 1, 14, [-64, 63])] },
-        { "osc": "/rpn", "ways": [rpn(1, 7, [-64, 63])] },
-        { "osc": "/other", "ways": [cc(json!([11]))] }
+fn a_cc_nrpn_or_rpn_of_a_signed_range_sends_its_values_in_twos_complement_on_its_width() {
+    let d = controls(json!([
+        { "osc": "/cc", "ways": [with(cc(json!([10])), "range", json!([-64, 63]))] },
+        { "osc": "/two_cc", "ways": [two_cc(9, [-8192, 8191])] },
+        { "osc": "/nrpn", "ways": [nrpn(3, 1, 14, [-3600, 3600])] },
+        { "osc": "/nrpn/seven", "ways": [nrpn(3, 2, 7, [-64, 63])] },
+        { "osc": "/nrpn/narrow", "ways": [nrpn(3, 3, 14, [-64, 63])] },
+        { "osc": "/rpn", "ways": [rpn(1, 14, [-3600, 3600])] },
+        { "osc": "/rpn/seven", "ways": [rpn(2, 7, [-64, 63])] }
     ]));
-    let earlier = controls05(json!([
-        { "osc": "/cc", "cc": 10, "range": [-64, 63] },
-        { "osc": "/two_cc", "cc": 9, "cc_lsb": 41, "range": [-64, 63] },
-        { "osc": "/nrpn", "nrpn_msb": 3, "nrpn_lsb": 1, "range": [-64, 63] },
-        { "osc": "/rpn", "rpn_msb": 0, "rpn_lsb": 1, "range": [-64, 63] },
-        { "osc": "/other", "cc": 11 }
-    ]));
-    for d in [current, earlier] {
-        for address in ["/box/cc", "/box/two_cc", "/box/nrpn", "/box/rpn"] {
-            for value in [-64, 0, 63] {
-                let reason = refused(&d, address, &[value]);
-                assert!(
-                    reason.contains("range") && reason.contains("cod"),
-                    "{address} {value}: {reason}"
-                );
-            }
-        }
+    for (value, byte) in [(-64, 64), (-1, 127), (0, 0), (63, 63)] {
         assert_eq!(
-            sent(&d, "/box/other", &[5]),
-            [vec![0xB0, 11, 5]],
-            "the other controls still work"
+            sent(&d, "/box/cc", &[value]),
+            [vec![0xB0, 10, byte]],
+            "{value}"
+        );
+    }
+    assert_eq!(
+        sent(&d, "/box/two_cc", &[-3600]),
+        [vec![0xB0, 9, 99], vec![0xB0, 41, 112]]
+    );
+    assert_eq!(sent(&d, "/box/nrpn", &[-3600]), entry(3, 1, 99, Some(112)));
+    assert_eq!(sent(&d, "/box/nrpn", &[3600]), entry(3, 1, 28, Some(16)));
+    assert_eq!(sent(&d, "/box/nrpn/seven", &[-1]), entry(3, 2, 127, None));
+    assert_eq!(
+        sent(&d, "/box/nrpn/narrow", &[-1]),
+        entry(3, 3, 127, Some(127))
+    );
+    assert_eq!(sent(&d, "/box/rpn", &[-3600]), rpn_entry(1, 99, Some(112)));
+    assert_eq!(sent(&d, "/box/rpn/seven", &[-1]), rpn_entry(2, 127, None));
+}
+
+#[test]
+fn a_signed_value_the_width_does_not_hold_is_refused_and_the_others_are_sent() {
+    let d = controls(json!([
+        { "osc": "/seven", "ways": [nrpn(3, 1, 7, [-200, 200])] },
+        { "osc": "/wide", "ways": [nrpn(3, 2, 14, [-10000, 10000])] }
+    ]));
+    for (address, value) in [
+        ("/box/seven", -65),
+        ("/box/seven", 64),
+        ("/box/seven", -200),
+        ("/box/wide", -8193),
+        ("/box/wide", 8192),
+    ] {
+        let reason = refused(&d, address, &[value]);
+        assert!(reason.contains(&value.to_string()), "{address}: {reason}");
+    }
+    assert_eq!(sent(&d, "/box/seven", &[-64]), entry(3, 1, 64, None));
+    assert_eq!(sent(&d, "/box/seven", &[63]), entry(3, 1, 63, None));
+    assert_eq!(sent(&d, "/box/wide", &[-8192]), entry(3, 2, 64, Some(0)));
+    assert_eq!(sent(&d, "/box/wide", &[8191]), entry(3, 2, 63, Some(127)));
+}
+
+#[test]
+fn a_value_is_scaled_to_a_signed_way_before_it_is_coded_in_twos_complement() {
+    let d = controls(json!([
+        { "osc": "/cc", "scale": [0, 127], "ways": [with(cc(json!([10])), "range", json!([-64, 63]))] },
+        { "osc": "/nrpn", "scale": [0, 127], "ways": [nrpn(3, 1, 14, [-8192, 8191])] }
+    ]));
+    for (value, byte) in [(0, 64), (64, 0), (127, 63)] {
+        assert_eq!(
+            sent(&d, "/box/cc", &[value]),
+            [vec![0xB0, 10, byte]],
+            "{value}"
+        );
+    }
+    assert_eq!(sent(&d, "/box/nrpn", &[0]), entry(3, 1, 64, Some(0)));
+    assert_eq!(sent(&d, "/box/nrpn", &[127]), entry(3, 1, 63, Some(127)));
+}
+
+#[test]
+fn a_0_4_or_0_5_control_of_a_signed_range_sends_twos_complement_on_the_width_its_maximum_gives() {
+    for version in ["0.4", "0.5"] {
+        let d = controls_of(
+            version,
+            json!([
+                { "osc": "/cc", "cc": 11, "range": [-64, 63] },
+                { "osc": "/cc/two_narrow", "cc": 9, "cc_lsb": 41, "range": [-64, 63] },
+                { "osc": "/cc/two_wide", "cc": 10, "cc_lsb": 42, "range": [-3600, 3600] },
+                { "osc": "/nrpn/narrow", "nrpn_msb": 3, "nrpn_lsb": 1, "range": [-64, 63] },
+                { "osc": "/nrpn/wide", "nrpn_msb": 3, "nrpn_lsb": 2, "range": [-3600, 3600] },
+                { "osc": "/rpn/narrow", "rpn_msb": 0, "rpn_lsb": 1, "range": [-64, 63] },
+                { "osc": "/rpn/wide", "rpn_msb": 0, "rpn_lsb": 2, "range": [-3600, 3600] }
+            ]),
+        );
+        assert_eq!(
+            sent(&d, "/box/cc", &[-1]),
+            [vec![0xB0, 11, 127]],
+            "{version}"
+        );
+        assert_eq!(
+            sent(&d, "/box/cc/two_narrow", &[-1]),
+            [vec![0xB0, 9, 127]],
+            "{version}"
+        );
+        assert_eq!(
+            sent(&d, "/box/cc/two_wide", &[-3600]),
+            [vec![0xB0, 10, 99], vec![0xB0, 42, 112]],
+            "{version}"
+        );
+        assert_eq!(
+            sent(&d, "/box/nrpn/narrow", &[-1]),
+            entry(3, 1, 127, None),
+            "{version}"
+        );
+        assert_eq!(
+            sent(&d, "/box/nrpn/wide", &[-3600]),
+            entry(3, 2, 99, Some(112)),
+            "{version}"
+        );
+        assert_eq!(
+            sent(&d, "/box/rpn/narrow", &[-1]),
+            rpn_entry(1, 127, None),
+            "{version}"
+        );
+        assert_eq!(
+            sent(&d, "/box/rpn/wide", &[-3600]),
+            rpn_entry(2, 99, Some(112)),
+            "{version}"
         );
     }
 }
@@ -570,11 +658,11 @@ fn a_way_whose_range_has_a_negative_minimum_sends_nothing_and_says_the_driver_gi
 fn a_way_that_refuses_a_value_is_not_passed_over_for_a_later_one() {
     let d = controls(json!([
         { "osc": "/narrow_first", "scale": [0, 16383], "ways": [nrpn(3, 77, 7, [0, 16383]), nrpn(3, 78, 14, [0, 16383])] },
-        { "osc": "/signed_first", "scale": [0, 127], "ways": [
-            { "ctrlType": "cc", "ctrlIndex": [10], "range": [-64, 63] }, cc(json!([11])) ] }
+        { "osc": "/signed_first", "scale": [-100, 100], "ways": [
+            { "ctrlType": "cc", "ctrlIndex": [10], "range": [-100, 100] }, cc(json!([11])) ] }
     ]));
     refused(&d, "/box/narrow_first", &[200]);
-    refused(&d, "/box/signed_first", &[5]);
+    refused(&d, "/box/signed_first", &[-80]);
 }
 
 // ---- a driver that does not say the width (0.4 and 0.5) ----------------------

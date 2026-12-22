@@ -2123,7 +2123,9 @@ const CONTROL_KINDS: [&str; 5] = ["cc", "nrpn", "rpn", "pBend", "chPress"];
 /// (+ its second CC), or a parameter number (NRPN 99/98 or RPN 101/100) then data
 /// entry 6 (+38). A Pitch Bend is 14 bits, a Channel Pressure 7; a CC of two numbers
 /// and an NRPN or RPN of `value_bits` 14 send two data bytes, any other way one. A value the
-/// width does not hold, and a range with a negative minimum, are refused. `args` is the OSC call: value,
+/// width does not hold is refused. A value of a range with a negative minimum goes
+/// in two's complement on that width; a Pitch Bend and a Channel Pressure refuse
+/// such a range. `args` is the OSC call: value,
 /// then the NRPN LSB for a way with `nrpn_lsb_range`, then an optional channel.
 fn control_messages(
     way: &Way,
@@ -2139,7 +2141,8 @@ fn control_messages(
     let ch = ch & 0x0F;
     let status = 0xB0 | ch;
     let [min, max] = way.scale();
-    if min < 0 {
+    let signed = min < 0;
+    if signed && matches!(way.ctrl_type.as_str(), "pBend" | "chPress") {
         return Err(format!(
             "the driver gives no coding for the signed range {min} to {max} of this way"
         ));
@@ -2156,11 +2159,17 @@ fn control_messages(
         "cc" => numbers.len() == 2,
         _ => way.value_bits == Some(14),
     };
-    let (bits, limit) = if wide { (14, 16383) } else { (7, 127) };
-    if value > limit {
+    let bits: u8 = if wide { 14 } else { 7 };
+    let held = if signed {
+        -(1 << (bits - 1))..=(1 << (bits - 1)) - 1
+    } else {
+        0..=(1 << bits) - 1
+    };
+    if !held.contains(&value) {
         let asked = args.first().map(osc_to_string).unwrap_or_default();
+        let (low, high) = held.into_inner();
         return Err(format!(
-            "{asked} does not fit this way: {value} on it, above the {limit} its {bits} bits hold"
+            "{asked} does not fit this way: {value} on it, outside the {low} to {high} its {bits} bits hold"
         ));
     }
     match way.ctrl_type.as_str() {

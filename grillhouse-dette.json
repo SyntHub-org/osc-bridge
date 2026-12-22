@@ -132,11 +132,6 @@
         "count": 1
       }
     },
-    "crates/osc-bridge/src/device.rs": {
-      "rustfmt": {
-        "count": 1
-      }
-    },
     "crates/osc-bridge/src/export.rs": {
       "rustfmt": {
         "count": 1
@@ -247,16 +242,6 @@
         "count": 1
       }
     },
-    "crates/osc-bridge/src/recognition.rs": {
-      "rustfmt": {
-        "count": 1
-      }
-    },
-    "crates/osc-bridge/src/recognition/tests.rs": {
-      "rustfmt": {
-        "count": 1
-      }
-    },
     "crates/osc-bridge/src/recognition/tests/common_proof.rs": {
       "rustfmt": {
         "count": 1
@@ -273,11 +258,6 @@
       }
     },
     "crates/osc-bridge/src/routing.rs": {
-      "rustfmt": {
-        "count": 1
-      }
-    },
-    "crates/osc-bridge/src/runtime.rs": {
       "rustfmt": {
         "count": 1
       }
@@ -453,11 +433,6 @@
       }
     },
     "crates/osc-bridge/tests/it/cli_help_names_device.rs": {
-      "rustfmt": {
-        "count": 1
-      }
-    },
-    "crates/osc-bridge/tests/it/control_ways.rs": {
       "rustfmt": {
         "count": 1
       }
@@ -677,11 +652,6 @@
         "count": 1
       }
     },
-    "crates/osc-bridge/tests/it/main.rs": {
-      "rustfmt": {
-        "count": 1
-      }
-    },
     "crates/osc-bridge/tests/it/message_faults.rs": {
       "rustfmt": {
         "count": 1
@@ -763,11 +733,6 @@
       }
     },
     "crates/osc-bridge/tests/it/output_input_pairing.rs": {
-      "rustfmt": {
-        "count": 1
-      }
-    },
-    "crates/osc-bridge/tests/it/performance_routes.rs": {
       "rustfmt": {
         "count": 1
       }
@@ -878,11 +843,6 @@
       }
     },
     "crates/osc-bridge/tests/it/roles.rs": {
-      "rustfmt": {
-        "count": 1
-      }
-    },
-    "crates/osc-bridge/tests/it/route_ways.rs": {
       "rustfmt": {
         "count": 1
       }
