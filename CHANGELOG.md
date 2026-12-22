@@ -13,6 +13,8 @@ is tracked explicitly under each release.
 
 ### Fixed
 
+- An address a driver writes in full (a trigger, a setting of `cc_params`, a SysEx parameter or a command) now goes before the playing route of the same address (`/pitchbend`, `/aftertouch`, `/cc/<number>`…): it sends the message, scale or range, default channel and arguments the driver writes. When that entry cannot send (no way the engine can send, a refused value, a missing argument), the answer is `/bridge/fault` and nothing leaves. `list_routes` no longer lists in `performance` a playing address the driver takes, a custom command included.
+- If you already send `/cc/N` to a setting the driver describes: the default channel becomes that of the setting, a value outside its scale is refused and the others are scaled. A `/cc/N` setting of the driver with no way the engine can send, which sent its CC by the playing route, now answers `/bridge/fault`.
 - A control of `cc_params` whose way is `pBend` or `chPress` now sends a Pitch Bend (14 bits; 0-16383, 8192 the centre, without a range) or a Channel Pressure (0-127 without a range) instead of answering `/bridge/fault`. The first way written that the engine sends is used, so such a way now goes before a `cc`, `nrpn` or `rpn` written after it.
 
 ### Changed

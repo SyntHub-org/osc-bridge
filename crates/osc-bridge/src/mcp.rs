@@ -447,7 +447,7 @@ pub fn local_tool_schemas() -> Value {
             },
             {
                 "name": "list_routes",
-                "description": "Return the OSC routes a device exposes: declarative commands (OSC paths it accepts), cc/nrpn params, sysex params, named note triggers (drum sounds), the playing addresses of a driver with midi_out (performance: note on/off, pitchbend, aftertouch, program change, cc, with their arguments, bounds and default channel), and reply patterns. `filter` keeps the routes carrying a word and `limit` bounds each list; `remaining` counts what was not given. Each param carries its 'ways' as OSD 0.7 writes them. A cc/nrpn param whose message may mean several things also carries 'possible_meanings', each to be confirmed: a value sent to its address goes by the ways of the control, within its 'range' (outside it, nothing is sent and the answer is a fault); the 'ways' and 'range' of a meaning inform, no send follows them, and a meaning whose ways do not contain those of the control is not reached by this address. Use this to discover what a device can do.",
+                "description": "Return the OSC routes a device exposes: declarative commands (OSC paths it accepts), cc/nrpn params, sysex params, named note triggers (drum sounds), the playing addresses of a driver with midi_out (performance: note on/off, pitchbend, aftertouch, program change, cc, with their arguments, bounds and default channel; an address the driver writes in full is not there: it is listed with its own entry, a custom command excepted, which has none), and reply patterns. `filter` keeps the routes carrying a word and `limit` bounds each list; `remaining` counts what was not given. Each param carries its 'ways' as OSD 0.7 writes them. A cc/nrpn param whose message may mean several things also carries 'possible_meanings', each to be confirmed: a value sent to its address goes by the ways of the control, within its 'range' (outside it, nothing is sent and the answer is a fault); the 'ways' and 'range' of a meaning inform, no send follows them, and a meaning whose ways do not contain those of the control is not reached by this address. Use this to discover what a device can do.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -486,7 +486,7 @@ pub fn local_tool_schemas() -> Value {
                         },
                         "performance": {
                             "type": "array",
-                            "description": "The playing addresses a driver with 'midi_out' accepts (note on/off, pitchbend, aftertouch, poly aftertouch, program change, cc), each with 'address' (prefix included; '<controller>' stands for the number of a cc), 'args' in sending order (each with 'name', 'min', 'max', 'optional' and, when optional, 'default'; the channel, 0-15, is the last) and 'title'. Empty for a driver without 'midi_out'.",
+                            "description": "The playing addresses a driver with 'midi_out' accepts (note on/off, pitchbend, aftertouch, poly aftertouch, program change, cc), each with 'address' (prefix included; '<controller>' stands for the number of a cc), 'args' in sending order (each with 'name', 'min', 'max', 'optional' and, when optional, 'default'; the channel, 0-15, is the last) and 'title'. An address the driver writes in full is not there. Empty for a driver without 'midi_out'.",
                             "items": { "type": "object" }
                         },
                         "replies": {
@@ -2010,7 +2010,11 @@ fn list_routes_asked(index: &DeviceIndex, slug: &str, args: &Value) -> Result<Va
         "requires": crate::device::kept_list(&p.requires),
         "dump": crate::device::kept(&p.dump).map(|d| crate::device::dump_kind_name(d.kind)),
     }));
-    let performance: Vec<Value> = dev.midi_out.as_ref().map(|mo| crate::runtime::PERFORMANCE_ROUTES.iter().map(|r| {
+    // The playing addresses the driver does not write in full.
+    let playing: Vec<&crate::runtime::PerformanceRoute> = crate::runtime::PERFORMANCE_ROUTES.iter()
+        .filter(|r| !crate::runtime::writes_in_full(&dev, &format!("{prefix}{}", r.path)))
+        .collect();
+    let performance: Vec<Value> = dev.midi_out.as_ref().map(|mo| playing.iter().map(|r| {
         let last = r.args.len() - 1;
         let args: Vec<Value> = r.args.iter().enumerate().map(|(i, a)| {
             let default = if i == last { Some(mo.default_channel.map_or(0, i64::from)) } else { a.default };
@@ -2031,7 +2035,7 @@ fn list_routes_asked(index: &DeviceIndex, slug: &str, args: &Value) -> Result<Va
         dev.triggers.iter().flat_map(|t| &t.entries).map(|e| {
             format!("{} {} {}", e.osc, e.sound, e.section.as_deref().unwrap_or_default()).to_lowercase()
         }).collect(),
-        crate::runtime::PERFORMANCE_ROUTES.iter().map(|r| {
+        playing.iter().map(|r| {
             let names: Vec<&str> = r.args.iter().map(|a| a.name).collect();
             format!("{} {} {}", r.path, r.title, names.join(" ")).to_lowercase()
         }).collect(),

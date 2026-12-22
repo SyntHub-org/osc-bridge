@@ -562,6 +562,35 @@ pub const PERFORMANCE_ROUTES: [PerformanceRoute; 7] = [
     },
 ];
 
+/// Whether `dev` writes `addr` in full: a trigger, a setting of `cc_params`, a parameter, or a
+/// command or custom command without a capture. Such an address is more precise than a
+/// performance route: the driver's entry takes it.
+pub(crate) fn writes_in_full(dev: &Device, addr: &str) -> bool {
+    let is = |osc: &str| full_osc_path(dev, osc) == addr;
+    dev.triggers
+        .iter()
+        .flat_map(|t| &t.entries)
+        .any(|e| is(&e.osc))
+        || dev
+            .cc_params
+            .iter()
+            .flat_map(|t| &t.entries)
+            .any(|e| is(&e.osc))
+        || dev
+            .params
+            .iter()
+            .flat_map(|t| &t.entries)
+            .any(|e| is(&e.osc))
+        || dev.custom_commands.iter().flatten().any(|c| is(&c.osc))
+        || dev.commands.iter().flatten().any(|c| {
+            let full = full_osc_path(dev, &address_text(&c.osc));
+            full == addr
+                && parse_osc_tpl(&full)
+                    .iter()
+                    .all(|p| matches!(p, Part::Literal(_)))
+        })
+}
+
 /// Handle the standard performance-MIDI OSC routes enabled by `midi_out`.
 /// Returns the assembled MIDI bytes or the reason an argument is refused, or
 /// None if `msg.addr` is not a performance route for this device or lacks an
@@ -1706,8 +1735,13 @@ fn handle_message(
         None => {}
     }
 
-    // Performance MIDI out (midi_out section enables these routes).
-    if let Some(mo) = &dev.midi_out {
+    // Performance MIDI out (midi_out section enables these routes), for the addresses the
+    // driver does not write in full.
+    if let Some(mo) = dev
+        .midi_out
+        .as_ref()
+        .filter(|_| !writes_in_full(dev, &msg.addr))
+    {
         match try_midi_out(&msg, mo, &dev.device.osc_prefix) {
             Some(Ok(bytes)) => return enqueue(tx, bytes, &msg.addr, ans),
             Some(Err(e)) => return ans.fault(&msg.addr, e),
