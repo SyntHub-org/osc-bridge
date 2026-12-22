@@ -15,17 +15,21 @@
     "ci:preparer": "bash scripts/ci_preparer.sh"
   },
   "devDependencies": {
-    "@roomi-fields/grillhouse": "^0.56.16",
+    "@roomi-fields/grillhouse": "^0.56.18",
     "turbo": "2.11.8"
   },
   "grillhouse": {
-    "version": "0.56.16",
+    "version": "0.56.18",
     "flux": {
       ".github/workflows/cla.yml": [],
       ".github/workflows/version-mirrors.yml": [],
-      ".github/workflows/docs.yml": []
+      ".github/workflows/docs.yml": [],
+      ".gitlab-ci.yml": [
+        "osc-bridge",
+        "synth-core"
+      ]
     },
-    "outil": "0.56.16"
+    "outil": "0.56.18"
   },
   "packageManager": "npm@11.20.0",
   "workspaces": [
