@@ -159,6 +159,16 @@ With that, the bridge accepts (all prefixed by `osc_prefix`):
 | `/cc/{num} {value}` | raw CC |
 | `/program_change {prog}` | Program Change |
 
+An address your driver writes in full (a setting, a parameter, a trigger or a
+command) replaces the performance route of the same address: it sends the
+driver's message, on the driver's scale and channel. Performance routes keep
+the addresses the driver does not write.
+
+So name an entry after a gesture (`/pitchbend`, `/aftertouch`,
+`/program_change`…) only if it performs that gesture. A CC that sets how far
+the wheel bends is `/pitchbend/range`, not `/pitchbend` — the latter would take
+your pitch bend away.
+
 Omit the whole block for a device that should not accept performance routes
 (a pure effects unit, a controller).
 
