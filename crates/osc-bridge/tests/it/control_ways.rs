@@ -18,7 +18,8 @@ use serde_json::{json, Value};
 pub(crate) fn loaded(document: Value) -> osc_bridge::Device {
     let root = temp("ways");
     files(root.path(), &[("acme/box.json", &document.to_string())]);
-    osc_bridge::device::load(root.path().join("acme/box.json")).unwrap_or_else(|e| panic!("{e:#}\n{document}"))
+    osc_bridge::device::load(root.path().join("acme/box.json"))
+        .unwrap_or_else(|e| panic!("{e:#}\n{document}"))
 }
 
 /// A 0.7 driver at `/box`, whose `cc_params` entries are `entries`, in a device with two modes.
@@ -41,19 +42,34 @@ fn controls05(entries: Value) -> osc_bridge::Device {
 }
 
 /// What one call queued, and the `(address, reason)` of each fault its sender got.
-fn call(device: &osc_bridge::Device, address: &str, args: &[i32]) -> (Vec<Vec<u8>>, Vec<(String, String)>) {
+fn call(
+    device: &osc_bridge::Device,
+    address: &str,
+    args: &[i32],
+) -> (Vec<Vec<u8>>, Vec<(String, String)>) {
     let (tx, rx) = bounded::<Paced>(64);
     let state = DeviceDispatch::build(device.clone(), tx);
     let faults: Arc<Mutex<Vec<(String, String)>>> = Default::default();
     let sink = faults.clone();
     let reply: ReplyTo = Arc::new(move |_, m| {
-        if let (true, [OscType::String(a), OscType::String(r)]) = (m.addr == "/bridge/fault", m.args.as_slice()) {
+        if let (true, [OscType::String(a), OscType::String(r)]) =
+            (m.addr == "/bridge/fault", m.args.as_slice())
+        {
             sink.lock().unwrap().push((a.clone(), r.clone()));
         }
     });
     let send: SendOsc = Arc::new(|_| {});
     let args = args.iter().map(|v| OscType::Int(*v)).collect();
-    dispatch_to_device(&state, OscMessage { addr: address.into(), args }, &send, &reply, "127.0.0.1:9999".parse().unwrap());
+    dispatch_to_device(
+        &state,
+        OscMessage {
+            addr: address.into(),
+            args,
+        },
+        &send,
+        &reply,
+        "127.0.0.1:9999".parse().unwrap(),
+    );
     let frames = rx.try_iter().map(|p| p.bytes).collect();
     let faults = faults.lock().unwrap().clone();
     (frames, faults)
@@ -69,7 +85,10 @@ pub(crate) fn sent(device: &osc_bridge::Device, address: &str, args: &[i32]) -> 
 /// The reason of the one fault of a call that queues nothing, answered at its address.
 pub(crate) fn refused(device: &osc_bridge::Device, address: &str, args: &[i32]) -> String {
     let (frames, faults) = call(device, address, args);
-    assert!(frames.is_empty(), "{address} {args:?} sends nothing: {frames:?}");
+    assert!(
+        frames.is_empty(),
+        "{address} {args:?} sends nothing: {frames:?}"
+    );
     assert_eq!(faults.len(), 1, "{address} {args:?}: {faults:?}");
     assert_eq!(faults[0].0, address, "{faults:?}");
     faults[0].1.clone()
@@ -92,13 +111,21 @@ fn the_first_way_written_is_the_one_sent() {
         { "osc": "/nrpn_first", "ways": [nrpn(1, 3, 7, [0, 127]), cc(json!([75]))] }
     ]));
     assert_eq!(sent(&d, "/box/cc_first", &[9]), [vec![0xB0, 74, 9]]);
-    assert_eq!(sent(&d, "/box/nrpn_first", &[9]), [vec![0xB0, 99, 1], vec![0xB0, 98, 3], vec![0xB0, 6, 9]]);
+    assert_eq!(
+        sent(&d, "/box/nrpn_first", &[9]),
+        [vec![0xB0, 99, 1], vec![0xB0, 98, 3], vec![0xB0, 6, 9]]
+    );
 }
 
 #[test]
 fn a_0_5_control_that_mixes_a_cc_and_an_nrpn_sends_the_cc_once_converted() {
-    let d = controls05(json!([{ "osc": "/wave", "cc": 9, "cc_lsb": 41, "nrpn_msb": 3, "nrpn_lsb": 96, "range": [0, 16383] }]));
-    assert_eq!(sent(&d, "/box/wave", &[8192]), [vec![0xB0, 9, 64], vec![0xB0, 41, 0]]);
+    let d = controls05(
+        json!([{ "osc": "/wave", "cc": 9, "cc_lsb": 41, "nrpn_msb": 3, "nrpn_lsb": 96, "range": [0, 16383] }]),
+    );
+    assert_eq!(
+        sent(&d, "/box/wave", &[8192]),
+        [vec![0xB0, 9, 64], vec![0xB0, 41, 0]]
+    );
 }
 
 #[test]
@@ -127,7 +154,10 @@ fn a_way_of_a_kind_the_engine_cannot_send_is_passed_over() {
     let d = controls(json!([{ "osc": "/a", "scale": [0, 127], "ways": [
         { "ctrlType": "pBend" }, { "ctrlType": "chPress" }, { "ctrlType": "pPress", "ctrlIndex": [3] },
         { "ctrlType": "note", "ctrlIndex": [4] }, nrpn(1, 2, 7, [0, 127]) ] }]));
-    assert_eq!(sent(&d, "/box/a", &[5]), [vec![0xB0, 99, 1], vec![0xB0, 98, 2], vec![0xB0, 6, 5]]);
+    assert_eq!(
+        sent(&d, "/box/a", &[5]),
+        [vec![0xB0, 99, 1], vec![0xB0, 98, 2], vec![0xB0, 6, 5]]
+    );
 }
 
 // ---- the value, within the reference scale then scaled to the way ------------
@@ -138,7 +168,11 @@ fn a_value_within_the_scale_of_the_control_is_scaled_to_the_way_sent() {
     way["range"] = json!([0, 127]);
     let d = controls(json!([{ "osc": "/pan", "scale": [-64, 63], "ways": [way] }]));
     for (value, byte) in [(-64, 0), (0, 64), (63, 127)] {
-        assert_eq!(sent(&d, "/box/pan", &[value]), [vec![0xB0, 10, byte]], "{value}");
+        assert_eq!(
+            sent(&d, "/box/pan", &[value]),
+            [vec![0xB0, 10, byte]],
+            "{value}"
+        );
     }
     for value in [-100, 100] {
         refused(&d, "/box/pan", &[value]);
@@ -156,12 +190,20 @@ fn without_a_written_scale_the_most_precise_way_gives_it_and_the_half_rounds_up(
         { "osc": "/half", "ways": [small, nrpn(1, 3, 14, [0, 200])] }
     ]));
     for (value, byte) in [(0, 0), (8192, 64), (16383, 127)] {
-        assert_eq!(sent(&d, "/box/level", &[value]), [vec![0xB0, 7, byte]], "{value}");
+        assert_eq!(
+            sent(&d, "/box/level", &[value]),
+            [vec![0xB0, 7, byte]],
+            "{value}"
+        );
     }
     for value in [20000, -1] {
         refused(&d, "/box/level", &[value]);
     }
-    assert_eq!(sent(&d, "/box/half", &[1]), [vec![0xB0, 8, 1]], "0.5 goes up");
+    assert_eq!(
+        sent(&d, "/box/half", &[1]),
+        [vec![0xB0, 8, 1]],
+        "0.5 goes up"
+    );
     assert_eq!(sent(&d, "/box/half", &[200]), [vec![0xB0, 8, 100]]);
 }
 
@@ -169,9 +211,15 @@ fn without_a_written_scale_the_most_precise_way_gives_it_and_the_half_rounds_up(
 
 #[test]
 fn a_control_without_a_way_loads_sends_nothing_and_answers_a_fault_at_its_address() {
-    let d = controls(json!([{ "osc": "/partial", "ways": [] }, { "osc": "/ok", "ways": [cc(json!([1]))] }]));
+    let d = controls(
+        json!([{ "osc": "/partial", "ways": [] }, { "osc": "/ok", "ways": [cc(json!([1]))] }]),
+    );
     refused(&d, "/box/partial", &[5]);
-    assert_eq!(sent(&d, "/box/ok", &[5]), [vec![0xB0, 1, 5]], "the rest of the driver is driven");
+    assert_eq!(
+        sent(&d, "/box/ok", &[5]),
+        [vec![0xB0, 1, 5]],
+        "the rest of the driver is driven"
+    );
 }
 
 #[test]
@@ -188,7 +236,9 @@ fn a_control_whose_ways_hold_only_in_a_context_or_a_slice_names_them_in_its_faul
     in_mode["in"] = json!({ "mode": "single" });
     let mut sliced = cc(json!([12]));
     sliced["slice"] = json!([0, 63]);
-    let d = controls(json!([{ "osc": "/in", "ways": [in_mode] }, { "osc": "/slice", "ways": [sliced] }]));
+    let d = controls(
+        json!([{ "osc": "/in", "ways": [in_mode] }, { "osc": "/slice", "ways": [sliced] }]),
+    );
     let reason = refused(&d, "/box/in", &[5]);
     assert!(reason.contains("`in`"), "{reason}");
     let reason = refused(&d, "/box/slice", &[5]);
@@ -197,32 +247,302 @@ fn a_control_whose_ways_hold_only_in_a_context_or_a_slice_names_them_in_its_faul
 
 // ---- the data bytes of a way ------------------------------------------------
 
-#[test]
-fn a_way_sends_two_data_bytes_only_when_its_maximum_is_above_127() {
-    let two_cc = |range: [i64; 2]| json!({ "ctrlType": "cc", "ctrlIndex": [9, 41], "value_bits": 14, "range": range });
-    let rpn = |range: [i64; 2]| json!({ "ctrlType": "rpn", "ctrlIndex": [0, 1], "value_bits": 14, "range": range });
-    let d = controls(json!([
-        { "osc": "/cc/wide", "ways": [two_cc([0, 16383])] },
-        { "osc": "/nrpn/wide", "ways": [nrpn(3, 75, 14, [0, 128])] },
-        { "osc": "/nrpn/narrow", "ways": [nrpn(3, 76, 14, [0, 8])] },
-        { "osc": "/nrpn/seven", "ways": [nrpn(3, 77, 7, [0, 127])] },
-        { "osc": "/rpn/wide", "ways": [rpn([0, 16383])] }
-    ]));
-    assert_eq!(sent(&d, "/box/cc/wide", &[300]), [vec![0xB0, 9, 2], vec![0xB0, 41, 44]]);
-    assert_eq!(sent(&d, "/box/nrpn/wide", &[128]), [vec![0xB0, 99, 3], vec![0xB0, 98, 75], vec![0xB0, 6, 1], vec![0xB0, 38, 0]]);
-    assert_eq!(sent(&d, "/box/nrpn/narrow", &[5]), [vec![0xB0, 99, 3], vec![0xB0, 98, 76], vec![0xB0, 6, 5]]);
-    assert_eq!(sent(&d, "/box/nrpn/seven", &[100]), [vec![0xB0, 99, 3], vec![0xB0, 98, 77], vec![0xB0, 6, 100]]);
-    assert_eq!(sent(&d, "/box/rpn/wide", &[300]), [vec![0xB0, 101, 0], vec![0xB0, 100, 1], vec![0xB0, 6, 2], vec![0xB0, 38, 44]]);
+fn two_cc(msb: u8, range: [i64; 2]) -> Value {
+    json!({ "ctrlType": "cc", "ctrlIndex": [msb, msb + 32], "value_bits": 14, "range": range })
+}
+
+fn rpn(lsb: u8, bits: u8, range: [i64; 2]) -> Value {
+    json!({ "ctrlType": "rpn", "ctrlIndex": [0, lsb], "value_bits": bits, "range": range })
+}
+
+/// The Data Entry messages of an NRPN `msb`/`lsb`: the two numbers, then CC 6 and, with `low`, CC 38.
+fn entry(msb: u8, lsb: u8, high: u8, low: Option<u8>) -> Vec<Vec<u8>> {
+    let mut out = vec![
+        vec![0xB0, 99, msb],
+        vec![0xB0, 98, lsb],
+        vec![0xB0, 6, high],
+    ];
+    out.extend(low.map(|l| vec![0xB0, 38, l]));
+    out
+}
+
+fn rpn_entry(lsb: u8, high: u8, low: Option<u8>) -> Vec<Vec<u8>> {
+    let mut out = vec![
+        vec![0xB0, 101, 0],
+        vec![0xB0, 100, lsb],
+        vec![0xB0, 6, high],
+    ];
+    out.extend(low.map(|l| vec![0xB0, 38, l]));
+    out
 }
 
 #[test]
-fn narrow_ways_of_two_cc_numbers_and_of_an_rpn_send_the_one_data_byte() {
+fn an_nrpn_or_rpn_of_14_bits_sends_cc_6_then_cc_38_whatever_the_maximum_of_its_range() {
     let d = controls(json!([
-        { "osc": "/cc", "ways": [{ "ctrlType": "cc", "ctrlIndex": [9, 41], "value_bits": 14, "range": [0, 127] }] },
-        { "osc": "/rpn", "ways": [{ "ctrlType": "rpn", "ctrlIndex": [0, 0], "value_bits": 14, "range": [0, 24] }] }
+        { "osc": "/narrow", "ways": [nrpn(3, 76, 14, [0, 8])] },
+        { "osc": "/seven_wide", "ways": [nrpn(3, 77, 14, [0, 127])] },
+        { "osc": "/wide", "ways": [nrpn(3, 75, 14, [0, 128])] },
+        { "osc": "/rpn/narrow", "ways": [rpn(1, 14, [0, 24])] },
+        { "osc": "/rpn/wide", "ways": [rpn(2, 14, [0, 16383])] }
     ]));
-    assert_eq!(sent(&d, "/box/cc", &[100]), [vec![0xB0, 9, 100]]);
-    assert_eq!(sent(&d, "/box/rpn", &[12]), [vec![0xB0, 101, 0], vec![0xB0, 100, 0], vec![0xB0, 6, 12]]);
+    assert_eq!(sent(&d, "/box/narrow", &[5]), entry(3, 76, 0, Some(5)));
+    assert_eq!(
+        sent(&d, "/box/seven_wide", &[127]),
+        entry(3, 77, 0, Some(127))
+    );
+    assert_eq!(sent(&d, "/box/wide", &[128]), entry(3, 75, 1, Some(0)));
+    assert_eq!(
+        sent(&d, "/box/rpn/narrow", &[12]),
+        rpn_entry(1, 0, Some(12))
+    );
+    assert_eq!(sent(&d, "/box/rpn/wide", &[300]), rpn_entry(2, 2, Some(44)));
+}
+
+#[test]
+fn an_nrpn_or_rpn_of_7_bits_sends_cc_6_alone() {
+    let d = controls(json!([
+        { "osc": "/nrpn", "ways": [nrpn(3, 77, 7, [0, 127])] },
+        { "osc": "/rpn", "ways": [rpn(1, 7, [0, 24])] },
+        { "osc": "/wide_range", "ways": [nrpn(3, 78, 7, [0, 16383])] }
+    ]));
+    assert_eq!(sent(&d, "/box/nrpn", &[100]), entry(3, 77, 100, None));
+    assert_eq!(sent(&d, "/box/rpn", &[12]), rpn_entry(1, 12, None));
+    assert_eq!(sent(&d, "/box/wide_range", &[127]), entry(3, 78, 127, None));
+}
+
+#[test]
+fn a_cc_of_two_numbers_always_sends_both_data_bytes() {
+    let d = controls(json!([
+        { "osc": "/wide", "ways": [two_cc(9, [0, 16383])] },
+        { "osc": "/narrow", "ways": [two_cc(10, [0, 127])] }
+    ]));
+    assert_eq!(
+        sent(&d, "/box/wide", &[300]),
+        [vec![0xB0, 9, 2], vec![0xB0, 41, 44]]
+    );
+    assert_eq!(
+        sent(&d, "/box/narrow", &[100]),
+        [vec![0xB0, 10, 0], vec![0xB0, 42, 100]]
+    );
+}
+
+#[test]
+fn a_cc_of_one_number_is_7_bits_whatever_the_maximum_of_its_range() {
+    let wide = json!({ "ctrlType": "cc", "ctrlIndex": [9], "range": [0, 16383] });
+    let current = controls(json!([{ "osc": "/a", "ways": [wide] }]));
+    let earlier = controls05(json!([{ "osc": "/a", "cc": 9, "range": [0, 255] }]));
+    for d in [current, earlier] {
+        for value in [0, 100, 127] {
+            assert_eq!(
+                sent(&d, "/box/a", &[value]),
+                [vec![0xB0, 9, value as u8]],
+                "{value}"
+            );
+        }
+        for value in [128, 200] {
+            let reason = refused(&d, "/box/a", &[value]);
+            assert!(reason.contains(&value.to_string()), "{reason}");
+        }
+    }
+}
+
+#[test]
+fn a_value_that_does_not_fit_the_width_of_the_way_is_refused_never_cut() {
+    let d = controls(json!([
+        { "osc": "/nrpn", "ways": [nrpn(3, 77, 7, [0, 16383])] },
+        { "osc": "/rpn", "ways": [rpn(1, 7, [0, 16383])] },
+        { "osc": "/fine", "ways": [nrpn(3, 78, 14, [0, 20000])] },
+        { "osc": "/two_cc", "ways": [two_cc(9, [0, 20000])] }
+    ]));
+    for (address, value) in [
+        ("/box/nrpn", 128),
+        ("/box/nrpn", 300),
+        ("/box/rpn", 200),
+        ("/box/fine", 16384),
+        ("/box/two_cc", 17000),
+    ] {
+        let reason = refused(&d, address, &[value]);
+        assert!(reason.contains(&value.to_string()), "{address}: {reason}");
+    }
+    assert_eq!(
+        sent(&d, "/box/fine", &[16383]),
+        entry(3, 78, 127, Some(127))
+    );
+}
+
+#[test]
+fn a_way_whose_range_has_a_negative_minimum_sends_nothing_and_says_the_driver_gives_no_coding_for_it(
+) {
+    let signed = |mut way: Value| {
+        way["range"] = json!([-64, 63]);
+        way
+    };
+    let current = controls(json!([
+        { "osc": "/cc", "ways": [signed(cc(json!([10])))] },
+        { "osc": "/two_cc", "ways": [signed(two_cc(9, [0, 1]))] },
+        { "osc": "/nrpn", "ways": [nrpn(3, 1, 14, [-64, 63])] },
+        { "osc": "/rpn", "ways": [rpn(1, 7, [-64, 63])] },
+        { "osc": "/other", "ways": [cc(json!([11]))] }
+    ]));
+    let earlier = controls05(json!([
+        { "osc": "/cc", "cc": 10, "range": [-64, 63] },
+        { "osc": "/two_cc", "cc": 9, "cc_lsb": 41, "range": [-64, 63] },
+        { "osc": "/nrpn", "nrpn_msb": 3, "nrpn_lsb": 1, "range": [-64, 63] },
+        { "osc": "/rpn", "rpn_msb": 0, "rpn_lsb": 1, "range": [-64, 63] },
+        { "osc": "/other", "cc": 11 }
+    ]));
+    for d in [current, earlier] {
+        for address in ["/box/cc", "/box/two_cc", "/box/nrpn", "/box/rpn"] {
+            for value in [-64, 0, 63] {
+                let reason = refused(&d, address, &[value]);
+                assert!(
+                    reason.contains("range") && reason.contains("cod"),
+                    "{address} {value}: {reason}"
+                );
+            }
+        }
+        assert_eq!(
+            sent(&d, "/box/other", &[5]),
+            [vec![0xB0, 11, 5]],
+            "the other controls still work"
+        );
+    }
+}
+
+#[test]
+fn a_way_that_refuses_a_value_is_not_passed_over_for_a_later_one() {
+    let d = controls(json!([
+        { "osc": "/narrow_first", "scale": [0, 16383], "ways": [nrpn(3, 77, 7, [0, 16383]), nrpn(3, 78, 14, [0, 16383])] },
+        { "osc": "/signed_first", "scale": [0, 127], "ways": [
+            { "ctrlType": "cc", "ctrlIndex": [10], "range": [-64, 63] }, cc(json!([11])) ] }
+    ]));
+    refused(&d, "/box/narrow_first", &[200]);
+    refused(&d, "/box/signed_first", &[5]);
+}
+
+// ---- a driver that does not say the width (0.4 and 0.5) ----------------------
+
+/// A driver at `/box` of `version` whose `cc_params` entries are `entries`.
+fn controls_of(version: &str, entries: Value) -> osc_bridge::Device {
+    loaded(of_version(
+        version,
+        json!({
+            "device": { "name": "Box", "vendor": "Acme", "osc_prefix": "/box" },
+            "cc_params": { "channel": 0, "entries": entries }
+        }),
+    ))
+}
+
+/// `document` written in `version`: a 0.4 text names no schema.
+fn of_version(version: &str, mut document: Value) -> Value {
+    if version != "0.4" {
+        document["$schema"] = json!(format!("https://w3id.org/osd/{version}/device.schema.json"));
+    }
+    document
+}
+
+#[test]
+fn a_0_4_or_0_5_control_sends_two_data_bytes_only_when_its_maximum_is_above_127() {
+    for version in ["0.4", "0.5"] {
+        let d = controls_of(
+            version,
+            json!([
+                { "osc": "/nrpn/narrow", "nrpn_msb": 3, "nrpn_lsb": 76, "range": [0, 127] },
+                { "osc": "/nrpn/wide", "nrpn_msb": 3, "nrpn_lsb": 75, "range": [0, 128] },
+                { "osc": "/rpn/narrow", "rpn_msb": 0, "rpn_lsb": 1, "range": [0, 24] },
+                { "osc": "/rpn/wide", "rpn_msb": 0, "rpn_lsb": 2, "range": [0, 16383] },
+                { "osc": "/cc/narrow", "cc": 9, "cc_lsb": 41, "range": [0, 127] },
+                { "osc": "/cc/wide", "cc": 10, "cc_lsb": 42, "range": [0, 16383] }
+            ]),
+        );
+        assert_eq!(
+            sent(&d, "/box/nrpn/narrow", &[5]),
+            entry(3, 76, 5, None),
+            "{version}"
+        );
+        assert_eq!(
+            sent(&d, "/box/nrpn/wide", &[5]),
+            entry(3, 75, 0, Some(5)),
+            "{version}"
+        );
+        assert_eq!(
+            sent(&d, "/box/rpn/narrow", &[12]),
+            rpn_entry(1, 12, None),
+            "{version}"
+        );
+        assert_eq!(
+            sent(&d, "/box/rpn/wide", &[300]),
+            rpn_entry(2, 2, Some(44)),
+            "{version}"
+        );
+        assert_eq!(
+            sent(&d, "/box/cc/narrow", &[100]),
+            [vec![0xB0, 9, 100]],
+            "{version}"
+        );
+        assert_eq!(
+            sent(&d, "/box/cc/wide", &[300]),
+            [vec![0xB0, 10, 2], vec![0xB0, 42, 44]],
+            "{version}"
+        );
+    }
+}
+
+#[test]
+fn a_0_6_driver_says_the_width_so_a_narrow_range_of_14_bits_sends_both_bytes() {
+    let d = controls_of(
+        "0.6",
+        json!([{ "osc": "/a", "nrpn_msb": 3, "nrpn_lsb": 76, "value_bits": 14, "range": [0, 127] }]),
+    );
+    assert_eq!(sent(&d, "/box/a", &[5]), entry(3, 76, 0, Some(5)));
+}
+
+// ---- a driver built on another's MIDI -----------------------------------------
+
+/// The card `acme/card` of version `card`, built with `midi_of` on a driver of version `target`.
+/// The target writes `/kept` and `/replaced`; the card replaces `/replaced` and adds `/added`, all
+/// narrow NRPN and two-CC ways.
+fn built_on(target: &str, card: &str) -> osc_bridge::Device {
+    let control = |version: &str, address: &str, lsb: u8| match version {
+        "0.7" => json!({ "osc": address, "ways": [nrpn(3, lsb, 14, [0, 127])] }),
+        _ => json!({ "osc": address, "nrpn_msb": 3, "nrpn_lsb": lsb, "range": [0, 127] }),
+    };
+    let stock = of_version(
+        target,
+        json!({ "device": { "name": "Box", "vendor": "Acme", "osc_prefix": "/box" },
+        "cc_params": { "channel": 0, "entries": [control(target, "/kept", 1), control(target, "/replaced", 2)] } }),
+    );
+    let own = of_version(
+        card,
+        json!({ "device": { "name": "Box", "vendor": "Acme", "osc_prefix": "/box" },
+        "midi_of": "acme/stock",
+        "cc_params": { "entries": [control(card, "/replaced", 12), control(card, "/added", 3)] } }),
+    );
+    let root = temp("ways-midi-of");
+    files(
+        root.path(),
+        &[
+            ("acme/stock.json", &stock.to_string()),
+            ("acme/card.json", &own.to_string()),
+        ],
+    );
+    osc_bridge::device::load(root.path().join("acme/card.json")).unwrap_or_else(|e| panic!("{e:#}"))
+}
+
+#[test]
+fn a_0_7_card_keeps_the_bytes_of_the_0_5_settings_it_takes_from_its_target() {
+    let d = built_on("0.5", "0.7");
+    assert_eq!(sent(&d, "/box/kept", &[5]), entry(3, 1, 5, None));
+    assert_eq!(sent(&d, "/box/replaced", &[5]), entry(3, 12, 0, Some(5)));
+    assert_eq!(sent(&d, "/box/added", &[5]), entry(3, 3, 0, Some(5)));
+}
+
+#[test]
+fn a_0_5_card_keeps_the_bytes_of_its_own_settings_and_not_of_those_of_its_0_7_target() {
+    let d = built_on("0.7", "0.5");
+    assert_eq!(sent(&d, "/box/kept", &[5]), entry(3, 1, 0, Some(5)));
+    assert_eq!(sent(&d, "/box/replaced", &[5]), entry(3, 12, 5, None));
+    assert_eq!(sent(&d, "/box/added", &[5]), entry(3, 3, 5, None));
 }
 
 #[test]
@@ -230,14 +550,18 @@ fn an_nrpn_way_with_a_block_takes_its_lsb_from_the_call_within_the_block_then_th
     let mut way = nrpn(20, 40, 7, [0, 127]);
     way["nrpn_lsb_range"] = json!([12, 108]);
     let d = controls(json!([{ "osc": "/drum", "ways": [way] }]));
-    assert_eq!(sent(&d, "/box/drum", &[90, 36, 9]), [vec![0xB9, 99, 20], vec![0xB9, 98, 36], vec![0xB9, 6, 90]]);
+    assert_eq!(
+        sent(&d, "/box/drum", &[90, 36, 9]),
+        [vec![0xB9, 99, 20], vec![0xB9, 98, 36], vec![0xB9, 6, 90]]
+    );
     refused(&d, "/box/drum", &[90, 5]);
     refused(&d, "/box/drum", &[90, 120]);
     refused(&d, "/box/drum", &[90]);
 }
 
 #[test]
-fn a_0_5_block_converted_with_both_numbers_takes_its_lsb_from_the_call_and_one_without_an_lsb_has_no_way() {
+fn a_0_5_block_converted_with_both_numbers_takes_its_lsb_from_the_call_and_one_without_an_lsb_has_no_way(
+) {
     let d = controls05(json!([
         { "osc": "/both", "nrpn_msb": 21, "nrpn_lsb": 40, "nrpn_lsb_range": [12, 108], "range": [0, 127] },
         { "osc": "/msb_only", "nrpn_msb": 20, "nrpn_lsb_range": [12, 108], "range": [0, 127] }
@@ -260,32 +584,46 @@ fn a_0_5_parameter_that_gives_only_p_c_and_r_emits_the_same_bytes_once_converted
             "entries": [{ "osc": "/p", "p": 5, "c": 6, "r": 7, "range": [0, 100] }]
         }
     }));
-    assert_eq!(sent(&d, "/box/p", &[100]), [vec![0xF0, 2, 5, 6, 7, 100, 0xF7]]);
+    assert_eq!(
+        sent(&d, "/box/p", &[100]),
+        [vec![0xF0, 2, 5, 6, 7, 100, 0xF7]]
+    );
     refused(&d, "/box/p", &[120]);
 }
 
 #[test]
 fn a_parameter_without_a_way_the_engine_can_send_answers_a_fault_at_its_address() {
-    let set = |ways: Value| loaded(json!({
-        "$schema": "https://w3id.org/osd/0.7/device.schema.json",
-        "device": { "name": "Box", "vendor": "Acme", "osc_prefix": "/box" },
-        "params": { "value_type": "u7", "get_frame": [240, 1, { "arg": "p" }, 247],
-            "set_frame": [240, 2, { "arg": "p" }, { "arg": "val" }, 247],
-            "entries": [{ "osc": "/p", "ways": ways }] }
-    }));
+    let set = |ways: Value| {
+        loaded(json!({
+            "$schema": "https://w3id.org/osd/0.7/device.schema.json",
+            "device": { "name": "Box", "vendor": "Acme", "osc_prefix": "/box" },
+            "params": { "value_type": "u7", "get_frame": [240, 1, { "arg": "p" }, 247],
+                "set_frame": [240, 2, { "arg": "p" }, { "arg": "val" }, 247],
+                "entries": [{ "osc": "/p", "ways": ways }] }
+        }))
+    };
     refused(&set(json!([])), "/box/p", &[9]);
-    refused(&set(json!([{ "ctrlType": "sysex", "p": 3, "recognize": "none", "transmit": "absolute" }])), "/box/p", &[9]);
+    refused(
+        &set(json!([{ "ctrlType": "sysex", "p": 3, "recognize": "none", "transmit": "absolute" }])),
+        "/box/p",
+        &[9],
+    );
 }
 
 // ---- parameterMap.get after conversion --------------------------------------
 
 #[test]
-fn parameter_map_get_of_a_sysex_number_reads_the_command_whose_id_is_that_number_value_sent_included() {
-    let probe = |name: &str, number: i64| json!({ "osc": name, "frame": [240, 247],
-        "script": format!("local ctx = ...\nctx.payload = {{240, parameterMap.get(1, PT_SYSEX, {number}), 247}}\nreturn ctx") });
+fn parameter_map_get_of_a_sysex_number_reads_the_command_whose_id_is_that_number_value_sent_included(
+) {
+    let probe = |name: &str, number: i64| {
+        json!({ "osc": name, "frame": [240, 247],
+        "script": format!("local ctx = ...\nctx.payload = {{240, parameterMap.get(1, PT_SYSEX, {number}), 247}}\nreturn ctx") })
+    };
     let level = |name: &str, extra: Value, default: i64| {
         let mut c = json!({ "osc": name, "frame": [], "args": [{ "name": "v", "type": "u7", "range": [0, 127], "default": default }] });
-        for (k, v) in extra.as_object().unwrap() { c[k] = v.clone(); }
+        for (k, v) in extra.as_object().unwrap() {
+            c[k] = v.clone();
+        }
         c
     };
     let earlier = loaded(json!({
@@ -308,11 +646,28 @@ fn parameter_map_get_of_a_sysex_number_reads_the_command_whose_id_is_that_number
         let state = DeviceDispatch::build(d, tx);
         let send: SendOsc = Arc::new(|_| {});
         let say = |address: &str, args: Vec<OscType>| {
-            dispatch_to_device(&state, OscMessage { addr: address.into(), args }, &send, &crate::common::no_reply(), "127.0.0.1:9999".parse().unwrap());
+            dispatch_to_device(
+                &state,
+                OscMessage {
+                    addr: address.into(),
+                    args,
+                },
+                &send,
+                &crate::common::no_reply(),
+                "127.0.0.1:9999".parse().unwrap(),
+            );
             rx.try_iter().map(|p| p.bytes).collect::<Vec<_>>()
         };
-        assert_eq!(say("/box/probe", vec![]), [vec![0xF0, 100, 0xF7]], "the default before anything is sent");
+        assert_eq!(
+            say("/box/probe", vec![]),
+            [vec![0xF0, 100, 0xF7]],
+            "the default before anything is sent"
+        );
         say("/box/level", vec![OscType::Int(55)]);
-        assert_eq!(say("/box/probe", vec![]), [vec![0xF0, 55, 0xF7]], "then the value sent");
+        assert_eq!(
+            say("/box/probe", vec![]),
+            [vec![0xF0, 55, 0xF7]],
+            "then the value sent"
+        );
     }
 }

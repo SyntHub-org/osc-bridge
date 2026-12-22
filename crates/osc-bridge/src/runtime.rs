@@ -10,13 +10,15 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::args;
-use crate::device::{address_text, attached_docs, full_osc_path, prefixed, sendable_way, under_prefix};
+use crate::device::{
+    address_text, attached_docs, full_osc_path, prefixed, sendable_way, under_prefix,
+};
 use crate::frame::{self, Bindings, Value};
-use osd::{Address, CcEntry, Command, CustomCommand, Device, ParamEntry, Scalar, Way};
 use crate::midi_codec;
 use crate::programs::{Clock, Paced, SystemClock};
 use crate::routing::{self, DynamicRoutes};
 use crate::scripting::{EmitBlock, EmitOsc, EmitOscArg, ScriptContext, ScriptEngine};
+use osd::{Address, CcEntry, Command, CustomCommand, Device, ParamEntry, Scalar, Way};
 
 pub struct RuntimeOptions {
     pub device: Device,
@@ -71,9 +73,7 @@ impl Runtime {
     pub fn bind(opts: RuntimeOptions) -> Result<BoundRuntime> {
         // Software (OSC-out) drivers bypass midir entirely. Branch early so
         // the rest of run() stays unchanged for hardware (MIDI) drivers.
-        if opts.device.device.transport.as_ref().map(|t| t.kind)
-            == Some(osd::TransportKind::Osc)
-        {
+        if opts.device.device.transport.as_ref().map(|t| t.kind) == Some(osd::TransportKind::Osc) {
             return bind_osc(opts);
         }
 
@@ -82,11 +82,13 @@ impl Runtime {
         // MIDI OUT
         let output = MidiOutput::new("osc-bridge-out")?;
         let out_ports = output.ports();
-        let out_port = out_ports.get(opts.midi_out_port_idx)
+        let out_port = out_ports
+            .get(opts.midi_out_port_idx)
             .ok_or_else(|| anyhow!("no MIDI output at index {}", opts.midi_out_port_idx))?
             .clone();
         let out_name = output.port_name(&out_port).unwrap_or_else(|_| "?".into());
-        let out_conn = output.connect(&out_port, "osc-bridge-out-conn")
+        let out_conn = output
+            .connect(&out_port, "osc-bridge-out-conn")
             .map_err(|e| anyhow!("midi out: {e}"))?;
 
         let (tx, rx): (Sender<Paced>, Receiver<Paced>) = bounded(1024);
@@ -100,12 +102,16 @@ impl Runtime {
         let ws_cb = ws_clients.clone();
         let send_osc: Arc<dyn Fn(OscMessage) + Send + Sync> = Arc::new(move |msg| {
             let ws_active = ws_cb.as_ref().is_some_and(|w| w.has_clients());
-            if clients.is_empty() && !ws_active { return; }
+            if clients.is_empty() && !ws_active {
+                return;
+            }
             if let Ok(bytes) = rosc::encoder::encode(&OscPacket::Message(msg)) {
                 for tgt in &clients {
                     let _ = sock_cb.send_to(&bytes, tgt);
                 }
-                if let Some(w) = &ws_cb { w.broadcast(&bytes); }
+                if let Some(w) = &ws_cb {
+                    w.broadcast(&bytes);
+                }
             }
         });
         let fault_send = send_osc.clone();
@@ -134,7 +140,8 @@ impl Runtime {
             let mut input = MidiInput::new("osc-bridge-in")?;
             input.ignore(Ignore::None);
             let in_ports = input.ports();
-            let in_port = in_ports.get(in_idx)
+            let in_port = in_ports
+                .get(in_idx)
                 .ok_or_else(|| anyhow!("no MIDI input at index {in_idx}"))?
                 .clone();
             let in_name = input.port_name(&in_port).unwrap_or_else(|_| "?".into());
@@ -143,20 +150,30 @@ impl Runtime {
             let dev_cb = dev.clone();
             let routes_cb = routes.clone();
             let scripts_cb = script_engine.clone();
-            let conn: MidiInputConnection<()> = input.connect(
-                &in_port,
-                "osc-bridge-in-conn",
-                move |_stamp, msg, _| handle_midi_in(msg, &dev_cb, &send_osc_cb, &routes_cb, &scripts_cb),
-                (),
-            ).map_err(|e| anyhow!("midi in: {e}"))?;
+            let conn: MidiInputConnection<()> = input
+                .connect(
+                    &in_port,
+                    "osc-bridge-in-conn",
+                    move |_stamp, msg, _| {
+                        handle_midi_in(msg, &dev_cb, &send_osc_cb, &routes_cb, &scripts_cb)
+                    },
+                    (),
+                )
+                .map_err(|e| anyhow!("midi in: {e}"))?;
             Some(conn)
-        } else { None };
+        } else {
+            None
+        };
 
         eprintln!("Device:  {}", dev.device.name);
-        for line in fault_lines(&dev) { eprintln!("{line}"); }
+        for line in fault_lines(&dev) {
+            eprintln!("{line}");
+        }
         eprintln!("MIDI OUT [{}] {out_name}", opts.midi_out_port_idx);
         eprintln!("OSC IN   {}", opts.osc_bind);
-        for c in &opts.osc_clients { eprintln!("OSC OUT  {c}"); }
+        for c in &opts.osc_clients {
+            eprintln!("OSC OUT  {c}");
+        }
 
         // Build dispatcher maps (Arc so WS connection threads share them).
         let state = Arc::new(DeviceDispatch {
@@ -177,17 +194,29 @@ impl Runtime {
                 let state = state.clone();
                 let send_osc = send_osc.clone();
                 let reply_to = ws_reply_to(ws_clients.clone());
-                Arc::new(move |pkt, from| dispatch_packet_to_device(&state, pkt, &send_osc, &reply_to, from))
+                Arc::new(move |pkt, from| {
+                    dispatch_packet_to_device(&state, pkt, &send_osc, &reply_to, from)
+                })
             };
-            let local = crate::ws::serve(bind, wsc.clone(), dispatch_cb, opts.ws_allow_origins.clone())?;
+            let local = crate::ws::serve(
+                bind,
+                wsc.clone(),
+                dispatch_cb,
+                opts.ws_allow_origins.clone(),
+            )?;
             eprintln!("WS IN    {local}");
             ws_local = Some(local);
         }
 
-        let sock = UdpSocket::bind(&opts.osc_bind)
-            .with_context(|| format!("bind {}", opts.osc_bind))?;
+        let sock =
+            UdpSocket::bind(&opts.osc_bind).with_context(|| format!("bind {}", opts.osc_bind))?;
         let osc_addr = sock.local_addr()?;
-        serve_oscquery(&opts.oscquery_bind, std::slice::from_ref(dev.as_ref()), &sock, ws_local)?;
+        serve_oscquery(
+            &opts.oscquery_bind,
+            std::slice::from_ref(dev.as_ref()),
+            &sock,
+            ws_local,
+        )?;
         let osc_clients = opts.osc_clients;
         let udp_reply = udp_reply_to(sock.try_clone()?, osc_clients.clone());
 
@@ -199,18 +228,30 @@ impl Runtime {
             loop {
                 let (n, from) = match sock.recv_from(&mut buf) {
                     Ok(p) => p,
-                    Err(e) => { eprintln!("recv: {e}"); continue; }
+                    Err(e) => {
+                        eprintln!("recv: {e}");
+                        continue;
+                    }
                 };
                 match rosc::decoder::decode_udp(&buf[..n]) {
                     Ok((_, pkt)) => {
-                        answer_query(&sock, &pkt, from, std::slice::from_ref(dev.as_ref()), &osc_clients);
+                        answer_query(
+                            &sock,
+                            &pkt,
+                            from,
+                            std::slice::from_ref(dev.as_ref()),
+                            &osc_clients,
+                        );
                         dispatch_packet_to_device(&state, pkt, &send_osc, &udp_reply, from)
                     }
                     Err(e) => eprintln!("OSC decode err from {from}: {e}"),
                 }
             }
         };
-        Ok(BoundRuntime { osc_addr, serve: Box::new(serve) })
+        Ok(BoundRuntime {
+            osc_addr,
+            serve: Box::new(serve),
+        })
     }
 }
 
@@ -218,15 +259,25 @@ pub type ScriptCell = Arc<OnceLock<Mutex<ScriptEngine>>>;
 
 /// One start-up line per fault the loaded driver carries: the driver, the field, the cause.
 pub fn fault_lines(dev: &Device) -> Vec<String> {
-    crate::device::faults(dev).into_iter()
-        .map(|f| format!("Fault:   {}: {}: {} — detection answers with the Universal Identity Request",
-            f.device, f.field, f.cause))
+    crate::device::faults(dev)
+        .into_iter()
+        .map(|f| {
+            format!(
+                "Fault:   {}: {}: {} — detection answers with the Universal Identity Request",
+                f.device, f.field, f.cause
+            )
+        })
         .collect()
 }
 
 /// Start the OSCQuery listener when `bind` is set, describing `devices` as
 /// reached on `sock` (UDP) and the WebSocket at `ws`.
-pub fn serve_oscquery(bind: &Option<String>, devices: &[Device], sock: &UdpSocket, ws: Option<SocketAddr>) -> Result<()> {
+pub fn serve_oscquery(
+    bind: &Option<String>,
+    devices: &[Device],
+    sock: &UdpSocket,
+    ws: Option<SocketAddr>,
+) -> Result<()> {
     if let Some(bind) = bind {
         let local = crate::oscquery::serve(bind, devices, sock.local_addr()?, ws)?;
         eprintln!("OSCQuery http://{local}/");
@@ -238,16 +289,16 @@ pub fn serve_oscquery(bind: &Option<String>, devices: &[Device], sock: &UdpSocke
 /// served by this runtime. In single-device mode returns one entry;
 /// the orchestrator (phase 4) will feed it the full device list.
 pub fn bridge_status_replies(devices: &[Device]) -> Vec<OscMessage> {
-    devices.iter().map(|d| {
-        let slug = d.device.osc_prefix.trim_start_matches('/').to_string();
-        OscMessage {
-            addr: "/bridge/status/device".into(),
-            args: vec![
-                OscType::String(slug),
-                OscType::String("ok".into()),
-            ],
-        }
-    }).collect()
+    devices
+        .iter()
+        .map(|d| {
+            let slug = d.device.osc_prefix.trim_start_matches('/').to_string();
+            OscMessage {
+                addr: "/bridge/status/device".into(),
+                args: vec![OscType::String(slug), OscType::String("ok".into())],
+            }
+        })
+        .collect()
 }
 
 /// Build `/bridge/docs/device <slug> <markdown>` replies for every device
@@ -255,7 +306,10 @@ pub fn bridge_status_replies(devices: &[Device]) -> Vec<OscMessage> {
 /// docs are silently skipped — the client can fall back to introspection
 /// endpoints.
 pub fn bridge_docs_replies(devices: &[(Device, Option<String>)]) -> Vec<OscMessage> {
-    devices.iter().filter_map(|(d, docs)| docs_reply(d, docs.as_deref())).collect()
+    devices
+        .iter()
+        .filter_map(|(d, docs)| docs_reply(d, docs.as_deref()))
+        .collect()
 }
 
 /// The `/bridge/docs/device` reply of one device and its note.
@@ -270,7 +324,10 @@ fn docs_reply(d: &Device, docs: Option<&str>) -> Option<OscMessage> {
 
 /// The `/bridge/docs` replies for devices loaded with their notes.
 fn loaded_docs_replies(devices: &[Device]) -> Vec<OscMessage> {
-    devices.iter().filter_map(|d| docs_reply(d, attached_docs(d).as_deref())).collect()
+    devices
+        .iter()
+        .filter_map(|d| docs_reply(d, attached_docs(d).as_deref()))
+        .collect()
 }
 
 /// Replies to a `/bridge/status` or `/bridge/docs` query, None for any other
@@ -286,10 +343,20 @@ pub fn bridge_query_replies(addr: &str, devices: &[Device]) -> Option<Vec<OscMes
 /// Send the answer to a `/bridge/*` query straight back to whoever asked —
 /// a one-off caller such as the MCP `get_status` tool is not an
 /// `--osc-client`. Configured clients already get it through the broadcast.
-pub fn answer_query(sock: &UdpSocket, pkt: &OscPacket, from: SocketAddr, devices: &[Device], clients: &[SocketAddr]) {
+pub fn answer_query(
+    sock: &UdpSocket,
+    pkt: &OscPacket,
+    from: SocketAddr,
+    devices: &[Device],
+    clients: &[SocketAddr],
+) {
     let OscPacket::Message(m) = pkt else { return };
-    if clients.contains(&from) { return; }
-    let Some(replies) = bridge_query_replies(&m.addr, devices) else { return };
+    if clients.contains(&from) {
+        return;
+    }
+    let Some(replies) = bridge_query_replies(&m.addr, devices) else {
+        return;
+    };
     for r in replies {
         if let Ok(bytes) = rosc::encoder::encode(&OscPacket::Message(r)) {
             let _ = sock.send_to(&bytes, from);
@@ -312,7 +379,10 @@ pub fn midi_out_for_msg(dev: &Device, msg: &OscMessage) -> Option<Vec<u8>> {
 /// fixed channel, else `midi_out.default_channel`.
 pub fn trigger_note_on(dev: &Device, msg: &OscMessage) -> Option<Result<Vec<u8>, String>> {
     let table = dev.triggers.as_ref()?;
-    let t = table.entries.iter().find(|t| full_osc_path(dev, &t.osc) == msg.addr)?;
+    let t = table
+        .entries
+        .iter()
+        .find(|t| full_osc_path(dev, &t.osc) == msg.addr)?;
     let note_on = || -> Result<Vec<u8>, String> {
         let velocity = match msg.args.first() {
             // A boolean is no velocity: only a number is read here.
@@ -324,12 +394,22 @@ pub fn trigger_note_on(dev: &Device, msg: &OscMessage) -> Option<Result<Vec<u8>,
             Some(a) => args::index(a, [lo, hi], &format!("note of {}", t.sound))?,
             None => match t.note {
                 Some(n) => args::within(n.into(), [lo, hi], &format!("note of {}", t.sound))?,
-                None => return Err(format!("{} plays notes {lo}..={hi}: pass the note as 2nd arg", t.sound)),
+                None => {
+                    return Err(format!(
+                        "{} plays notes {lo}..={hi}: pass the note as 2nd arg",
+                        t.sound
+                    ))
+                }
             },
         };
         let channel = match msg.args.get(2) {
             Some(a) => args::index(a, [0, 15], "channel")? as u8,
-            None => t.channel.unwrap_or_else(|| dev.midi_out.as_ref().and_then(|m| m.default_channel).unwrap_or(0)),
+            None => t.channel.unwrap_or_else(|| {
+                dev.midi_out
+                    .as_ref()
+                    .and_then(|m| m.default_channel)
+                    .unwrap_or(0)
+            }),
         };
         Ok(vec![0x90 | (channel & 0x0F), note as u8, velocity as u8])
     };
@@ -340,8 +420,12 @@ pub fn trigger_note_on(dev: &Device, msg: &OscMessage) -> Option<Result<Vec<u8>,
 /// if a route is registered. None means "no dynamic route — fall through to
 /// the declarative pipeline".
 pub fn try_dynamic_cc_in(routes: &Arc<Mutex<DynamicRoutes>>, msg: &[u8]) -> Option<OscMessage> {
-    if msg.len() != 3 { return None; }
-    if msg[0] & 0xF0 != 0xB0 { return None; }
+    if msg.len() != 3 {
+        return None;
+    }
+    if msg[0] & 0xF0 != 0xB0 {
+        return None;
+    }
     let channel = msg[0] & 0x0F;
     let cc = msg[1] & 0x7F;
     let raw = msg[2] & 0x7F;
@@ -358,16 +442,26 @@ pub fn try_dynamic_cc_in(routes: &Arc<Mutex<DynamicRoutes>>, msg: &[u8]) -> Opti
 /// the corresponding MIDI CC bytes. None means "no dynamic route for this
 /// addr — fall through to declarative command/param matching", or a value the
 /// route refuses.
-pub fn try_dynamic_osc_out(routes: &Arc<Mutex<DynamicRoutes>>, msg: &OscMessage) -> Option<Vec<u8>> {
+pub fn try_dynamic_osc_out(
+    routes: &Arc<Mutex<DynamicRoutes>>,
+    msg: &OscMessage,
+) -> Option<Vec<u8>> {
     dynamic_out(routes, msg)?.ok()
 }
 
 /// The CC of the route at `msg.addr`: a float from 0 to 1, or an int from 0 to 127.
-fn dynamic_out(routes: &Arc<Mutex<DynamicRoutes>>, msg: &OscMessage) -> Option<Result<Vec<u8>, String>> {
+fn dynamic_out(
+    routes: &Arc<Mutex<DynamicRoutes>>,
+    msg: &OscMessage,
+) -> Option<Result<Vec<u8>, String>> {
     let g = routes.lock().ok()?;
     let route = g.lookup_osc(&msg.addr)?;
     let normal = |f: f64, received: &dyn std::fmt::Display| {
-        if (0.0..=1.0).contains(&f) { Ok(routing::norm_to_u7(f as f32)) } else { Err(format!("value: {received} is outside 0 to 1")) }
+        if (0.0..=1.0).contains(&f) {
+            Ok(routing::norm_to_u7(f as f32))
+        } else {
+            Err(format!("value: {received} is outside 0 to 1"))
+        }
     };
     let u7 = match msg.args.first() {
         None => Err("this address needs a value".to_string()),
@@ -397,28 +491,86 @@ pub struct PerformanceRoute {
 }
 
 const fn req(name: &'static str, max: i64) -> PerformanceArg {
-    PerformanceArg { name, min: 0, max, default: None }
+    PerformanceArg {
+        name,
+        min: 0,
+        max,
+        default: None,
+    }
 }
 const fn opt(name: &'static str, max: i64, default: i64) -> PerformanceArg {
-    PerformanceArg { name, min: 0, max, default: Some(default) }
+    PerformanceArg {
+        name,
+        min: 0,
+        max,
+        default: Some(default),
+    }
 }
 
 /// The performance routes, the channel last in each (its default is the `midi_out` one).
 pub const PERFORMANCE_ROUTES: [PerformanceRoute; 7] = [
-    PerformanceRoute { path: "/note/on", title: "Start a note", args: &[req("note", 127), req("velocity", 127), opt("channel", 15, 0)] },
-    PerformanceRoute { path: "/note/off", title: "Release a note", args: &[req("note", 127), opt("velocity", 127, 0), opt("channel", 15, 0)] },
-    PerformanceRoute { path: "/pitchbend", title: "Bend the pitch, 8192 is the centre", args: &[req("value", 16383), opt("channel", 15, 0)] },
-    PerformanceRoute { path: "/aftertouch", title: "Press on the whole channel", args: &[req("pressure", 127), opt("channel", 15, 0)] },
-    PerformanceRoute { path: "/poly_aftertouch", title: "Press on one note", args: &[req("note", 127), req("pressure", 127), opt("channel", 15, 0)] },
-    PerformanceRoute { path: "/program_change", title: "Select a program", args: &[req("program", 127), opt("channel", 15, 0)] },
-    PerformanceRoute { path: "/cc/<controller>", title: "Send a control change", args: &[req("controller", 127), req("value", 127), opt("channel", 15, 0)] },
+    PerformanceRoute {
+        path: "/note/on",
+        title: "Start a note",
+        args: &[
+            req("note", 127),
+            req("velocity", 127),
+            opt("channel", 15, 0),
+        ],
+    },
+    PerformanceRoute {
+        path: "/note/off",
+        title: "Release a note",
+        args: &[
+            req("note", 127),
+            opt("velocity", 127, 0),
+            opt("channel", 15, 0),
+        ],
+    },
+    PerformanceRoute {
+        path: "/pitchbend",
+        title: "Bend the pitch, 8192 is the centre",
+        args: &[req("value", 16383), opt("channel", 15, 0)],
+    },
+    PerformanceRoute {
+        path: "/aftertouch",
+        title: "Press on the whole channel",
+        args: &[req("pressure", 127), opt("channel", 15, 0)],
+    },
+    PerformanceRoute {
+        path: "/poly_aftertouch",
+        title: "Press on one note",
+        args: &[
+            req("note", 127),
+            req("pressure", 127),
+            opt("channel", 15, 0),
+        ],
+    },
+    PerformanceRoute {
+        path: "/program_change",
+        title: "Select a program",
+        args: &[req("program", 127), opt("channel", 15, 0)],
+    },
+    PerformanceRoute {
+        path: "/cc/<controller>",
+        title: "Send a control change",
+        args: &[
+            req("controller", 127),
+            req("value", 127),
+            opt("channel", 15, 0),
+        ],
+    },
 ];
 
 /// Handle the standard performance-MIDI OSC routes enabled by `midi_out`.
 /// Returns the assembled MIDI bytes or the reason an argument is refused, or
 /// None if `msg.addr` is not a performance route for this device or lacks an
 /// argument it needs.
-fn try_midi_out(msg: &OscMessage, mo: &osd::MidiOut, prefix: &str) -> Option<Result<Vec<u8>, String>> {
+fn try_midi_out(
+    msg: &OscMessage,
+    mo: &osd::MidiOut,
+    prefix: &str,
+) -> Option<Result<Vec<u8>, String>> {
     /// The 7 bits of a value, a note or a number.
     const U7: [i64; 2] = [0, 127];
     /// The read argument, or the refusal that ends the route.
@@ -483,7 +635,6 @@ fn try_midi_out(msg: &OscMessage, mo: &osd::MidiOut, prefix: &str) -> Option<Res
     Some(Ok(bytes))
 }
 
-
 /// Whether the driver holds Lua: what `osd` says the reader needs.
 fn device_uses_scripting(dev: &Device) -> bool {
     !dev.derived_capabilities().is_empty()
@@ -492,7 +643,9 @@ fn device_uses_scripting(dev: &Device) -> bool {
 /// Hand the engine the value a command just sent (its last numeric OSC
 /// argument), for `parameterMap.get`.
 fn record_sent_value(cell: &ScriptCell, cmd: &Command, args: &[OscType]) {
-    if !crate::scripting::is_electra_parameter(cmd) { return; }
+    if !crate::scripting::is_electra_parameter(cmd) {
+        return;
+    }
     let Some(m) = cell.get() else { return };
     let v = args.iter().rev().find_map(|a| match a {
         OscType::Int(i) => Some(*i as i64),
@@ -501,15 +654,26 @@ fn record_sent_value(cell: &ScriptCell, cmd: &Command, args: &[OscType]) {
         OscType::Double(f) => Some(*f as i64),
         _ => None,
     });
-    if let (Some(v), Ok(e)) = (v, m.lock()) { e.record_value(&address_text(&cmd.osc), v); }
+    if let (Some(v), Ok(e)) = (v, m.lock()) {
+        e.record_value(&address_text(&cmd.osc), v);
+    }
 }
 
 /// Hand the engine the value a device reply carries (its last numeric OSC
 /// argument) when the reply's address is that of a command Electra One numbers,
 /// for `parameterMap.get`.
 fn record_received_value(cell: &ScriptCell, dev: &Device, m: &OscMessage) {
-    let Some(rel) = under_prefix(&m.addr, &dev.device.osc_prefix) else { return };
-    let Some(cmd) = dev.commands.iter().flatten().find(|c| crate::scripting::is_electra_parameter(c) && address_text(&c.osc) == rel) else { return };
+    let Some(rel) = under_prefix(&m.addr, &dev.device.osc_prefix) else {
+        return;
+    };
+    let Some(cmd) = dev
+        .commands
+        .iter()
+        .flatten()
+        .find(|c| crate::scripting::is_electra_parameter(c) && address_text(&c.osc) == rel)
+    else {
+        return;
+    };
     record_sent_value(cell, cmd, &m.args);
 }
 
@@ -523,10 +687,15 @@ fn maybe_run_cmd_script(
     msg_addr: &str,
     ans: &Answer,
 ) -> Option<Vec<u8>> {
-    let Some(code) = &cmd.script else { return Some(frame); };
+    let Some(code) = &cmd.script else {
+        return Some(frame);
+    };
     let osc = address_text(&cmd.osc);
     let Some(m) = cell.get() else {
-        ans.fault(msg_addr, "command script ignored: script engine unavailable");
+        ans.fault(
+            msg_addr,
+            "command script ignored: script engine unavailable",
+        );
         return Some(frame);
     };
     let ctx = ScriptContext {
@@ -568,7 +737,10 @@ fn run_custom_command(
     ans: &Answer,
 ) {
     let Some(m) = cell.get() else {
-        ans.fault(&msg.addr, "custom command skipped: script engine unavailable");
+        ans.fault(
+            &msg.addr,
+            "custom command skipped: script engine unavailable",
+        );
         return;
     };
 
@@ -606,7 +778,10 @@ fn run_custom_command(
             let o = g.drain_osc_emits();
             (r, e, o)
         }
-        Err(_) => { ans.fault(&msg.addr, "script engine lock poisoned"); return; }
+        Err(_) => {
+            ans.fault(&msg.addr, "script engine lock poisoned");
+            return;
+        }
     };
 
     // Emit any OSC messages the script requested via ob.emit_osc (introspection).
@@ -643,7 +818,9 @@ fn run_reply_script(
     cell: &ScriptCell,
     ans: &Answer,
 ) -> bool {
-    let Some(code) = &rp.script else { return true; };
+    let Some(code) = &rp.script else {
+        return true;
+    };
     let emit = address_text(&rp.emit_osc);
     let Some(m) = cell.get() else {
         ans.fault(&emit, "reply script skipped: script engine unavailable");
@@ -684,16 +861,21 @@ fn run_reply_script(
     // dropping with a warning is acceptable (reply scripts in practice only
     // update state via ob.set_current_page / ob.state).
     if !emits.is_empty() {
-        eprintln!("  reply.script {emit} emitted {} SysEx block(s) but emits \
+        eprintln!(
+            "  reply.script {emit} emitted {} SysEx block(s) but emits \
                    from reply scripts are not yet plumbed to MIDI out",
-                  emits.len());
+            emits.len()
+        );
     }
 
     match outcome {
         Ok(None) => false, // script dropped the event
         Ok(Some(_)) => true,
         Err(e) => {
-            ans.fault(&emit, format!("reply script failed, OSC emitted anyway: {e:#}"));
+            ans.fault(
+                &emit,
+                format!("reply script failed, OSC emitted anyway: {e:#}"),
+            );
             true
         }
     }
@@ -702,13 +884,20 @@ fn run_reply_script(
 /// Fan out script-emitted OSC messages through the runtime's send_osc.
 fn send_script_osc(send_osc: &SendOsc, emits: &[EmitOsc]) {
     for em in emits {
-        let args = em.args.iter().map(|a| match a {
-            EmitOscArg::Int(i) => OscType::Long(*i),
-            EmitOscArg::Float(f) => OscType::Float(*f as f32),
-            EmitOscArg::Str(s) => OscType::String(s.clone()),
-            EmitOscArg::Bool(b) => OscType::Bool(*b),
-        }).collect();
-        send_osc(OscMessage { addr: em.addr.clone(), args });
+        let args = em
+            .args
+            .iter()
+            .map(|a| match a {
+                EmitOscArg::Int(i) => OscType::Long(*i),
+                EmitOscArg::Float(f) => OscType::Float(*f as f32),
+                EmitOscArg::Str(s) => OscType::String(s.clone()),
+                EmitOscArg::Bool(b) => OscType::Bool(*b),
+            })
+            .collect();
+        send_osc(OscMessage {
+            addr: em.addr.clone(),
+            args,
+        });
     }
 }
 
@@ -730,14 +919,28 @@ fn enqueue_emits(
     }
 }
 
-fn apply_transform(cell: &ScriptCell, expr: Option<&String>, value: i64, addr: &str, ans: &Answer) -> i64 {
-    let Some(code) = expr else { return value; };
+fn apply_transform(
+    cell: &ScriptCell,
+    expr: Option<&String>,
+    value: i64,
+    addr: &str,
+    ans: &Answer,
+) -> i64 {
+    let Some(code) = expr else {
+        return value;
+    };
     let Some(m) = cell.get() else {
-        ans.fault(addr, "transform ignored, raw value used: script engine unavailable");
+        ans.fault(
+            addr,
+            "transform ignored, raw value used: script engine unavailable",
+        );
         return value;
     };
     let Ok(g) = m.lock() else {
-        ans.fault(addr, "transform ignored, raw value used: script engine lock poisoned");
+        ans.fault(
+            addr,
+            "transform ignored, raw value used: script engine lock poisoned",
+        );
         return value;
     };
     match g.eval_transform(code, value) {
@@ -774,19 +977,37 @@ fn bridge_key(send_osc: &SendOsc) -> usize {
 /// Notes that `from` asked a read of this bridge: it receives what the device says for 3 s.
 /// A second read of the same sender renews its window.
 fn note_read(send_osc: &SendOsc, reply_to: &ReplyTo, from: SocketAddr) {
-    if from.ip().is_unspecified() { return; }
+    if from.ip().is_unspecified() {
+        return;
+    }
     let bridge = bridge_key(send_osc);
     let Ok(mut reads) = READS.lock() else { return };
     let now = Instant::now();
-    reads.retain(|r| now.duration_since(r.at) < READ_WINDOW && !(r.bridge == bridge && r.from == from));
-    let mine: Vec<usize> = reads.iter().enumerate().filter(|(_, r)| r.bridge == bridge).map(|(i, _)| i).collect();
+    reads.retain(|r| {
+        now.duration_since(r.at) < READ_WINDOW && !(r.bridge == bridge && r.from == from)
+    });
+    let mine: Vec<usize> = reads
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.bridge == bridge)
+        .map(|(i, _)| i)
+        .collect();
     if mine.len() >= READS_IN_PROGRESS {
         let oldest = mine.len() + 1 - READS_IN_PROGRESS;
         let drop: Vec<usize> = mine[..oldest].to_vec();
         let mut i = 0;
-        reads.retain(|_| { let keep = !drop.contains(&i); i += 1; keep });
+        reads.retain(|_| {
+            let keep = !drop.contains(&i);
+            i += 1;
+            keep
+        });
     }
-    reads.push(PendingRead { bridge, from, reply_to: reply_to.clone(), at: now });
+    reads.push(PendingRead {
+        bridge,
+        from,
+        reply_to: reply_to.clone(),
+        at: now,
+    });
 }
 
 thread_local! {
@@ -802,10 +1023,16 @@ fn tell_askers(send_osc: &SendOsc, m: &OscMessage) {
         let Ok(mut reads) = READS.lock() else { return };
         let now = Instant::now();
         reads.retain(|r| now.duration_since(r.at) < READ_WINDOW);
-        reads.iter().filter(|r| r.bridge == bridge).map(|r| (r.from, r.reply_to.clone())).collect()
+        reads
+            .iter()
+            .filter(|r| r.bridge == bridge)
+            .map(|r| (r.from, r.reply_to.clone()))
+            .collect()
     };
     TELLING_ASKERS.set(true);
-    for (from, reply_to) in askers { reply_to(from, m.clone()); }
+    for (from, reply_to) in askers {
+        reply_to(from, m.clone());
+    }
     TELLING_ASKERS.set(false);
 }
 
@@ -827,8 +1054,17 @@ pub struct OutQueue<F: FnMut(&[u8])> {
 
 impl<F: FnMut(&[u8])> OutQueue<F> {
     pub fn new(rate_hz: u32, sink: F) -> Self {
-        let interval = if rate_hz > 0 { Duration::from_micros(1_000_000 / rate_hz as u64) } else { Duration::ZERO };
-        Self { interval, sink, waiting: VecDeque::new(), last: None }
+        let interval = if rate_hz > 0 {
+            Duration::from_micros(1_000_000 / rate_hz as u64)
+        } else {
+            Duration::ZERO
+        };
+        Self {
+            interval,
+            sink,
+            waiting: VecDeque::new(),
+            last: None,
+        }
     }
 
     pub fn push(&mut self, message: Paced) {
@@ -838,10 +1074,19 @@ impl<F: FnMut(&[u8])> OutQueue<F> {
     /// Send what waits, in order, each after the wait it owes since the message before.
     pub fn drain(&mut self, clock: &mut dyn Clock) {
         while let Some(m) = self.waiting.pop_front() {
-            let owed = m.pause.unwrap_or(Duration::ZERO).max(if self.last.is_some() { self.interval } else { Duration::ZERO });
+            let owed = m
+                .pause
+                .unwrap_or(Duration::ZERO)
+                .max(if self.last.is_some() {
+                    self.interval
+                } else {
+                    Duration::ZERO
+                });
             if let Some(last) = self.last {
                 let wait = owed.saturating_sub(last.elapsed());
-                if !wait.is_zero() { clock.sleep(wait); }
+                if !wait.is_zero() {
+                    clock.sleep(wait);
+                }
             } else if !owed.is_zero() {
                 clock.sleep(owed);
             }
@@ -852,14 +1097,23 @@ impl<F: FnMut(&[u8])> OutQueue<F> {
 }
 
 /// Serve `rx` on a thread: every message that arrives goes through an `OutQueue` to `conn`.
-pub(crate) fn spawn_out_queue(mut conn: MidiOutputConnection, rx: Receiver<Paced>, rate_hz: u32, send_osc: SendOsc) {
+pub(crate) fn spawn_out_queue(
+    mut conn: MidiOutputConnection,
+    rx: Receiver<Paced>,
+    rate_hz: u32,
+    send_osc: SendOsc,
+) {
     std::thread::spawn(move || {
         let mut queue = OutQueue::new(rate_hz, move |b: &[u8]| {
-            if let Err(e) = conn.send(b) { midi_send_fault(&send_osc, e); }
+            if let Err(e) = conn.send(b) {
+                midi_send_fault(&send_osc, e);
+            }
         });
         while let Ok(first) = rx.recv() {
             queue.push(first);
-            while let Ok(m) = rx.try_recv() { queue.push(m); }
+            while let Ok(m) = rx.try_recv() {
+                queue.push(m);
+            }
             queue.drain(&mut SystemClock);
         }
     });
@@ -873,7 +1127,10 @@ pub fn handle_midi_in(
     scripts: &ScriptCell,
 ) {
     // What the device says goes to the declared clients and to the authors of the reads in progress.
-    let emit = |m: OscMessage| { tell_askers(send, &m); send(m); };
+    let emit = |m: OscMessage| {
+        tell_askers(send, &m);
+        send(m);
+    };
     // Dynamic-route fast path: reconfigurable controllers (Electra).
     if let Some(osc_msg) = try_dynamic_cc_in(routes, msg) {
         emit(osc_msg);
@@ -888,21 +1145,34 @@ pub fn handle_midi_in(
         }
         // Attempt to match one of the reply patterns
         for rp in dev.replies.iter().flatten() {
-            if let Some(bindings) = match_reply(msg, dev, rp.match_frame.as_deref().unwrap_or_default()) {
+            if let Some(bindings) =
+                match_reply(msg, dev, rp.match_frame.as_deref().unwrap_or_default())
+            {
                 // Optional reply.script: lets drivers update state (e.g.
                 // ob.set_current_page) in response to device-initiated events.
                 // Returning nil from the script drops the OSC emission.
-                if rp.script.is_some() && !run_reply_script(rp, &bindings, dev, scripts, &Answer::broadcast(send)) {
+                if rp.script.is_some()
+                    && !run_reply_script(rp, &bindings, dev, scripts, &Answer::broadcast(send))
+                {
                     return;
                 }
-                let m = emit_reply_osc(&rp.emit_osc, rp.emit_args.as_deref(), &dev.device.osc_prefix, &bindings);
+                let m = emit_reply_osc(
+                    &rp.emit_osc,
+                    rp.emit_args.as_deref(),
+                    &dev.device.osc_prefix,
+                    &bindings,
+                );
                 record_received_value(scripts, dev, &m);
                 emit(m);
                 return;
             }
         }
         // Fallback: emit raw hex for power users
-        let hex = msg.iter().map(|b| format!("{:02X}", b)).collect::<Vec<_>>().join(" ");
+        let hex = msg
+            .iter()
+            .map(|b| format!("{:02X}", b))
+            .collect::<Vec<_>>()
+            .join(" ");
         emit(OscMessage {
             addr: format!("{}/sysex/raw", dev.device.osc_prefix),
             args: vec![OscType::String(hex)],
@@ -919,15 +1189,21 @@ pub fn handle_midi_in(
 /// captured bindings if matched.
 fn match_reply(msg: &[u8], dev: &Device, pattern: &[osd::FrameToken]) -> Option<Bindings> {
     let mut body = msg.strip_prefix(frame::sysex_header(dev))?;
-    if frame::sysex_header(dev).first() == Some(&0xF0) && pattern.last() != Some(&osd::FrameToken::Byte(0xF7)) {
+    if frame::sysex_header(dev).first() == Some(&0xF0)
+        && pattern.last() != Some(&osd::FrameToken::Byte(0xF7))
+    {
         body = body.strip_suffix(&[0xF7])?;
     }
-    if body.len() != pattern.len() { return None; }
+    if body.len() != pattern.len() {
+        return None;
+    }
     let mut b = Bindings::new();
     for (pat, byte) in pattern.iter().zip(body.iter()) {
         match pat {
             osd::FrameToken::Byte(l) => {
-                if l != byte { return None; }
+                if l != byte {
+                    return None;
+                }
             }
             osd::FrameToken::Part(osd::FramePart::Capture(name)) => b.set_u7(name, *byte),
             osd::FrameToken::Part(osd::FramePart::Any) => {}
@@ -945,12 +1221,19 @@ fn match_reply(msg: &[u8], dev: &Device, pattern: &[osd::FrameToken]) -> Option<
     Some(b)
 }
 
-fn emit_reply_osc(tpl: &Address, emit_args: Option<&[Scalar]>, prefix: &str, bindings: &Bindings) -> OscMessage {
+fn emit_reply_osc(
+    tpl: &Address,
+    emit_args: Option<&[Scalar]>,
+    prefix: &str,
+    bindings: &Bindings,
+) -> OscMessage {
     let (tpl, emit_args) = reply_parts(tpl, emit_args);
     let addr = prefixed(prefix, &address_text(&tpl));
     let mut args = Vec::new();
     for a in &emit_args {
-        let (Scalar::Capture(key) | Scalar::Arg(key)) = a else { continue };
+        let (Scalar::Capture(key) | Scalar::Arg(key)) = a else {
+            continue;
+        };
         if let Some(Value::U7(v)) = bindings.get(key) {
             args.push(OscType::Int(*v as i32));
         } else if let Some(Value::U14(v)) = bindings.get(key) {
@@ -967,13 +1250,18 @@ pub struct CommandHandler {
     pub pattern_parts: Vec<Part>,
 }
 
-pub enum Part { Literal(String), Capture(String) }
+pub enum Part {
+    Literal(String),
+    Capture(String),
+}
 
 pub fn parse_osc_tpl(tpl: &str) -> Vec<Part> {
     let mut out = Vec::new();
     let mut rest = tpl;
     while let Some(open) = rest.find('{') {
-        if open > 0 { out.push(Part::Literal(rest[..open].to_string())); }
+        if open > 0 {
+            out.push(Part::Literal(rest[..open].to_string()));
+        }
         if let Some(close) = rest[open..].find('}') {
             let name = rest[open + 1..open + close].to_string();
             out.push(Part::Capture(name));
@@ -983,7 +1271,9 @@ pub fn parse_osc_tpl(tpl: &str) -> Vec<Part> {
             break;
         }
     }
-    if !rest.is_empty() { out.push(Part::Literal(rest.to_string())); }
+    if !rest.is_empty() {
+        out.push(Part::Literal(rest.to_string()));
+    }
     out
 }
 
@@ -995,14 +1285,22 @@ pub fn match_osc_path(parts: &[Part], addr: &str) -> Option<HashMap<String, Stri
         match p {
             Part::Literal(s) => {
                 let lb = s.as_bytes();
-                if idx + lb.len() > bytes.len() { return None; }
-                if &bytes[idx..idx + lb.len()] != lb { return None; }
+                if idx + lb.len() > bytes.len() {
+                    return None;
+                }
+                if &bytes[idx..idx + lb.len()] != lb {
+                    return None;
+                }
                 idx += lb.len();
             }
             Part::Capture(name) => {
                 // Capture up to the next literal (or end of string)
                 let next_literal = parts.get(i + 1).and_then(|p| {
-                    if let Part::Literal(s) = p { Some(s.as_str()) } else { None }
+                    if let Part::Literal(s) = p {
+                        Some(s.as_str())
+                    } else {
+                        None
+                    }
                 });
                 let end = if let Some(lit) = next_literal {
                     let needle = lit.as_bytes();
@@ -1018,19 +1316,36 @@ pub fn match_osc_path(parts: &[Part], addr: &str) -> Option<HashMap<String, Stri
             }
         }
     }
-    if idx == bytes.len() { Some(captures) } else { None }
+    if idx == bytes.len() {
+        Some(captures)
+    } else {
+        None
+    }
 }
 
 /// The first handler matching an address wins, so the ones with fewer
 /// captures come first: a script's `/param/cutoff` before the norns'
 /// `/param/{id}`. Ties keep the driver's order.
 pub fn build_command_map(dev: &Device) -> Vec<CommandHandler> {
-    let mut cmds: Vec<CommandHandler> = dev.commands.iter().flatten().map(|c| {
-        let full = full_osc_path(dev, &address_text(&c.osc));
-        let pattern_parts = parse_osc_tpl(&full);
-        CommandHandler { cmd: c.clone(), pattern_parts }
-    }).collect();
-    cmds.sort_by_key(|h| h.pattern_parts.iter().filter(|p| matches!(p, Part::Capture(_))).count());
+    let mut cmds: Vec<CommandHandler> = dev
+        .commands
+        .iter()
+        .flatten()
+        .map(|c| {
+            let full = full_osc_path(dev, &address_text(&c.osc));
+            let pattern_parts = parse_osc_tpl(&full);
+            CommandHandler {
+                cmd: c.clone(),
+                pattern_parts,
+            }
+        })
+        .collect();
+    cmds.sort_by_key(|h| {
+        h.pattern_parts
+            .iter()
+            .filter(|p| matches!(p, Part::Capture(_)))
+            .count()
+    });
     cmds
 }
 
@@ -1065,8 +1380,12 @@ pub type ReplyTo = Arc<dyn Fn(SocketAddr, OscMessage) + Send + Sync>;
 /// A declared client (`--osc-client`) already hears what the bridge broadcasts, so it is not answered twice.
 pub(crate) fn udp_reply_to(sock: UdpSocket, declared: Vec<SocketAddr>) -> ReplyTo {
     Arc::new(move |to, m| {
-        if declared.contains(&to) { return; }
-        if let Ok(bytes) = rosc::encoder::encode(&OscPacket::Message(m)) { let _ = sock.send_to(&bytes, to); }
+        if declared.contains(&to) {
+            return;
+        }
+        if let Ok(bytes) = rosc::encoder::encode(&OscPacket::Message(m)) {
+            let _ = sock.send_to(&bytes, to);
+        }
     })
 }
 
@@ -1074,8 +1393,12 @@ pub(crate) fn udp_reply_to(sock: UdpSocket, declared: Vec<SocketAddr>) -> ReplyT
 pub(crate) fn ws_reply_to(clients: Option<crate::ws::WsClients>) -> ReplyTo {
     Arc::new(move |to, m| {
         // What the askers of a read are told is broadcast too: a WebSocket client has it there.
-        if TELLING_ASKERS.get() { return; }
-        if let (Some(w), Ok(bytes)) = (&clients, rosc::encoder::encode(&OscPacket::Message(m))) { w.send_to(to, &bytes); }
+        if TELLING_ASKERS.get() {
+            return;
+        }
+        if let (Some(w), Ok(bytes)) = (&clients, rosc::encoder::encode(&OscPacket::Message(m))) {
+            w.send_to(to, &bytes);
+        }
     })
 }
 
@@ -1089,12 +1412,20 @@ pub(crate) struct Answer<'a> {
 
 impl<'a> Answer<'a> {
     pub(crate) fn new(send_osc: &'a SendOsc, reply_to: &'a ReplyTo, from: SocketAddr) -> Self {
-        Self { send_osc, reply_to: Some(reply_to), from }
+        Self {
+            send_osc,
+            reply_to: Some(reply_to),
+            from,
+        }
     }
 
     /// A message with no sender (an incoming MIDI message): faults are broadcast.
     fn broadcast(send_osc: &'a SendOsc) -> Self {
-        Self { send_osc, reply_to: None, from: SocketAddr::from(([0, 0, 0, 0], 0)) }
+        Self {
+            send_osc,
+            reply_to: None,
+            from: SocketAddr::from(([0, 0, 0, 0], 0)),
+        }
     }
 
     /// `/bridge/fault <address> <reason>`; the standard error repeats it.
@@ -1108,7 +1439,9 @@ impl<'a> Answer<'a> {
         match self.reply_to {
             Some(reply_to) if !self.from.ip().is_unspecified() => reply_to(self.from, m),
             _ => {
-                if self.reply_to.is_none() { tell_askers(self.send_osc, &m); }
+                if self.reply_to.is_none() {
+                    tell_askers(self.send_osc, &m);
+                }
                 (self.send_osc)(m);
             }
         }
@@ -1128,14 +1461,26 @@ pub(crate) fn each_message_then_sync(
         match pkt {
             OscPacket::Message(m) if m.addr == "/bridge/sync" => syncs.push(m.args),
             OscPacket::Message(m) => handle(m),
-            OscPacket::Bundle(b) => for p in b.content { walk(p, handle, syncs); },
+            OscPacket::Bundle(b) => {
+                for p in b.content {
+                    walk(p, handle, syncs);
+                }
+            }
         }
     }
     let mut syncs = Vec::new();
     walk(pkt, &mut handle, &mut syncs);
-    if from.ip().is_unspecified() { return; }
+    if from.ip().is_unspecified() {
+        return;
+    }
     for args in syncs {
-        reply_to(from, OscMessage { addr: "/bridge/done".into(), args });
+        reply_to(
+            from,
+            OscMessage {
+                addr: "/bridge/done".into(),
+                args,
+            },
+        );
     }
 }
 
@@ -1166,7 +1511,15 @@ impl DeviceDispatch {
                 let _ = scripts.set(Mutex::new(e));
             }
         }
-        Self { device: dev, cmds, params, cc_params, routes, scripts, tx }
+        Self {
+            device: dev,
+            cmds,
+            params,
+            cc_params,
+            routes,
+            scripts,
+            tx,
+        }
     }
 }
 
@@ -1179,7 +1532,13 @@ pub fn encode(device: Device, msg: OscMessage) -> Vec<Vec<u8>> {
     let state = DeviceDispatch::build(device, tx);
     let discard: SendOsc = Arc::new(|_| {});
     let nobody: ReplyTo = Arc::new(|_, _| {});
-    dispatch_to_device(&state, msg, &discard, &nobody, SocketAddr::from(([0, 0, 0, 0], 0)));
+    dispatch_to_device(
+        &state,
+        msg,
+        &discard,
+        &nobody,
+        SocketAddr::from(([0, 0, 0, 0], 0)),
+    );
     rx.try_iter().map(|p| p.bytes).collect()
 }
 
@@ -1206,7 +1565,9 @@ pub fn dispatch_packet_to_device(
     reply_to: &ReplyTo,
     from: SocketAddr,
 ) {
-    each_message_then_sync(pkt, reply_to, from, |m| handle_message(m, state, send_osc, reply_to, from));
+    each_message_then_sync(pkt, reply_to, from, |m| {
+        handle_message(m, state, send_osc, reply_to, from)
+    });
 }
 
 /// Per-device dispatch state for an OSC-transport (software) device — the
@@ -1226,16 +1587,26 @@ impl OscDeviceHandle {
     /// can pass its own (route-aware) `send_osc`.
     pub fn build(device: Device) -> Result<Self> {
         let dev = Arc::new(device);
-        let transport = dev.device.transport.as_ref()
+        let transport = dev
+            .device
+            .transport
+            .as_ref()
             .ok_or_else(|| anyhow!("OSC device requires device.transport block"))?;
         let host = transport.host.as_deref().unwrap_or("127.0.0.1");
-        let port = transport.port
+        let port = transport
+            .port
             .ok_or_else(|| anyhow!("OSC device requires device.transport.port"))?;
-        let target_addr: SocketAddr = format!("{host}:{port}").parse()
+        let target_addr: SocketAddr = format!("{host}:{port}")
+            .parse()
             .with_context(|| format!("invalid OSC target {host}:{port}"))?;
         let target_sock = Arc::new(UdpSocket::bind("0.0.0.0:0")?);
         let cmds = build_command_map(&dev);
-        Ok(Self { device: dev, cmds, target_sock, target_addr })
+        Ok(Self {
+            device: dev,
+            cmds,
+            target_sock,
+            target_addr,
+        })
     }
 }
 
@@ -1247,12 +1618,33 @@ pub fn dispatch_osc_to_device(
     reply_to: &ReplyTo,
     from: SocketAddr,
 ) {
-    handle_osc_message(msg, &handle.device, &handle.cmds,
-                       (&handle.target_sock, handle.target_addr), send_osc, reply_to, from);
+    handle_osc_message(
+        msg,
+        &handle.device,
+        &handle.cmds,
+        (&handle.target_sock, handle.target_addr),
+        send_osc,
+        reply_to,
+        from,
+    );
 }
 
-fn handle_message(msg: OscMessage, state: &DeviceDispatch, send_osc: &SendOsc, reply_to: &ReplyTo, from: SocketAddr) {
-    let DeviceDispatch { device: dev, cmds, params, cc_params, routes, scripts, tx } = state;
+fn handle_message(
+    msg: OscMessage,
+    state: &DeviceDispatch,
+    send_osc: &SendOsc,
+    reply_to: &ReplyTo,
+    from: SocketAddr,
+) {
+    let DeviceDispatch {
+        device: dev,
+        cmds,
+        params,
+        cc_params,
+        routes,
+        scripts,
+        tx,
+    } = state;
     let ans = &Answer::new(send_osc, reply_to, from);
     // /bridge/status — RPC-style health check; emit one reply per device.
     if msg.addr == "/bridge/status" {
@@ -1291,8 +1683,16 @@ fn handle_message(msg: OscMessage, state: &DeviceDispatch, send_osc: &SendOsc, r
 
     // The same addresses on every device: identity, program recall and dump.
     match crate::programs::uniform_osc(dev, &msg.addr, &msg.args) {
-        Some(Ok(frames)) => { for f in frames { enqueue_paced(tx, f, &msg.addr, ans); } return; }
-        Some(Err(e)) => { ans.fault(&msg.addr, e); return; }
+        Some(Ok(frames)) => {
+            for f in frames {
+                enqueue_paced(tx, f, &msg.addr, ans);
+            }
+            return;
+        }
+        Some(Err(e)) => {
+            ans.fault(&msg.addr, e);
+            return;
+        }
         None => {}
     }
 
@@ -1307,8 +1707,14 @@ fn handle_message(msg: OscMessage, state: &DeviceDispatch, send_osc: &SendOsc, r
 
     // Named note triggers (drum machines, samplers).
     match trigger_note_on(dev, &msg) {
-        Some(Ok(bytes)) => { enqueue(tx, bytes, &msg.addr, ans); return; }
-        Some(Err(e)) => { ans.fault(&msg.addr, format!("trigger: {e}")); return; }
+        Some(Ok(bytes)) => {
+            enqueue(tx, bytes, &msg.addr, ans);
+            return;
+        }
+        Some(Err(e)) => {
+            ans.fault(&msg.addr, format!("trigger: {e}"));
+            return;
+        }
         None => {}
     }
 
@@ -1317,11 +1723,22 @@ fn handle_message(msg: OscMessage, state: &DeviceDispatch, send_osc: &SendOsc, r
         let sent = || -> Result<Vec<Vec<u8>>, String> {
             let v = msg.args.first().ok_or("this address needs a value")?;
             let way = sendable_way(&entry.ways, &CONTROL_KINDS).map_err(|e| e.to_string())?;
-            let val = entry_value(scripts, entry.transform.as_ref(), v, entry.reference_scale(), &msg.addr, ans)?;
+            let val = entry_value(
+                scripts,
+                entry.transform.as_ref(),
+                v,
+                entry.reference_scale(),
+                &msg.addr,
+                ans,
+            )?;
             cc_messages(way, *default_ch, entry.in_way(val, way), &msg.args)
         };
         match sent() {
-            Ok(frames) => for f in frames { enqueue(tx, f, &msg.addr, ans); },
+            Ok(frames) => {
+                for f in frames {
+                    enqueue(tx, f, &msg.addr, ans);
+                }
+            }
             Err(e) => ans.fault(&msg.addr, e),
         }
         return;
@@ -1329,7 +1746,9 @@ fn handle_message(msg: OscMessage, state: &DeviceDispatch, send_osc: &SendOsc, r
 
     // Try direct param match
     if let Some(entry) = params.get(&msg.addr) {
-        let Some(v) = msg.args.first() else { return ans.fault(&msg.addr, "this address needs a value") };
+        let Some(v) = msg.args.first() else {
+            return ans.fault(&msg.addr, "this address needs a value");
+        };
         let Some(pt) = &dev.params else { return };
         let way = match sendable_way(&entry.ways, &["sysex"]) {
             Ok(way) => way,
@@ -1337,14 +1756,22 @@ fn handle_message(msg: OscMessage, state: &DeviceDispatch, send_osc: &SendOsc, r
         };
         // A transform takes the number received; the scale judges what it gives.
         let v = match &entry.transform {
-            Some(_) => match entry_value(scripts, entry.transform.as_ref(), v, entry.reference_scale(), &msg.addr, ans) {
+            Some(_) => match entry_value(
+                scripts,
+                entry.transform.as_ref(),
+                v,
+                entry.reference_scale(),
+                &msg.addr,
+                ans,
+            ) {
                 Ok(t) => OscType::Long(t),
                 Err(e) => return ans.fault(&msg.addr, e),
             },
             None => v.clone(),
         };
         match frame::bindings_for_param_set(pt, entry, way, &v) {
-            Ok(b) => match frame::build_frame(dev, pt.set_frame.as_deref().unwrap_or_default(), &b) {
+            Ok(b) => match frame::build_frame(dev, pt.set_frame.as_deref().unwrap_or_default(), &b)
+            {
                 Ok(frm) => enqueue(tx, frm, &msg.addr, ans),
                 Err(e) => ans.fault(&msg.addr, format!("build_frame: {}: {e}", dev.device.name)),
             },
@@ -1360,7 +1787,9 @@ fn handle_message(msg: OscMessage, state: &DeviceDispatch, send_osc: &SendOsc, r
                 Ok((frm, slots)) => {
                     record_sent_value(scripts, &h.cmd, &msg.args);
                     let built_len = frm.len();
-                    if let Some(post) = maybe_run_cmd_script(scripts, &h.cmd, frm, &dev.device.name, &msg.addr, ans) {
+                    if let Some(post) =
+                        maybe_run_cmd_script(scripts, &h.cmd, frm, &dev.device.name, &msg.addr, ans)
+                    {
                         match finish_cmd_checksums(dev, &h.cmd, built_len, post, &slots) {
                             Ok(post) => enqueue(tx, post, &msg.addr, ans),
                             Err(e) => ans.fault(&msg.addr, e),
@@ -1397,7 +1826,11 @@ fn handle_message(msg: OscMessage, state: &DeviceDispatch, send_osc: &SendOsc, r
                 }
             }
             match frame::build_frame(dev, pt.get_frame.as_deref().unwrap_or_default(), &b) {
-                Ok(frm) => { note_read(send_osc, reply_to, from); enqueue(tx, frm, &msg.addr, ans); return; }
+                Ok(frm) => {
+                    note_read(send_osc, reply_to, from);
+                    enqueue(tx, frm, &msg.addr, ans);
+                    return;
+                }
                 Err(e) => {
                     ans.fault(&msg.addr, format!("build_frame: {}: {e}", dev.device.name));
                     return;
@@ -1409,7 +1842,12 @@ fn handle_message(msg: OscMessage, state: &DeviceDispatch, send_osc: &SendOsc, r
     ans.fault(&msg.addr, "unknown address");
 }
 
-fn dispatch_command(cmd: &Command, caps: &HashMap<String, String>, args: &[OscType], dev: &Device) -> Result<(Vec<u8>, Vec<frame::ChecksumSlot>)> {
+fn dispatch_command(
+    cmd: &Command,
+    caps: &HashMap<String, String>,
+    args: &[OscType],
+    dev: &Device,
+) -> Result<(Vec<u8>, Vec<frame::ChecksumSlot>)> {
     let mut b = Bindings::new();
 
     // Bind captured path parts: a number in the range of the argument of its name,
@@ -1420,7 +1858,9 @@ fn dispatch_command(cmd: &Command, caps: &HashMap<String, String>, args: &[OscTy
             Ok(n) if spec.is_none_or(|s| s.ty != osd::ArgType::String) => {
                 let value = match spec {
                     Some(spec) => frame::coerce_arg(spec, &OscType::Long(n))?,
-                    None => Value::U7(args::within(n, [0, 127], k).map_err(anyhow::Error::msg)? as u8),
+                    None => {
+                        Value::U7(args::within(n, [0, 127], k).map_err(anyhow::Error::msg)? as u8)
+                    }
                 };
                 b.0.insert(k.clone(), value);
             }
@@ -1432,7 +1872,9 @@ fn dispatch_command(cmd: &Command, caps: &HashMap<String, String>, args: &[OscTy
     // some arg names are pre-bound from URL path captures.
     let mut osc_idx = 0usize;
     for spec in cmd.args.iter().flatten() {
-        if b.get(&spec.name).is_some() { continue; } // already bound by URL capture
+        if b.get(&spec.name).is_some() {
+            continue;
+        } // already bound by URL capture
         match args.get(osc_idx) {
             Some(a) => {
                 let v = frame::coerce_arg(spec, a)?;
@@ -1444,7 +1886,9 @@ fn dispatch_command(cmd: &Command, caps: &HashMap<String, String>, args: &[OscTy
                 if let Some(default) = &spec.default {
                     let default_osc = match default {
                         serde_json::Value::String(s) => OscType::String(s.clone()),
-                        serde_json::Value::Number(n) => OscType::Int(n.as_i64().unwrap_or(0) as i32),
+                        serde_json::Value::Number(n) => {
+                            OscType::Int(n.as_i64().unwrap_or(0) as i32)
+                        }
                         serde_json::Value::Bool(b) => OscType::Bool(*b),
                         _ => OscType::Int(0),
                     };
@@ -1463,19 +1907,41 @@ fn dispatch_command(cmd: &Command, caps: &HashMap<String, String>, args: &[OscTy
         b.set_u7(&pb.bind, v);
     }
 
-    let origin = |e: anyhow::Error| anyhow::anyhow!("{}: {}: {e}", dev.device.name, full_osc_path(dev, &address_text(&cmd.osc)));
+    let origin = |e: anyhow::Error| {
+        anyhow::anyhow!(
+            "{}: {}: {e}",
+            dev.device.name,
+            full_osc_path(dev, &address_text(&cmd.osc))
+        )
+    };
     let frame_tokens = cmd.frame.as_deref().unwrap_or_default();
     if cmd.script.is_some() {
         return frame::build_frame_deferred(dev, frame_tokens, &b).map_err(origin);
     }
-    frame::build_frame(dev, frame_tokens, &b).map(|f| (f, Vec::new())).map_err(origin)
+    frame::build_frame(dev, frame_tokens, &b)
+        .map(|f| (f, Vec::new()))
+        .map_err(origin)
 }
 
 /// Compute the checksums a command's frame left for after its script, over the
 /// script's final bytes; a script that changed the frame's length is refused.
-fn finish_cmd_checksums(dev: &Device, cmd: &Command, built_len: usize, mut frame: Vec<u8>, slots: &[frame::ChecksumSlot]) -> Result<Vec<u8>> {
-    if slots.is_empty() { return Ok(frame); }
-    let origin = || format!("{}: {}", dev.device.name, full_osc_path(dev, &address_text(&cmd.osc)));
+fn finish_cmd_checksums(
+    dev: &Device,
+    cmd: &Command,
+    built_len: usize,
+    mut frame: Vec<u8>,
+    slots: &[frame::ChecksumSlot],
+) -> Result<Vec<u8>> {
+    if slots.is_empty() {
+        return Ok(frame);
+    }
+    let origin = || {
+        format!(
+            "{}: {}",
+            dev.device.name,
+            full_osc_path(dev, &address_text(&cmd.osc))
+        )
+    };
     if frame.len() != built_len {
         anyhow::bail!("{}: script changed the frame from {built_len} to {} bytes; a command with a checksum keeps its length", origin(), frame.len());
     }
@@ -1508,7 +1974,13 @@ fn eval_pre(expr: &osd::Expr, b: &Bindings) -> Result<u8> {
                 BinOp::Ne => (l != r) as u8,
             }
         }
-        Expr::If(c, t, e) => if eval_pre(c, b)? != 0 { eval_pre(t, b)? } else { eval_pre(e, b)? },
+        Expr::If(c, t, e) => {
+            if eval_pre(c, b)? != 0 {
+                eval_pre(t, b)?
+            } else {
+                eval_pre(e, b)?
+            }
+        }
     })
 }
 
@@ -1523,7 +1995,11 @@ fn eval_expr(expr: &str, b: &Bindings) -> Result<u8> {
             let t = expr[q + 1..c].trim();
             let f = expr[c + 1..].trim();
             let cv = eval_expr(cond, b)?;
-            return if cv != 0 { eval_expr(t, b) } else { eval_expr(f, b) };
+            return if cv != 0 {
+                eval_expr(t, b)
+            } else {
+                eval_expr(f, b)
+            };
         }
     }
     // compare: `X > Y`, `X == Y` -> 0 or 1
@@ -1543,7 +2019,12 @@ fn eval_expr(expr: &str, b: &Bindings) -> Result<u8> {
     }
     // additive: a+b / a-b, split at the last operator so a chain reads from the left
     let binary = |(i, c): &(usize, char)| {
-        matches!(c, '+' | '-') && expr[..*i].trim_end().chars().next_back().is_some_and(|p| !"+-*".contains(p))
+        matches!(c, '+' | '-')
+            && expr[..*i]
+                .trim_end()
+                .chars()
+                .next_back()
+                .is_some_and(|p| !"+-*".contains(p))
     };
     if let Some((idx, op)) = expr.char_indices().rev().find(binary) {
         let l = eval_expr(expr[..idx].trim(), b)? as i64;
@@ -1571,10 +2052,23 @@ fn eval_expr(expr: &str, b: &Bindings) -> Result<u8> {
 
 /// The value of an entry: the number received, through its transform when it
 /// has one, within `scale`.
-fn entry_value(cell: &ScriptCell, transform: Option<&String>, v: &OscType, scale: [i64; 2], addr: &str, ans: &Answer) -> Result<i64, String> {
-    if transform.is_none() { return args::value(v, scale, "value"); }
+fn entry_value(
+    cell: &ScriptCell,
+    transform: Option<&String>,
+    v: &OscType,
+    scale: [i64; 2],
+    addr: &str,
+    ans: &Answer,
+) -> Result<i64, String> {
+    if transform.is_none() {
+        return args::value(v, scale, "value");
+    }
     let received = args::value(v, [i64::MIN, i64::MAX], "value")?;
-    args::within(apply_transform(cell, transform, received, addr, ans), scale, "transformed value")
+    args::within(
+        apply_transform(cell, transform, received, addr, ans),
+        scale,
+        "transformed value",
+    )
 }
 
 /// The kinds of way a control of `cc_params` is sent by.
@@ -1582,31 +2076,66 @@ const CONTROL_KINDS: [&str; 3] = ["cc", "nrpn", "rpn"];
 
 /// The Control Change messages that send `value` (already in the scale of
 /// `way`) by a way of `CONTROL_KINDS`: a CC (+ its second CC), or a parameter
-/// number (NRPN 99/98 or RPN 101/100) then data entry 6 (+38). Two data bytes
-/// go only when the way's maximum exceeds 127. `args` is the OSC call: value,
+/// number (NRPN 99/98 or RPN 101/100) then data entry 6 (+38). A CC of two numbers
+/// and a way of `value_bits` 14 send two data bytes, any other way one. A value the
+/// width does not hold, and a range with a negative minimum, are refused. `args` is the OSC call: value,
 /// then the NRPN LSB for a way with `nrpn_lsb_range`, then an optional channel.
-fn cc_messages(way: &Way, default_ch: u8, value: i64, args: &[OscType]) -> Result<Vec<Vec<u8>>, String> {
+fn cc_messages(
+    way: &Way,
+    default_ch: u8,
+    value: i64,
+    args: &[OscType],
+) -> Result<Vec<Vec<u8>>, String> {
     let block = way.nrpn_lsb_range;
     let ch = match args.get(if block.is_some() { 2 } else { 1 }) {
         Some(a) => args::index(a, [0, 15], "channel")? as u8,
         None => default_ch,
     };
     let status = 0xB0 | (ch & 0x0F);
-    let wide = way.scale()[1] > 127;
-    let msb = if wide { ((value >> 7) & 0x7F) as u8 } else { (value as u8) & 0x7F };
+    let [min, max] = way.scale();
+    if min < 0 {
+        return Err(format!(
+            "the driver gives no coding for the signed range {min} to {max} of this way"
+        ));
+    }
+    let numbers: Vec<u8> = way
+        .ctrl_index
+        .iter()
+        .flatten()
+        .map(|n| (*n & 0x7F) as u8)
+        .collect();
+    let wide = match way.ctrl_type.as_str() {
+        "cc" => numbers.len() == 2,
+        _ => way.value_bits == Some(14),
+    };
+    let (bits, limit) = if wide { (14, 16383) } else { (7, 127) };
+    if value > limit {
+        let asked = args.first().map(osc_to_string).unwrap_or_default();
+        return Err(format!(
+            "{asked} does not fit this way: {value} on it, above the {limit} its {bits} bits hold"
+        ));
+    }
+    let msb = if wide {
+        ((value >> 7) & 0x7F) as u8
+    } else {
+        (value as u8) & 0x7F
+    };
     let lsb = (value as u8) & 0x7F;
-    let numbers: Vec<u8> = way.ctrl_index.iter().flatten().map(|n| (*n & 0x7F) as u8).collect();
     let (select, number) = match (way.ctrl_type.as_str(), numbers.as_slice()) {
         ("cc", [cc]) => return Ok(vec![vec![status, *cc, msb]]),
         ("cc", [cc, second]) => {
             let mut out = vec![vec![status, *cc, msb]];
-            if wide { out.push(vec![status, *second, lsb]); }
+            if wide {
+                out.push(vec![status, *second, lsb]);
+            }
             return Ok(out);
         }
         ("nrpn", [m, l]) => {
             let l = match block {
                 Some([lo, hi]) => {
-                    let asked = args.get(1).ok_or(format!("needs its NRPN LSB ({lo}-{hi}) after the value"))?;
+                    let asked = args
+                        .get(1)
+                        .ok_or(format!("needs its NRPN LSB ({lo}-{hi}) after the value"))?;
                     args::index(asked, [lo, hi], "NRPN LSB")? as u8
                 }
                 None => *l,
@@ -1616,8 +2145,14 @@ fn cc_messages(way: &Way, default_ch: u8, value: i64, args: &[OscType]) -> Resul
         ("rpn", [m, l]) => ((101, 100), (*m, *l)),
         (kind, _) => return Err(format!("a {kind} way with these numbers cannot be sent")),
     };
-    let mut out = vec![vec![status, select.0, number.0], vec![status, select.1, number.1], vec![status, 6, msb]];
-    if wide { out.push(vec![status, 38, lsb]); }
+    let mut out = vec![
+        vec![status, select.0, number.0],
+        vec![status, select.1, number.1],
+        vec![status, 6, msb],
+    ];
+    if wide {
+        out.push(vec![status, 38, lsb]);
+    }
     Ok(out)
 }
 
@@ -1627,7 +2162,11 @@ fn enqueue(tx: &Sender<Paced>, frm: Vec<u8>, addr: &str, ans: &Answer) {
 
 /// What the log calls a frame it sent: SysEx when it opens with 0xF0, else plain MIDI.
 pub fn midi_label(bytes: &[u8]) -> &'static str {
-    if bytes.first() == Some(&0xF0) { "SysEx" } else { "MIDI" }
+    if bytes.first() == Some(&0xF0) {
+        "SysEx"
+    } else {
+        "MIDI"
+    }
 }
 
 fn enqueue_paced(tx: &Sender<Paced>, frm: Paced, addr: &str, ans: &Answer) {
@@ -1636,7 +2175,11 @@ fn enqueue_paced(tx: &Sender<Paced>, frm: Paced, addr: &str, ans: &Answer) {
     if let Err(e) = tx.try_send(frm) {
         ans.fault(addr, format!("emission queue refused the frame: {e}"));
     } else {
-        eprintln!("  [{}] {addr} -> {len} bytes {}", ans.from, midi_label(&sent));
+        eprintln!(
+            "  [{}] {addr} -> {len} bytes {}",
+            ans.from,
+            midi_label(&sent)
+        );
     }
 }
 
@@ -1648,12 +2191,17 @@ fn enqueue_paced(tx: &Sender<Paced>, frm: Paced, addr: &str, ans: &Answer) {
 /// OSC bind dispatching each incoming command through `Command.forward`.
 fn bind_osc(opts: RuntimeOptions) -> Result<BoundRuntime> {
     let dev = Arc::new(opts.device);
-    let transport = dev.device.transport.as_ref()
+    let transport = dev
+        .device
+        .transport
+        .as_ref()
         .ok_or_else(|| anyhow!("OSC driver requires `device.transport` block"))?;
     let host = transport.host.as_deref().unwrap_or("127.0.0.1");
-    let port = transport.port
+    let port = transport
+        .port
         .ok_or_else(|| anyhow!("OSC driver requires `device.transport.port`"))?;
-    let target_addr: SocketAddr = format!("{host}:{port}").parse()
+    let target_addr: SocketAddr = format!("{host}:{port}")
+        .parse()
         .with_context(|| format!("invalid OSC target {host}:{port}"))?;
 
     // Bridge → OSC target (commands and subscriptions).
@@ -1667,30 +2215,40 @@ fn bind_osc(opts: RuntimeOptions) -> Result<BoundRuntime> {
     let ws_cb = ws_clients.clone();
     let send_osc: SendOsc = Arc::new(move |msg| {
         let ws_active = ws_cb.as_ref().is_some_and(|w| w.has_clients());
-        if clients.is_empty() && !ws_active { return; }
+        if clients.is_empty() && !ws_active {
+            return;
+        }
         if let Ok(bytes) = rosc::encoder::encode(&OscPacket::Message(msg)) {
-            for tgt in &clients { let _ = sock_cb.send_to(&bytes, tgt); }
-            if let Some(w) = &ws_cb { w.broadcast(&bytes); }
+            for tgt in &clients {
+                let _ = sock_cb.send_to(&bytes, tgt);
+            }
+            if let Some(w) = &ws_cb {
+                w.broadcast(&bytes);
+            }
         }
     });
 
     // Reply listener (OSC target → bridge → clients), if configured.
     if let Some(reply_port) = transport.reply_port {
         let bind = format!("0.0.0.0:{reply_port}");
-        let reply_sock = UdpSocket::bind(&bind)
-            .with_context(|| format!("bind OSC reply socket {bind}"))?;
+        let reply_sock =
+            UdpSocket::bind(&bind).with_context(|| format!("bind OSC reply socket {bind}"))?;
         let dev_cb = dev.clone();
         let send_osc_cb = send_osc.clone();
         eprintln!("OSC REPLY {bind}");
         std::thread::spawn(move || run_osc_reply_loop(reply_sock, dev_cb, send_osc_cb));
     } else if dev.replies.iter().flatten().any(|r| r.match_osc.is_some()) {
-        eprintln!("WARN: device declares OSC replies but no transport.reply_port — they will never fire");
+        eprintln!(
+            "WARN: device declares OSC replies but no transport.reply_port — they will never fire"
+        );
     }
 
     // One-shot startup subscriptions (e.g. /live/song/start_listen/tempo).
     let empty_bindings: HashMap<String, OscType> = HashMap::new();
     for sub in dev.subscriptions.iter().flatten() {
-        if sub.on.is_some_and(|on| on != osd::SubscriptionOn::Startup) { continue; }
+        if sub.on.is_some_and(|on| on != osd::SubscriptionOn::Startup) {
+            continue;
+        }
         if let Some(out_msg) = build_forward_msg(&sub.forward, &empty_bindings) {
             send_osc_to_target(&target_sock, target_addr, &out_msg);
             eprintln!("OSC SUB  {} -> {target_addr}", out_msg.addr);
@@ -1700,7 +2258,9 @@ fn bind_osc(opts: RuntimeOptions) -> Result<BoundRuntime> {
     eprintln!("Device:  {}", dev.device.name);
     eprintln!("OSC TGT  {target_addr}");
     eprintln!("OSC IN   {}", opts.osc_bind);
-    for c in &opts.osc_clients { eprintln!("OSC CLI  {c}"); }
+    for c in &opts.osc_clients {
+        eprintln!("OSC CLI  {c}");
+    }
 
     let cmds = Arc::new(build_command_map(&dev));
 
@@ -1714,18 +2274,36 @@ fn bind_osc(opts: RuntimeOptions) -> Result<BoundRuntime> {
             let send_osc = send_osc.clone();
             let reply_to = ws_reply_to(ws_clients.clone());
             Arc::new(move |pkt, from| {
-                dispatch_osc(pkt, &dev, &cmds, (&target_sock, target_addr), &send_osc, &reply_to, from);
+                dispatch_osc(
+                    pkt,
+                    &dev,
+                    &cmds,
+                    (&target_sock, target_addr),
+                    &send_osc,
+                    &reply_to,
+                    from,
+                );
             })
         };
-        let local = crate::ws::serve(bind, wsc.clone(), dispatch_cb, opts.ws_allow_origins.clone())?;
+        let local = crate::ws::serve(
+            bind,
+            wsc.clone(),
+            dispatch_cb,
+            opts.ws_allow_origins.clone(),
+        )?;
         eprintln!("WS IN    {local}");
         ws_local = Some(local);
     }
 
-    let sock = UdpSocket::bind(&opts.osc_bind)
-        .with_context(|| format!("bind {}", opts.osc_bind))?;
+    let sock =
+        UdpSocket::bind(&opts.osc_bind).with_context(|| format!("bind {}", opts.osc_bind))?;
     let osc_addr = sock.local_addr()?;
-    serve_oscquery(&opts.oscquery_bind, std::slice::from_ref(dev.as_ref()), &sock, ws_local)?;
+    serve_oscquery(
+        &opts.oscquery_bind,
+        std::slice::from_ref(dev.as_ref()),
+        &sock,
+        ws_local,
+    )?;
     let osc_clients = opts.osc_clients;
     let udp_reply = udp_reply_to(sock.try_clone()?, osc_clients.clone());
 
@@ -1735,18 +2313,38 @@ fn bind_osc(opts: RuntimeOptions) -> Result<BoundRuntime> {
         loop {
             let (n, from) = match sock.recv_from(&mut buf) {
                 Ok(p) => p,
-                Err(e) => { eprintln!("recv: {e}"); continue; }
+                Err(e) => {
+                    eprintln!("recv: {e}");
+                    continue;
+                }
             };
             match rosc::decoder::decode_udp(&buf[..n]) {
                 Ok((_, pkt)) => {
-                    answer_query(&sock, &pkt, from, std::slice::from_ref(dev.as_ref()), &osc_clients);
-                    dispatch_osc(pkt, &dev, &cmds, (&target_sock, target_addr), &send_osc, &udp_reply, from)
+                    answer_query(
+                        &sock,
+                        &pkt,
+                        from,
+                        std::slice::from_ref(dev.as_ref()),
+                        &osc_clients,
+                    );
+                    dispatch_osc(
+                        pkt,
+                        &dev,
+                        &cmds,
+                        (&target_sock, target_addr),
+                        &send_osc,
+                        &udp_reply,
+                        from,
+                    )
                 }
                 Err(e) => eprintln!("OSC decode err from {from}: {e}"),
             }
         }
     };
-    Ok(BoundRuntime { osc_addr, serve: Box::new(serve) })
+    Ok(BoundRuntime {
+        osc_addr,
+        serve: Box::new(serve),
+    })
 }
 
 fn dispatch_osc(
@@ -1775,17 +2373,26 @@ pub fn handle_osc_message(
     let ans = &Answer::new(send_osc, reply_to, from);
     // /bridge/status, /bridge/docs — same surface as MIDI flow.
     if msg.addr == "/bridge/status" {
-        for r in bridge_status_replies(std::slice::from_ref(dev.as_ref())) { send_osc(r); }
+        for r in bridge_status_replies(std::slice::from_ref(dev.as_ref())) {
+            send_osc(r);
+        }
         return;
     }
     if msg.addr == "/bridge/docs" {
-        for r in loaded_docs_replies(std::slice::from_ref(dev.as_ref())) { send_osc(r); }
+        for r in loaded_docs_replies(std::slice::from_ref(dev.as_ref())) {
+            send_osc(r);
+        }
         return;
     }
 
     // Passthrough: forward any /<osc_prefix>/... as /<passthrough_prefix>/...
     // verbatim. No command dispatch.
-    if let Some(pt) = dev.device.transport.as_ref().and_then(|t| t.passthrough_prefix.as_deref()) {
+    if let Some(pt) = dev
+        .device
+        .transport
+        .as_ref()
+        .and_then(|t| t.passthrough_prefix.as_deref())
+    {
         if let Some(rest) = under_prefix(&msg.addr, &dev.device.osc_prefix) {
             let new_addr = if pt.is_empty() {
                 // Strip the prefix entirely.
@@ -1793,7 +2400,10 @@ pub fn handle_osc_message(
             } else {
                 format!("{pt}{rest}")
             };
-            let out = OscMessage { addr: new_addr, args: msg.args.clone() };
+            let out = OscMessage {
+                addr: new_addr,
+                args: msg.args.clone(),
+            };
             send_osc_to_target(target_sock, target, &out);
             eprintln!("  [{from}] passthrough {} -> {}", msg.addr, out.addr);
         } else {
@@ -1816,7 +2426,10 @@ pub fn handle_osc_message(
             let bindings = build_forward_bindings(cmd, &caps, &msg.args);
             if let Some(out_msg) = build_forward_msg(forward, &bindings) {
                 send_osc_to_target(target_sock, target, &out_msg);
-                eprintln!("  [{from}] {} -> {} {:?}", msg.addr, out_msg.addr, out_msg.args);
+                eprintln!(
+                    "  [{from}] {} -> {} {:?}",
+                    msg.addr, out_msg.addr, out_msg.args
+                );
             } else {
                 ans.fault(&msg.addr, "forward build failed (missing binding?)");
             }
@@ -1828,16 +2441,24 @@ pub fn handle_osc_message(
 
 /// Refuse a number of a forwarded command outside the range its argument
 /// declares, else the width of its type, captures of the path included.
-fn judge_forward(cmd: &Command, path_caps: &HashMap<String, String>, incoming: &[OscType]) -> Result<(), String> {
+fn judge_forward(
+    cmd: &Command,
+    path_caps: &HashMap<String, String>,
+    incoming: &[OscType],
+) -> Result<(), String> {
     use osd::ArgType;
     let mut incoming = incoming.iter();
     for spec in cmd.args.iter().flatten() {
         let captured = path_caps.get(&spec.name);
-        let number = captured.and_then(|c| c.parse::<f64>().ok()).map(OscType::Double);
+        let number = captured
+            .and_then(|c| c.parse::<f64>().ok())
+            .map(OscType::Double);
         let Some(arg) = (match captured {
             Some(_) => number.as_ref(),
             None => incoming.next(),
-        }) else { continue };
+        }) else {
+            continue;
+        };
         let width = match spec.ty {
             ArgType::U7 => [0, 127],
             ArgType::U14 => [0, 16383],
@@ -1845,7 +2466,11 @@ fn judge_forward(cmd: &Command, path_caps: &HashMap<String, String>, incoming: &
             ArgType::Int | ArgType::S32 | ArgType::Float => [i32::MIN.into(), i32::MAX.into()],
             _ => continue,
         };
-        args::value(arg, spec.range.unwrap_or(width), &format!("arg '{}'", spec.name))?;
+        args::value(
+            arg,
+            spec.range.unwrap_or(width),
+            &format!("arg '{}'", spec.name),
+        )?;
     }
     Ok(())
 }
@@ -1860,20 +2485,30 @@ fn build_forward_bindings(
     incoming_args: &[OscType],
 ) -> HashMap<String, OscType> {
     let mut out: HashMap<String, OscType> = HashMap::new();
-    let arg_ty: HashMap<&str, osd::ArgType> = cmd.args.iter().flatten()
+    let arg_ty: HashMap<&str, osd::ArgType> = cmd
+        .args
+        .iter()
+        .flatten()
         .map(|a| (a.name.as_str(), a.ty))
         .collect();
     for (k, v) in path_caps {
-        let ty = arg_ty.get(k.as_str()).copied().unwrap_or(osd::ArgType::String);
+        let ty = arg_ty
+            .get(k.as_str())
+            .copied()
+            .unwrap_or(osd::ArgType::String);
         if let Some(osc) = coerce_str_to_osc(v, ty) {
             out.insert(k.clone(), osc);
         }
     }
     let mut osc_iter = incoming_args.iter();
     for spec in cmd.args.iter().flatten() {
-        if path_caps.contains_key(&spec.name) { continue; }
+        if path_caps.contains_key(&spec.name) {
+            continue;
+        }
         match osc_iter.next() {
-            Some(v) => { out.insert(spec.name.clone(), coerce_osc_to_type(v, spec.ty)); }
+            Some(v) => {
+                out.insert(spec.name.clone(), coerce_osc_to_type(v, spec.ty));
+            }
             None => break,
         }
     }
@@ -1935,13 +2570,16 @@ fn reply_parts(tpl: &Address, emit_args: Option<&[Scalar]>) -> (Address, Vec<Sca
     match tpl {
         Address::Text(t) if t.contains(' ') => {
             let (addr, rest) = t.split_once(' ').unwrap_or((t, ""));
-            let args = rest.split_whitespace().map(|tok| match strip_placeholder(tok) {
-                Some(name) => Scalar::Arg(name.to_string()),
-                None => match tok.parse::<serde_json::Number>() {
-                    Ok(n) => Scalar::Number(n),
-                    Err(_) => Scalar::String(tok.to_string()),
-                },
-            }).collect();
+            let args = rest
+                .split_whitespace()
+                .map(|tok| match strip_placeholder(tok) {
+                    Some(name) => Scalar::Arg(name.to_string()),
+                    None => match tok.parse::<serde_json::Number>() {
+                        Ok(n) => Scalar::Number(n),
+                        Err(_) => Scalar::String(tok.to_string()),
+                    },
+                })
+                .collect();
             (Address::Text(addr.to_string()), args)
         }
         _ => (tpl.clone(), emit_args.unwrap_or_default().to_vec()),
@@ -1958,7 +2596,9 @@ fn interp_address(a: &Address, bindings: &HashMap<String, OscType>) -> Option<St
             for s in segments {
                 match s {
                     osd::Segment::Text(t) => out.push_str(t),
-                    osd::Segment::Capture(name) => out.push_str(&osc_to_string(bindings.get(name)?)),
+                    osd::Segment::Capture(name) => {
+                        out.push_str(&osc_to_string(bindings.get(name)?))
+                    }
                 }
             }
             Some(out)
@@ -1998,8 +2638,10 @@ fn coerce_str_to_osc(s: &str, ty: osd::ArgType) -> Option<OscType> {
 fn coerce_osc_to_type(v: &OscType, ty: osd::ArgType) -> OscType {
     use osd::ArgType;
     match (v, ty) {
-        (OscType::Int(_), ArgType::Int) | (OscType::Float(_), ArgType::Float)
-        | (OscType::Bool(_), ArgType::Bool) | (OscType::String(_), ArgType::String) => v.clone(),
+        (OscType::Int(_), ArgType::Int)
+        | (OscType::Float(_), ArgType::Float)
+        | (OscType::Bool(_), ArgType::Bool)
+        | (OscType::String(_), ArgType::String) => v.clone(),
         (OscType::Int(i), ArgType::Float) => OscType::Float(*i as f32),
         (OscType::Long(i), ArgType::Float) => OscType::Float(*i as f32),
         (OscType::Float(f), ArgType::Int) => OscType::Int(*f as i32),
@@ -2024,7 +2666,9 @@ fn match_arg_type(word: &str) -> Option<osd::ArgType> {
 
 pub fn send_osc_to_target(sock: &UdpSocket, target: SocketAddr, msg: &OscMessage) {
     match rosc::encoder::encode(&OscPacket::Message(msg.clone())) {
-        Ok(bytes) => { let _ = sock.send_to(&bytes, target); }
+        Ok(bytes) => {
+            let _ = sock.send_to(&bytes, target);
+        }
         Err(e) => eprintln!("OSC encode err for {}: {e}", msg.addr),
     }
 }
@@ -2032,7 +2676,12 @@ pub fn send_osc_to_target(sock: &UdpSocket, target: SocketAddr, msg: &OscMessage
 /// Relays what the device of `dev` says on its reply port; a datagram from another address than
 /// the device's `transport.host` is dropped. Its port is not judged: a device answers from one of its choosing.
 pub fn run_osc_reply_loop(sock: UdpSocket, dev: Arc<Device>, send_osc: SendOsc) {
-    let host = dev.device.transport.as_ref().and_then(|t| t.host.as_deref()).unwrap_or("127.0.0.1");
+    let host = dev
+        .device
+        .transport
+        .as_ref()
+        .and_then(|t| t.host.as_deref())
+        .unwrap_or("127.0.0.1");
     // The reading of the host that gives the address the bridge sends to.
     let Ok(device) = format!("{host}:0").parse::<SocketAddr>() else {
         eprintln!("OSC reply: {host} is not an address, no reply is relayed");
@@ -2042,9 +2691,14 @@ pub fn run_osc_reply_loop(sock: UdpSocket, dev: Arc<Device>, send_osc: SendOsc) 
     loop {
         let (n, from) = match sock.recv_from(&mut buf) {
             Ok(p) => p,
-            Err(e) => { eprintln!("OSC reply recv: {e}"); continue; }
+            Err(e) => {
+                eprintln!("OSC reply recv: {e}");
+                continue;
+            }
         };
-        if from.ip() != device.ip() { continue; }
+        if from.ip() != device.ip() {
+            continue;
+        }
         match rosc::decoder::decode_udp(&buf[..n]) {
             Ok((_, pkt)) => handle_osc_reply_packet(pkt, &dev, &send_osc),
             Err(e) => eprintln!("OSC reply decode err: {e}"),
@@ -2057,44 +2711,79 @@ fn handle_osc_reply_packet(pkt: OscPacket, dev: &Device, send_osc: &SendOsc) {
         OscPacket::Message(m) => {
             // Passthrough: any incoming OSC re-emitted as
             // <osc_prefix>/<incoming_addr> to the bridge's clients.
-            if let Some(pt) = dev.device.transport.as_ref().and_then(|t| t.passthrough_prefix.as_deref()) {
+            if let Some(pt) = dev
+                .device
+                .transport
+                .as_ref()
+                .and_then(|t| t.passthrough_prefix.as_deref())
+            {
                 let stripped = if pt.is_empty() {
                     m.addr.clone()
                 } else {
                     under_prefix(&m.addr, pt).unwrap_or(&m.addr).to_string()
                 };
-                let addr = format!("{}{}", dev.device.osc_prefix,
-                    if stripped.starts_with('/') { stripped } else { format!("/{stripped}") });
+                let addr = format!(
+                    "{}{}",
+                    dev.device.osc_prefix,
+                    if stripped.starts_with('/') {
+                        stripped
+                    } else {
+                        format!("/{stripped}")
+                    }
+                );
                 send_osc(OscMessage { addr, args: m.args });
                 return;
             }
             for r in dev.replies.iter().flatten() {
-                let Some(match_addr) = r.match_osc.as_ref().map(address_text) else { continue };
+                let Some(match_addr) = r.match_osc.as_ref().map(address_text) else {
+                    continue;
+                };
                 let parts = parse_osc_tpl(&match_addr);
-                let Some(mut caps) = match_osc_path(&parts, &m.addr) else { continue };
+                let Some(mut caps) = match_osc_path(&parts, &m.addr) else {
+                    continue;
+                };
                 let match_args = r.match_args.as_deref().unwrap_or_default();
-                if m.args.len() < match_args.len() { continue }
+                if m.args.len() < match_args.len() {
+                    continue;
+                }
                 let mut typed: HashMap<String, OscType> = HashMap::new();
                 let mut ok = true;
                 for (i, ap) in match_args.iter().enumerate() {
-                    let Some(ty) = match_arg_type(&ap.ty) else { ok = false; break };
+                    let Some(ty) = match_arg_type(&ap.ty) else {
+                        ok = false;
+                        break;
+                    };
                     let v = coerce_osc_to_type(&m.args[i], ty);
                     caps.insert(ap.name.clone(), osc_to_string(&v));
                     typed.insert(ap.name.clone(), v);
-                    if !osc_type_matches(&m.args[i], ty) { ok = false; break; }
+                    if !osc_type_matches(&m.args[i], ty) {
+                        ok = false;
+                        break;
+                    }
                 }
-                if !ok { continue }
+                if !ok {
+                    continue;
+                }
                 // Also expose path captures as typed bindings (best-effort: as strings).
                 for (k, v) in &caps {
-                    typed.entry(k.clone()).or_insert_with(|| OscType::String(v.clone()));
+                    typed
+                        .entry(k.clone())
+                        .or_insert_with(|| OscType::String(v.clone()));
                 }
-                let out_msg = emit_osc_reply_typed(&r.emit_osc, r.emit_args.as_deref(), &dev.device.osc_prefix, &typed);
+                let out_msg = emit_osc_reply_typed(
+                    &r.emit_osc,
+                    r.emit_args.as_deref(),
+                    &dev.device.osc_prefix,
+                    &typed,
+                );
                 send_osc(out_msg);
                 return;
             }
         }
         OscPacket::Bundle(b) => {
-            for p in b.content { handle_osc_reply_packet(p, dev, send_osc); }
+            for p in b.content {
+                handle_osc_reply_packet(p, dev, send_osc);
+            }
         }
     }
 }
@@ -2103,10 +2792,12 @@ fn osc_type_matches(v: &OscType, ty: osd::ArgType) -> bool {
     use osd::ArgType;
     matches!(
         (v, ty),
-        (OscType::Int(_), ArgType::Int) | (OscType::Long(_), ArgType::Int)
-        | (OscType::Float(_), ArgType::Float) | (OscType::Double(_), ArgType::Float)
-        | (OscType::Bool(_), ArgType::Bool)
-        | (OscType::String(_), ArgType::String)
+        (OscType::Int(_), ArgType::Int)
+            | (OscType::Long(_), ArgType::Int)
+            | (OscType::Float(_), ArgType::Float)
+            | (OscType::Double(_), ArgType::Float)
+            | (OscType::Bool(_), ArgType::Bool)
+            | (OscType::String(_), ArgType::String)
     )
 }
 
@@ -2127,7 +2818,9 @@ fn emit_osc_reply_typed(
     for a in &emit_args {
         match a {
             Scalar::Capture(name) | Scalar::Arg(name) => {
-                if let Some(v) = bindings.get(name) { args.push(v.clone()); }
+                if let Some(v) = bindings.get(name) {
+                    args.push(v.clone());
+                }
             }
             Scalar::Number(n) => match n.as_i64() {
                 Some(i) => args.push(OscType::Int(i as i32)),

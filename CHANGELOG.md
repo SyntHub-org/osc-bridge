@@ -11,6 +11,12 @@ is tracked explicitly under each release.
 
 ## [Unreleased]
 
+### Changed
+
+- The bytes of a control follow the width its driver writes: an NRPN or an RPN of `value_bits` 14 sends CC 6 then CC 38 whatever the maximum of its range, of 7 sends CC 6 alone, and a CC of two numbers sends both. A driver of 0.4 or 0.5, which does not say the width, keeps its bytes, and `list_routes` gives the width really sent.
+- A value the width does not hold, or a way whose range has a negative minimum, sends nothing and answers `/bridge/fault` instead of being cut.
+- If you keep a 0.6 or 0.7 driver of your own, or a copy taken offline, check the `value_bits` of its NRPN and RPN ways (7 when the device reads the value in CC 6), or load the driver again online.
+
 ## [0.34.0] — 2026-12-22
 
 ### Changed

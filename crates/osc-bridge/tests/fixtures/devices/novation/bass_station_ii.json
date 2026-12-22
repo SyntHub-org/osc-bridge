@@ -60,7 +60,7 @@
               0,
               112
             ],
-            "value_bits": 14,
+            "value_bits": 7,
             "range": [
               0,
               8
@@ -81,7 +81,7 @@
               0,
               116
             ],
-            "value_bits": 14,
+            "value_bits": 7,
             "range": [
               0,
               1

@@ -16,8 +16,14 @@ pub(crate) const VERSION: osd::Version = osd::Version::V0_7;
 /// The text of file `id` (a driver, or a maker profile `maker/_profile….`) in
 /// `VERSION`; the fault of `osd`, in that file, when it refuses the text.
 fn converted(id: &str, text: &str) -> Result<String, osd::Fault> {
-    let profile = id.split_once('/').is_some_and(|(_, name)| name.starts_with("_profile"));
-    let kind = if profile { osd::Kind::Profile } else { osd::Kind::Device };
+    let profile = id
+        .split_once('/')
+        .is_some_and(|(_, name)| name.starts_with("_profile"));
+    let kind = if profile {
+        osd::Kind::Profile
+    } else {
+        osd::Kind::Device
+    };
     osd::convert_to(text, kind, VERSION).map_err(|mut fault| {
         fault.file.get_or_insert_with(|| id.to_string());
         // `osd` opens drafts on request only, and the engine never asks.
@@ -29,6 +35,62 @@ fn converted(id: &str, text: &str) -> Result<String, osd::Fault> {
         }
         fault
     })
+}
+
+/// The key marking, in the converted text of a driver that cannot say the width of its values
+/// (0.4 or 0.5), each entry of `cc_params`. A `_` key is a note `osd` keeps as written, so the mark
+/// follows its entry through `midi_of` to the resolved device.
+const WIDTH_UNSAID: &str = "_osc_bridge_width_unsaid";
+
+/// `converted` (the text `written` carried to `VERSION`) with its entries of `cc_params` marked
+/// `WIDTH_UNSAID` when `written` is of a version that does not say the width.
+fn marked(written: &str, converted: String) -> String {
+    let parse = |text: &str| serde_json::from_str::<serde_json::Value>(text).ok();
+    let unsaid = parse(written).is_some_and(|doc| {
+        doc.get("$schema")
+            .and_then(serde_json::Value::as_str)
+            .is_none_or(|s| s.contains("/0.4/") || s.contains("/0.5/"))
+    });
+    let Some(mut doc) = unsaid.then(|| parse(&converted)).flatten() else {
+        return converted;
+    };
+    let entries = doc
+        .pointer_mut("/cc_params/entries")
+        .and_then(serde_json::Value::as_array_mut);
+    for entry in entries
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_object_mut)
+    {
+        entry.insert(WIDTH_UNSAID.into(), true.into());
+    }
+    doc.to_string()
+}
+
+/// Gives each way of a marked entry the width its driver is played with, since the `value_bits` 14
+/// the conversion writes on every NRPN and RPN says nothing of it: two data bytes when the way's
+/// maximum is above 127, else one, a CC of two numbers keeping then its first number alone.
+fn say_widths(device: &mut Device) {
+    for entry in device.cc_params.iter_mut().flat_map(|t| &mut t.entries) {
+        if entry.remarks.remove(WIDTH_UNSAID).is_none() {
+            continue;
+        }
+        let meanings = entry.possible_meanings.iter_mut().flatten();
+        let meanings_ways = meanings.filter_map(|m| m.ways.as_mut()).flatten();
+        for way in entry.ways.iter_mut().chain(meanings_ways) {
+            let wide = way.scale()[1] > 127;
+            match way.ctrl_type.as_str() {
+                "nrpn" | "rpn" => way.value_bits = Some(if wide { 14 } else { 7 }),
+                "cc" if !wide => {
+                    if let Some(numbers) = way.ctrl_index.as_mut().filter(|n| n.len() == 2) {
+                        numbers.truncate(1);
+                        way.value_bits = None;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 /// The files of a catalogue as `osd` resolves them in `VERSION`: each one
@@ -43,7 +105,7 @@ impl osd::Files for Converted<'_> {
     fn get(&self, id: &str) -> Option<String> {
         let text = self.files.get(id)?;
         match converted(id, &text) {
-            Ok(text) => Some(text),
+            Ok(converted) => Some(marked(&text, converted)),
             Err(fault) => {
                 self.refused.borrow_mut().push((id.to_string(), fault));
                 Some(text)
@@ -56,13 +118,28 @@ impl osd::Files for Converted<'_> {
 /// from converted to `VERSION` first: the one way the engine resolves a driver,
 /// wherever its files come from.
 pub(crate) fn resolve(id: &str, files: &dyn osd::Files) -> Result<osd::Resolved, osd::Fault> {
-    let files = Converted { files, refused: RefCell::default() };
+    let files = Converted {
+        files,
+        refused: RefCell::default(),
+    };
     let resolved = osd::resolve(id, &files);
     // A file only looked up (the device a virtual instrument stands for) is not read.
-    let read = |file: &str| resolved.as_ref().map_or(true, |r| r.files.iter().any(|f| f == file));
-    match files.refused.into_inner().into_iter().find(|(file, _)| read(file)) {
+    let read = |file: &str| {
+        resolved
+            .as_ref()
+            .map_or(true, |r| r.files.iter().any(|f| f == file))
+    };
+    match files
+        .refused
+        .into_inner()
+        .into_iter()
+        .find(|(file, _)| read(file))
+    {
         Some((_, fault)) => Err(fault),
-        None => resolved,
+        None => resolved.map(|mut r| {
+            say_widths(&mut r.device);
+            r
+        }),
     }
 }
 
@@ -90,10 +167,20 @@ impl osd::Files for Folder {
 /// folders, and the file's catalogue id (`maker/name`).
 fn place(path: &Path) -> Result<(PathBuf, String)> {
     let abs = std::path::absolute(path).with_context(|| format!("{}", path.display()))?;
-    let stem = abs.file_stem().and_then(|s| s.to_str()).ok_or_else(|| anyhow!("{}: not a driver file", path.display()))?;
-    let maker_dir = abs.parent().ok_or_else(|| anyhow!("{}: no catalogue folder", path.display()))?;
-    let maker = maker_dir.file_name().and_then(|s| s.to_str()).ok_or_else(|| anyhow!("{}: no catalogue folder", path.display()))?;
-    let root = maker_dir.parent().ok_or_else(|| anyhow!("{}: no catalogue folder", path.display()))?;
+    let stem = abs
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| anyhow!("{}: not a driver file", path.display()))?;
+    let maker_dir = abs
+        .parent()
+        .ok_or_else(|| anyhow!("{}: no catalogue folder", path.display()))?;
+    let maker = maker_dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| anyhow!("{}: no catalogue folder", path.display()))?;
+    let root = maker_dir
+        .parent()
+        .ok_or_else(|| anyhow!("{}: no catalogue folder", path.display()))?;
     Ok((root.to_path_buf(), format!("{maker}/{stem}")))
 }
 
@@ -107,7 +194,11 @@ struct Around<'a> {
 
 impl osd::Files for Around<'_> {
     fn get(&self, id: &str) -> Option<String> {
-        if id == self.id { std::fs::read_to_string(self.file).ok() } else { self.folder.get(id) }
+        if id == self.id {
+            std::fs::read_to_string(self.file).ok()
+        } else {
+            self.folder.get(id)
+        }
     }
 }
 
@@ -121,7 +212,16 @@ pub fn load<P: AsRef<Path>>(path: P) -> Result<Device> {
     if !p.is_file() {
         bail!("reading {}: no such file", p.display());
     }
-    let resolved = resolve(&id, &Around { id: &id, file: p, folder: Folder(root) }).map_err(anyhow::Error::from).with_context(|| p.display().to_string())?;
+    let resolved = resolve(
+        &id,
+        &Around {
+            id: &id,
+            file: p,
+            folder: Folder(root),
+        },
+    )
+    .map_err(anyhow::Error::from)
+    .with_context(|| p.display().to_string())?;
     check_blocks(&resolved.device).map_err(|e| anyhow!("{}: {e}", p.display()))?;
     Ok(resolved.device)
 }
@@ -136,10 +236,21 @@ pub(crate) fn check_text(id: &str, text: &str, root: &Path) -> Result<()> {
     }
     impl osd::Files for WithText<'_> {
         fn get(&self, id: &str) -> Option<String> {
-            if id == self.id { Some(self.text.to_string()) } else { self.folder.get(id) }
+            if id == self.id {
+                Some(self.text.to_string())
+            } else {
+                self.folder.get(id)
+            }
         }
     }
-    let resolved = resolve(id, &WithText { id, text, folder: Folder(root.to_path_buf()) })?;
+    let resolved = resolve(
+        id,
+        &WithText {
+            id,
+            text,
+            folder: Folder(root.to_path_buf()),
+        },
+    )?;
     check_blocks(&resolved.device).map_err(|e| anyhow!("{id}: {e}"))
 }
 
@@ -164,8 +275,11 @@ pub fn read_own<P: AsRef<Path>>(path: P) -> Result<Device> {
 /// whose kind is among `kinds`, that the device recognises and that holds in
 /// every context. Without one, why.
 pub(crate) fn sendable_way<'a>(ways: &'a [Way], kinds: &[&str]) -> Result<&'a Way, String> {
-    let candidates = || ways.iter()
-        .filter(|w| kinds.contains(&w.ctrl_type.as_str()) && w.recognize != Some(osd::Direction::None));
+    let candidates = || {
+        ways.iter().filter(|w| {
+            kinds.contains(&w.ctrl_type.as_str()) && w.recognize != Some(osd::Direction::None)
+        })
+    };
     if let Some(way) = candidates().find(|w| w.held_in.is_none() && w.slice.is_none()) {
         return Ok(way);
     }
@@ -173,12 +287,22 @@ pub(crate) fn sendable_way<'a>(ways: &'a [Way], kinds: &[&str]) -> Result<&'a Wa
         return Err("the driver does not give the message of this control yet (no way)".into());
     }
     let mut held = Vec::new();
-    if candidates().any(|w| w.held_in.is_some()) { held.push("in some contexts (`in`)"); }
-    if candidates().any(|w| w.slice.is_some()) { held.push("for a slice of its values (`slice`)"); }
+    if candidates().any(|w| w.held_in.is_some()) {
+        held.push("in some contexts (`in`)");
+    }
+    if candidates().any(|w| w.slice.is_some()) {
+        held.push("for a slice of its values (`slice`)");
+    }
     if held.is_empty() {
-        Err(format!("no way of this control that the device recognises can be sent ({})", kinds.join(", ")))
+        Err(format!(
+            "no way of this control that the device recognises can be sent ({})",
+            kinds.join(", ")
+        ))
     } else {
-        Err(format!("the ways of this control hold only {}: none is sent", held.join(" or ")))
+        Err(format!(
+            "the ways of this control hold only {}: none is sent",
+            held.join(" or ")
+        ))
     }
 }
 
@@ -252,14 +376,18 @@ pub fn docs_of<P: AsRef<Path>>(path: P) -> Option<String> {
 pub fn load_with_docs<P: AsRef<Path>>(path: P) -> Result<Device> {
     let mut dev = load(path.as_ref())?;
     if let Some(docs) = docs_of(path.as_ref()) {
-        dev.remarks.insert(DOCS_KEY.into(), serde_json::Value::String(docs));
+        dev.remarks
+            .insert(DOCS_KEY.into(), serde_json::Value::String(docs));
     }
     Ok(dev)
 }
 
 /// The companion note a device was loaded with.
 pub fn attached_docs(dev: &Device) -> Option<String> {
-    dev.remarks.get(DOCS_KEY).and_then(|v| v.as_str()).map(str::to_string)
+    dev.remarks
+        .get(DOCS_KEY)
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
 }
 
 /// What follows `prefix` in `addr` when the prefix is a whole segment of it:
@@ -314,9 +442,16 @@ pub struct DeviceFault {
 /// `probe_of` cannot build. Nothing refuses the driver for them; `lint` and
 /// `inspect` list them, and detection says when it fell back on the universal request.
 pub fn faults(dev: &Device) -> Vec<DeviceFault> {
-    dev.identity.as_ref().and_then(|i| crate::recognition::probe_of(i).err())
-        .map(|e| DeviceFault { device: dev.device.name.clone(), field: "identity.request".into(), cause: e.to_string() })
-        .into_iter().collect()
+    dev.identity
+        .as_ref()
+        .and_then(|i| crate::recognition::probe_of(i).err())
+        .map(|e| DeviceFault {
+            device: dev.device.name.clone(),
+            field: "identity.request".into(),
+            cause: e.to_string(),
+        })
+        .into_iter()
+        .collect()
 }
 
 /// The value a block key holds once resolved: `osd` reads an optional key of
@@ -342,16 +477,34 @@ pub fn checksum_problems(dev: &Device) -> Vec<(String, String)> {
         out.extend(check(frame, base).into_iter().map(|p| (place.clone(), p)));
     };
     // Commands and parameters sit after the header; identity and programs frames are whole messages.
-    let head = dev.sysex.as_ref().and_then(|s| s.header.as_ref()).map_or(0, Vec::len);
+    let head = dev
+        .sysex
+        .as_ref()
+        .and_then(|s| s.header.as_ref())
+        .map_or(0, Vec::len);
     for c in dev.commands.iter().flatten() {
-        add(full_osc_path(dev, &address_text(&c.osc)), c.frame.as_deref().unwrap_or_default(), head);
+        add(
+            full_osc_path(dev, &address_text(&c.osc)),
+            c.frame.as_deref().unwrap_or_default(),
+            head,
+        );
     }
     if let Some(pt) = &dev.params {
-        let set = pt.entries.first().map(|e| full_osc_path(dev, &e.osc)).unwrap_or_else(|| "param set".into());
+        let set = pt
+            .entries
+            .first()
+            .map(|e| full_osc_path(dev, &e.osc))
+            .unwrap_or_else(|| "param set".into());
         add(set, pt.set_frame.as_deref().unwrap_or_default(), head);
-        add(full_osc_path(dev, "/param/get"), pt.get_frame.as_deref().unwrap_or_default(), head);
+        add(
+            full_osc_path(dev, "/param/get"),
+            pt.get_frame.as_deref().unwrap_or_default(),
+            head,
+        );
     }
-    if let Some(req) = dev.identity.as_ref().and_then(|i| kept(&i.request)) { add("identity.request".into(), req, 0); }
+    if let Some(req) = dev.identity.as_ref().and_then(|i| kept(&i.request)) {
+        add("identity.request".into(), req, 0);
+    }
     if let Some(p) = &dev.programs {
         for f in program_frames(p) {
             add("programs".into(), f, 0);
@@ -362,7 +515,8 @@ pub fn checksum_problems(dev: &Device) -> Vec<(String, String)> {
 
 /// The frames a `programs` block sends: `before`, `after` and the dump request.
 pub fn program_frames(p: &osd::Programs) -> impl Iterator<Item = &Vec<FrameToken>> {
-    kept_list(&p.before).iter()
+    kept_list(&p.before)
+        .iter()
         .chain(kept_list(&p.after))
         .chain(kept(&p.dump).and_then(|d| d.request.as_ref()))
 }
@@ -380,17 +534,43 @@ pub fn check_blocks(dev: &Device) -> Result<()> {
             })
             .collect()
     };
-    let has = |frame: &[FrameToken], f: fn(&FramePart) -> bool| frame.iter().any(|t| matches!(t, FrameToken::Part(p) if f(p)));
+    let has = |frame: &[FrameToken], f: fn(&FramePart) -> bool| {
+        frame
+            .iter()
+            .any(|t| matches!(t, FrameToken::Part(p) if f(p)))
+    };
     let uses_dev = |frame: &[FrameToken]| has(frame, |p| matches!(p, FramePart::DeviceId));
-    let uses_family = |frame: &[FrameToken]| has(frame, |p| matches!(p, FramePart::Identity { part: IdentityPart::Family, .. }));
-    let uses_member = |frame: &[FrameToken]| has(frame, |p| matches!(p, FramePart::Identity { part: IdentityPart::Member, .. }));
+    let uses_family = |frame: &[FrameToken]| {
+        has(frame, |p| {
+            matches!(
+                p,
+                FramePart::Identity {
+                    part: IdentityPart::Family,
+                    ..
+                }
+            )
+        })
+    };
+    let uses_member = |frame: &[FrameToken]| {
+        has(frame, |p| {
+            matches!(
+                p,
+                FramePart::Identity {
+                    part: IdentityPart::Member,
+                    ..
+                }
+            )
+        })
+    };
     if let Some(id) = &dev.identity {
         let ports = !kept_list(&id.ports).is_empty();
         if kept(&id.to) == Some(&osd::IdentityTo::NamedPorts) && !ports {
             bail!("identity.to named_ports needs ports");
         }
         if let Some(req) = kept(&id.request) {
-            if req.first() != Some(&FrameToken::Byte(0xF0)) || req.last() != Some(&FrameToken::Byte(0xF7)) {
+            if req.first() != Some(&FrameToken::Byte(0xF0))
+                || req.last() != Some(&FrameToken::Byte(0xF7))
+            {
                 bail!("identity.request runs from F0 to F7");
             }
             if let Some(n) = names(req).into_iter().next() {
@@ -408,25 +588,40 @@ pub fn check_blocks(dev: &Device) -> Result<()> {
                     _ => None,
                 };
                 if fw.at.is_empty() || want.is_some_and(|n| fw.at.len() != n) {
-                    bail!("identity.firmware.at: wrong number of offsets for {}", fw.decode);
+                    bail!(
+                        "identity.firmware.at: wrong number of offsets for {}",
+                        fw.decode
+                    );
                 }
             }
             if kept_list(&id.reply).is_empty() && kept(&id.script).is_none() {
                 bail!("identity.firmware without a reply");
             }
         }
-        let signs = !kept_list(&id.reply).is_empty() || kept(&id.script).is_some() || ports
-            || !kept_list(&id.usb).is_empty() || kept(&id.endpoint_name).is_some();
+        let signs = !kept_list(&id.reply).is_empty()
+            || kept(&id.script).is_some()
+            || ports
+            || !kept_list(&id.usb).is_empty()
+            || kept(&id.endpoint_name).is_some();
         // A block may hold only the maker and what the programs use (family, member, device
         // number): it describes the device and recognises nothing.
-        let describes = kept(&id.manufacturer_id).is_some() || kept(&id.family).is_some()
-            || kept(&id.member).is_some() || kept(&id.device_id).is_some();
-        let recognises = kept(&id.request).is_some() || kept(&id.to).is_some() || kept(&id.unpack).is_some()
-            || kept(&id.reply_text).is_some() || kept(&id.firmware).is_some();
+        let describes = kept(&id.manufacturer_id).is_some()
+            || kept(&id.family).is_some()
+            || kept(&id.member).is_some()
+            || kept(&id.device_id).is_some();
+        let recognises = kept(&id.request).is_some()
+            || kept(&id.to).is_some()
+            || kept(&id.unpack).is_some()
+            || kept(&id.reply_text).is_some()
+            || kept(&id.firmware).is_some();
         if !signs && !(describes && !recognises) {
             bail!("identity: a reply, a script, ports, an endpoint name or USB ids");
         }
-        let frames: Vec<FrameToken> = kept_list(&id.reply).iter().chain(kept_list(&id.request)).cloned().collect();
+        let frames: Vec<FrameToken> = kept_list(&id.reply)
+            .iter()
+            .chain(kept_list(&id.request))
+            .cloned()
+            .collect();
         let family_empty = kept_list(&id.family).is_empty();
         let member_empty = kept_list(&id.member).is_empty();
         if uses_family(&frames) && family_empty {
@@ -445,8 +640,14 @@ pub fn check_blocks(dev: &Device) -> Result<()> {
             if uses_family(f) && identity.is_none_or(|i| kept_list(&i.family).is_empty()) {
                 bail!("programs: a frame names the family: give identity.family");
             }
-            if let Some(n) = names(f).into_iter().find(|n| !crate::programs::PLACEHOLDERS.contains(&n.as_str())) {
-                bail!("programs: a frame names the argument {n}: one of {:?}", crate::programs::PLACEHOLDERS);
+            if let Some(n) = names(f)
+                .into_iter()
+                .find(|n| !crate::programs::PLACEHOLDERS.contains(&n.as_str()))
+            {
+                bail!(
+                    "programs: a frame names the argument {n}: one of {:?}",
+                    crate::programs::PLACEHOLDERS
+                );
             }
         }
         let program_change = kept(&p.program_change).copied().unwrap_or(true);
@@ -459,7 +660,10 @@ pub fn check_blocks(dev: &Device) -> Result<()> {
             if !seen.insert(b.name.as_str()) {
                 bail!("programs: bank {:?} twice", b.name);
             }
-            if program_change && kept(&p.recall_script).is_none() && b.first_pc.unwrap_or(0) as i64 + b.size > 128 {
+            if program_change
+                && kept(&p.recall_script).is_none()
+                && b.first_pc.unwrap_or(0) as i64 + b.size > 128
+            {
                 bail!("programs: bank {:?} runs past program change 127", b.name);
             }
         }
