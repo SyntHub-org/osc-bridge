@@ -156,6 +156,8 @@ With that, the bridge accepts (all prefixed by `osc_prefix`):
 | `/note/on {note} {vel}` | Note-On |
 | `/note/off {note}` | Note-Off |
 | `/pitchbend {value_u14}` | Pitch-Bend |
+| `/aftertouch {pressure}` | Channel Pressure (the whole channel) |
+| `/poly_aftertouch {note} {pressure}` | Polyphonic Key Pressure (one note) |
 | `/cc/{num} {value}` | raw CC |
 | `/program_change {prog}` | Program Change |
 
