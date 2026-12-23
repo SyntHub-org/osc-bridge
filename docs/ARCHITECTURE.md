@@ -34,6 +34,9 @@ Each crate's role and refusals live in its `CADRE.md`, what crosses its edges in
 ```mermaid
 flowchart TB
   app[osc-bridge app and library] --> core[synth-core] & io[synth-io]
+  app --> mboot[synth-mboot]
+  mboot --> core
+  mboot --> osd
   io --> core
   core --> osd[osd]
   app --> fmt[osd-formats, in the OSD repository]
@@ -43,8 +46,9 @@ flowchart TB
 | Crate | Responsibility | Owns | Calls | Language |
 |---|---|---|---|---|
 | `synth-core` | the session of a device: messages ↔ MIDI or OSC messages, replies, recognition (the request a card names and the reading of the reply), programs, the Lua capability, a virtual device that answers, writing a file or a firmware into the device, its checks included | the compiled device, the session state | `osd` | cargo |
+| `synth-mboot` | install a firmware on an FM-1 and put a saved copy back, through the RAM stage of m-bootloader: the order of the steps, the copy of the memory, the image to write, the resumption of a stopped write | the packages of the RAM stage, its commands, the lists of the admitted models and firmwares, the installation in progress | `synth-core` (the exchange of blocks), `osd` (the settings of that exchange) | cargo |
 | `synth-io` | carry core messages: MIDI 1 ports, MIDI 2, OSC over UDP, WebSocket, OSCQuery, output pacing | ports, sockets | `synth-core` (types) | |
-| `crates/osc-bridge` | the application and its library: the command line, the MCP server of the 17 local tools (stdio, HTTP with a token), the orchestrator of several devices with routes between them, the reading of a card from a file, a folder or a web address, the recognition of the plugged devices against the cards given, the dump and restore of sounds, and the putting of an export on a plugged device through its own MIDI port type | the configuration the person gives (options, `bridge.toml`) | both, and `osd-formats` for writing a card in other formats | cargo |
+| `crates/osc-bridge` | the application and its library: the command line, the MCP server of the 17 local tools (stdio, HTTP with a token), the orchestrator of several devices with routes between them, the reading of a card from a file, a folder or a web address, the recognition of the plugged devices against the cards given, the dump and restore of sounds, and the putting of an export on a plugged device through its own MIDI port type, the installation of a firmware on an FM-1 | the configuration the person gives (options, `bridge.toml`) | `synth-core`, `synth-mboot`, `synth-io`, and `osd-formats` for writing a card in other formats | cargo |
 
 The single-device mode is the orchestrator with one device: one dispatch path.
 
@@ -83,6 +87,8 @@ Two checks hold the frontier, and a lot that breaks one is refused before main.
 | session | script state, dynamic routes, pending replies | `synth-core` | the application, the programs built on the core | while the device is connected |
 | core message | address and typed arguments, or a MIDI message | callers, `synth-io` | `synth-core` | one message |
 | write in progress | step, block, expected reply, retries | `synth-core` | the application, the SyntHub site | one write |
+| installation in progress | step, block, time of the last message, consents given | `synth-mboot` | the application | one installation |
+| copy of a device's memory | one versioned file: the readable memory, the unique id and the chip of the device, the model, the firmware it held, the CRC-32 of the memory, and what was about to be written with its sum | `synth-mboot` | the application, which keeps it on disk; `synth-mboot`, to put it back or resume | kept by the person |
 
 Bytes stay bytes between crates; hexadecimal exists only at the edges a human or a client reads, written one way (upper case, spaced).
 
@@ -149,6 +155,32 @@ sequenceDiagram
 
 The host feeds the core, carries its messages and hands it back the replies and the time.
 
+**A person installs a firmware on an FM-1.**
+
+```mermaid
+sequenceDiagram
+  participant P as Person
+  participant A as osc-bridge
+  participant B as synth-mboot
+  participant D as Device
+  A->>D: which firmware is in place
+  D-->>A: its identity
+  A->>B: start (package, sum and model of the card, what was found)
+  B-->>A: first consent request, or a typed fault
+  P->>A: consent
+  A->>D: the RAM stage, block by block
+  D-->>A: the stage names itself, its chip and its unique id
+  A->>D: reads of the memory
+  D-->>A: the memory and its CRC-32
+  B-->>A: the copy
+  A->>B: the copy is on disk
+  B-->>A: second consent request
+  P->>A: consent
+  A->>D: the image, read once whole by the device, then written
+  D-->>A: the installed firmware answers
+  A-->>P: the identity read
+```
+
 ## 6. Runtime
 
 - The application runs on the person's machine or one they choose; the MCP server listens on stdio, or on HTTP with a token, local by default.
@@ -164,6 +196,7 @@ The host feeds the core, carries its messages and hands it back the replies and 
 - **Faults**: each crate returns typed faults; nothing is reported only on standard error. The faults of a message return to the one who sent it.
 - **Replies of a read**: the device's reply to a read (`/<prefix>/param/get`) goes for 3 s to the one who asked, besides the declared clients; neither OSC nor a device's SysEx carries a request id, so the time window makes the link.
 - **Capabilities**: a card that needs Lua declares it; the core runs scripts in a sandbox with time and memory budgets.
+- **Two ways to write a firmware**: `synth-core` plays the protocol a card declares, for any device; `synth-mboot` plays the way of m-bootloader, which no card names and which copies the memory first. Both use one exchange of blocks, that of `synth-core`.
 
 ## 8. Quality
 
@@ -180,3 +213,4 @@ The host feeds the core, carries its messages and hands it back the replies and 
 - A card read from a web address is complete today; the address of a parent outside a folder waits for the OSD specification.
 - MIDI 2 is carried by no device of the catalogue today; its transport opens when one needs it.
 - The Lua budgets are measured per frame; a device whose scripts exceed them in live play is not yet observed.
+- A loss of power while `synth-mboot` writes leaves a device without a firmware, which only the USB mode of its chip repairs; the second consent says so. The pace of the messages and the size of the MIDI buffer of Linux are proven on a real device only.

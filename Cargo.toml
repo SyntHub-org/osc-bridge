@@ -2,7 +2,7 @@
 # A virtual workspace: the application and its libraries live under crates/,
 # each listed here when it gets its Cargo.toml (a glob would refuse the
 # directories that hold only their docs/).
-members = ["crates/osc-bridge", "crates/synth-core"]
+members = ["crates/osc-bridge", "crates/synth-core", "crates/synth-mboot"]
 resolver = "2"
 
 # Which crate may depend on which (docs/ARCHITECTURE.md §3).

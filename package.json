@@ -34,6 +34,7 @@
   "packageManager": "npm@11.20.0",
   "workspaces": [
     "crates/osc-bridge",
-    "crates/synth-core"
+    "crates/synth-core",
+    "crates/synth-mboot"
   ]
 }

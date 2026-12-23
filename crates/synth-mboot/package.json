@@ -1,0 +1,10 @@
+{
+  "name": "synth-mboot",
+  "private": true,
+  "scripts": {
+    "build": "cd ../.. && grillhouse construire crates/synth-mboot",
+    "test:unit": "cd ../.. && grillhouse tests-du-paquet crates/synth-mboot",
+    "typecheck": "cd ../.. && grillhouse typer crates/synth-mboot",
+    "format:check": "cd ../.. && grillhouse controler-la-forme crates/synth-mboot"
+  }
+}
