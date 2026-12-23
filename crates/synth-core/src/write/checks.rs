@@ -1,9 +1,7 @@
 //! What refuses a write before any message: the device, the sum of the file, the protocol, the
 //! firmware it starts from, the identity the host cannot read.
 
-use sha2::{Digest, Sha256};
-
-use super::blocks::Exchange;
+use super::blocks::{sha, BlockTransfer, Payload};
 use super::steps::{self, Run};
 use super::{
     BackupStatus, Entry, Fault, FaultKind, Host, Job, Phase, Protocol, StartingFirmware, Write,
@@ -91,13 +89,6 @@ fn write(file: &[u8], backup: BackupStatus, entry: Entry, protocol: Protocol) ->
         last_request: None,
         done: false,
     }
-}
-
-fn sha(file: &[u8]) -> String {
-    Sha256::digest(file)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }
 
 /// The firmware as it stands for `device`.
@@ -203,7 +194,12 @@ fn play(firmware: &osd::Firmware, file: &[u8], host: Host) -> Result<Write, Faul
             Protocol::Steps(Run::new(steps.clone(), None))
         }
         (Some(osd::InstallProtocol::MidiBlockRequest), _, Some(settings)) => {
-            Protocol::Blocks(Exchange::new(settings.clone()))
+            let payload = Payload {
+                bytes: file.to_vec(),
+                sha256: sha(file),
+            };
+            let (transfer, id) = BlockTransfer::start(vec![payload], settings.clone())?;
+            Protocol::Blocks(transfer, id)
         }
         (found, ..) => {
             return Err(Fault::new(

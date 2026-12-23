@@ -9,7 +9,7 @@ mod steps;
 
 use std::time::{Duration, Instant};
 
-use self::blocks::{Answer, Exchange};
+pub use self::blocks::{BlockAnswer, BlockTransfer, Payload};
 use self::steps::{Reply, Run};
 
 /// How long after a request of identity the next one goes, while no reply matches.
@@ -179,7 +179,8 @@ pub struct Outputs {
 #[derive(Debug)]
 enum Protocol {
     Steps(Run),
-    Blocks(Exchange),
+    /// The transfer, and the consent it awaits: the write asks the person, and passes the answer.
+    Blocks(BlockTransfer, ConsentId),
 }
 
 #[derive(Debug)]
@@ -239,6 +240,9 @@ impl Write {
         if !matches!(self.phase, Phase::Consent) || id != CONSENT {
             return Outputs::default();
         }
+        if let Protocol::Blocks(transfer, asked) = &mut self.protocol {
+            transfer.consent(*asked, given);
+        }
         if !given {
             let fault = Fault::refused("the person refused the write");
             return self.fail(fault, Vec::new());
@@ -263,25 +267,27 @@ impl Write {
                     Ok(Reply::Taken) => self.advance(now),
                     Err(fault) => self.fail_step(fault),
                 },
-                Protocol::Blocks(exchange) => match exchange.answer(&bytes, &self.file) {
-                    Answer::Ignored => self.outputs(Vec::new()),
-                    Answer::Block { message, reached } => {
+                Protocol::Blocks(transfer, _) => match transfer.receive(MidiMessage(bytes)) {
+                    Ok(BlockAnswer::Ignored) => self.outputs(Vec::new()),
+                    Ok(BlockAnswer::Block {
+                        message, reached, ..
+                    }) => {
                         self.last_request = Some(now);
                         self.written = true;
                         self.reached = self.reached.max(reached);
-                        self.outputs(vec![MidiMessage(message)])
+                        self.outputs(vec![message])
                     }
-                    Answer::PassOver { message, last } => {
+                    Ok(BlockAnswer::PassOver { message, last }) => {
                         self.last_request = Some(now);
                         self.written = true;
                         if last {
-                            self.end(End::Done, vec![MidiMessage(message)])
+                            self.end(End::Done, vec![message])
                         } else {
                             self.phase = Phase::Identity { ask: None };
-                            self.outputs(vec![MidiMessage(message)])
+                            self.outputs(vec![message])
                         }
                     }
-                    Answer::Refused(fault) => self.fail(fault, Vec::new()),
+                    Err(fault) => self.fail(fault, Vec::new()),
                 },
             },
             _ => self.outputs(Vec::new()),
@@ -371,7 +377,7 @@ impl Write {
     fn identified(&mut self) {
         self.phase = match self.protocol {
             // The device restarted: `enter.send` sends it into its loader for the next pass.
-            Protocol::Blocks(_) => Phase::Enter,
+            Protocol::Blocks(..) => Phase::Enter,
             Protocol::Steps(_) => Phase::Transfer,
         };
     }
@@ -383,7 +389,7 @@ impl Write {
                 Phase::Enter => {
                     let send = self.entry.send.clone();
                     self.phase = match &self.protocol {
-                        Protocol::Blocks(_) => Phase::Transfer,
+                        Protocol::Blocks(..) => Phase::Transfer,
                         Protocol::Steps(_) if self.entry.expect.is_some() => {
                             Phase::Identity { ask: None }
                         }

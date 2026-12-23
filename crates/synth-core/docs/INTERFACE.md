@@ -14,7 +14,9 @@
 | `recognise` | `fn recognise(replies: &[Reply], candidates: &[Arc<Device>]) -> Vec<Match>` | the devices that match, best first, with firmware | — |
 | `VirtualDevice` | `fn answer(&mut self, midi: MidiMessage) -> Vec<MidiMessage>` | what the described device would answer | — |
 | `Write` | a write fed by the host, described under « The write »: `Write::start(job, file, host) -> Result<Write, Fault>`, `consent(id, given)`, `receive(message, now)`, `poll(now)`, `arrived(identity, now)`, `send_failed(why)`, `stop()`, each returning `Outputs`; protocols `midi-steps` and `midi-block-request` | messages to send, the time to call `poll` at (the core does not sleep, R7), the consent request, the identity awaited, progress, the end | every refusal of R16 and R17, before anything is written |
+| `BlockTransfer` | `fn start(payloads, settings) -> Result<(BlockTransfer, ConsentId), Fault>`, then `consent(id, given)`, `receive(message)` and `next()` | the block each request asks for, with its address, and the end of each pass; `next` serves the following payload under the same consent | a payload whose sum differs; a block before the consent; a request outside the payload |
 | `CoreMessage`, `MidiMessage`, `Outputs`, `Match`, `ConsentId` | typed values | — | — |
+| `Payload`, `BlockAnswer` | the typed values of a `BlockTransfer` | — | — |
 | `Job`, `Host`, `Identity`, `StartingFirmware`, `Consent`, `BackupStatus`, `Progress`, `End`, `FaultKind` | the typed values of a write | — | — |
 | `Fault` | typed fault | — | — |
 
@@ -35,7 +37,7 @@
 - **One message at a time**: a call gives at most one message of a write by steps; the host calls `poll` at `wake`. A message it cannot send is told by `send_failed`.
 - **The identity** between two passes, and before the first step of a `midi-steps` firmware that expects one: the outputs give `install.enter.expect`, the host, alone to see the ports, answers by `arrived`. For a MIDI identity the host announces the return of the port, the write returns the request and reads the answer by `receive`: the Universal Identity Request when `expect.midi` gives a `manufacturerId`, else its own `request`, repeated while no reply matches, the reply judged by `unpack`, `reply` and `reply_text`. `enter.send` goes only after. Another identity is `LoaderMismatch`.
 - **A host that cannot read a USB identity** says so (`Host`): a sheet that expects one is refused at the start.
-- **Blocks** (`midi-block-request`): the device asks for each block and the write answers, a pass ending with `success` at the request of 8 bytes at its end address. A message of another header or of a wrong check byte is ignored; a request outside the file is `WriteRefused` and stops the write. No delay is imposed between two requests: the progress gives the time of the last one, the caller stops when it decides.
+- **Blocks** (`midi-block-request`): the device asks for each block and the write answers, a pass ending with `success` at the request of 8 bytes at its end address. A message of another header or of a wrong check byte is ignored; a request outside the file is `WriteRefused` and stops the write. No delay is imposed between two requests: the progress gives the time of the last one, the caller stops when it decides. `Write` and `synth-mboot` serve their blocks through `BlockTransfer`. The person is asked once: `Write` asks, and passes the answer to its `BlockTransfer`.
 - **Stop**: the caller stops at any time; nothing more is sent, and the end says whether the device is partly written.
 - **Not played**: `midi-sysex-file`, `usb-dfu-1.1`, `midi-file-dump`, `file-copy` (`WriteRefused`), and the backup.
 
@@ -48,6 +50,7 @@
 ## Consumers
 
 - `synth-io`: `MidiMessage`, `CoreMessage`
+- `synth-mboot`: `BlockTransfer`, `ConsentId`, `Fault`, `Payload`, `BlockAnswer`, `MidiMessage`
 - `osc-bridge`: `Device`, `Session`, `recognise`, `VirtualDevice`, `CoreMessage`, `MidiMessage`, `Outputs`, `Fault`, `Write`
 - the SyntHub service: `Device`, `Session`, `recognise`, `CoreMessage`, `MidiMessage`, `Outputs`, `Fault`
 - the SyntHub site: `Device`, `Session`, `recognise`, `VirtualDevice`, `MidiMessage`, `Outputs`, `Write`

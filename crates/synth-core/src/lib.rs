@@ -3,6 +3,6 @@
 mod write;
 
 pub use write::{
-    BackupStatus, Consent, ConsentId, End, Fault, FaultKind, Host, Identity, Job, MidiMessage,
-    Outputs, Progress, StartingFirmware, Write,
+    BackupStatus, BlockAnswer, BlockTransfer, Consent, ConsentId, End, Fault, FaultKind, Host,
+    Identity, Job, MidiMessage, Outputs, Payload, Progress, StartingFirmware, Write,
 };

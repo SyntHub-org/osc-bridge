@@ -4,6 +4,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod block_transfer;
 mod write_block_request;
 mod write_consent;
 mod write_midi_steps;

@@ -8,7 +8,7 @@
 ## Receives
 
 - **R3** A resolved device from `osd`.
-- **R4** Core messages (an address with typed arguments), MIDI messages from the device, the time when it matters (pacing, timeouts), and the caller's answer to a consent request. For a write: the bytes of the file, the resolved firmware descriptor (`install`, `targets`, packages and checksums), the target device, the device's replies and the time.
+- **R4** Core messages (an address with typed arguments), MIDI messages from the device, the time when it matters (pacing, timeouts), and the caller's answer to a consent request. For a write: the bytes of the file, the resolved firmware descriptor (`install`, `targets`, packages and checksums), the target device, the device's replies and the time. For an exchange of blocks alone: the payloads, their sums and its settings.
 
 ## Returns
 
