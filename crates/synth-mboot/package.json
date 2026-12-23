@@ -1,6 +1,9 @@
 {
   "name": "synth-mboot",
   "private": true,
+  "dependencies": {
+    "synth-core": "*"
+  },
   "scripts": {
     "build": "cd ../.. && grillhouse construire crates/synth-mboot",
     "test:unit": "cd ../.. && grillhouse tests-du-paquet crates/synth-mboot",

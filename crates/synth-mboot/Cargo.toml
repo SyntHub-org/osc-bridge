@@ -10,6 +10,10 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+osd = { workspace = true }
+sha2 = "0.10"
+synth-core = { path = "../synth-core" }
 
 [dev-dependencies]
 insta = "1"
+sha2 = "0.10"

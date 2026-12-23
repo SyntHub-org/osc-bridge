@@ -1248,6 +1248,9 @@ name = "synth-mboot"
 version = "0.34.0"
 dependencies = [
  "insta",
+ "osd",
+ "sha2",
+ "synth-core",
 ]
 
 [[package]]
