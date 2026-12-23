@@ -2,6 +2,7 @@ use super::*;
 
 mod consent;
 mod same_names;
+mod system_ports;
 mod system_usb;
 
 #[test]

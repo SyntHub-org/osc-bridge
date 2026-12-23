@@ -4,6 +4,8 @@ use base64::Engine;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
+mod printed_detection;
+
 /// The drivers the tests read: a few of the catalogue's, and synthetic ones.
 const FIXTURES: &str = "tests/fixtures/devices";
 

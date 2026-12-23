@@ -474,7 +474,7 @@ fn the_offline_detection_keeps_three_candidates_of_an_equality_by_the_usb_ids_al
 /// The learn report of one device on `port` whose identity reply is `FM-1_900`.
 fn learned(cards: &tempfile::TempDir, port: &str) -> Value {
     let unit = Unit { inputs: vec![port.into()], outputs: vec![port.into()], in_indexes: vec![0], out_indexes: vec![0],
-        usb: None, client_kind: osc_bridge::detect::ClientKind::Unknown };
+        usb: None, client_kind: osc_bridge::detect::ClientKind::Unknown, system_port: false };
     let words = osc_bridge::synthub::learn::port_words(port);
     let hex = reply("FM-1_900").iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ");
     let mut learned = learned_hearing(&unit, &[(port, reply("FM-1_900"))]);

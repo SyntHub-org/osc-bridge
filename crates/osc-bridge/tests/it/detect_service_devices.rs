@@ -503,7 +503,7 @@ fn devices_the_service_groups_with_no_other_entry_are_asked_in_one_request() {
 fn unit(port: &str) -> (Unit, Learned) {
     let words = osc_bridge::synthub::learn::port_words(port);
     let unit = Unit { inputs: vec![port.into()], outputs: vec![port.into()], in_indexes: vec![0], out_indexes: vec![0],
-        usb: None, client_kind: osc_bridge::detect::ClientKind::Unknown };
+        usb: None, client_kind: osc_bridge::detect::ClientKind::Unknown, system_port: false };
     let mut learned = learned_hearing(&unit, &[]);
     learned.fingerprint = json!({ "ports": { "inputs": [words], "outputs": [words] } });
     learned.measured = json!({});

@@ -11,7 +11,7 @@
 
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// The version of the capture format this build reads and writes.
@@ -46,15 +46,25 @@ impl Asound {
         let clients = std::fs::read_to_string(root.join("seq/clients")).unwrap_or_default();
         let usbids = (0..CARDS_READ)
             .filter_map(|n| {
-                std::fs::read_to_string(root.join(format!("card{n}/usbid"))).ok().map(|text| UsbId { card: n, text })
+                std::fs::read_to_string(root.join(format!("card{n}/usbid")))
+                    .ok()
+                    .map(|text| UsbId { card: n, text })
             })
             .collect();
-        Asound { cards, usbids, clients }
+        Asound {
+            cards,
+            usbids,
+            clients,
+        }
     }
 
     /// The listing of this machine: Linux reads /proc/asound; no listing on other platforms yet.
     pub fn machine() -> Asound {
-        if cfg!(target_os = "linux") { Asound::read(Path::new("/proc/asound")) } else { Asound::default() }
+        if cfg!(target_os = "linux") {
+            Asound::read(Path::new("/proc/asound"))
+        } else {
+            Asound::default()
+        }
     }
 }
 
@@ -87,6 +97,10 @@ pub struct Capture {
     /// WinMM); absent from a capture that holds none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub system_usb: BTreeMap<String, (u16, u16)>,
+    /// The names of the ports the system says are its own (CoreMIDI, WinRT); absent from a
+    /// capture that holds none.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub system_ports: BTreeSet<String>,
     pub requests: Vec<Request>,
     pub received: Vec<Received>,
 }
@@ -102,6 +116,7 @@ impl Capture {
             usbids: asound.usbids,
             clients: asound.clients,
             system_usb: BTreeMap::new(),
+            system_ports: BTreeSet::new(),
             requests: Vec::new(),
             received: Vec::new(),
         }
@@ -109,7 +124,8 @@ impl Capture {
 
     /// Reads a capture; a format version other than `FORMAT_VERSION` is refused, named.
     pub fn parse(text: &str) -> Result<Capture> {
-        let raw: serde_json::Value = serde_json::from_str(text).map_err(|e| anyhow!("not a capture: {e}"))?;
+        let raw: serde_json::Value =
+            serde_json::from_str(text).map_err(|e| anyhow!("not a capture: {e}"))?;
         match raw.get("format_version").and_then(serde_json::Value::as_u64) {
             Some(v) if v == u64::from(FORMAT_VERSION) => {}
             Some(1) => return Err(anyhow!("capture format version 1 is no longer read: this build reads version {FORMAT_VERSION}; capture again")),

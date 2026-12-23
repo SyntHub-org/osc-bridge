@@ -40,7 +40,7 @@ fn fake_device(marker: &str) -> (Unit, Arc<Mutex<bool>>) {
     // The ports the bridge lists for it, and only them.
     let seen = units(&osc_bridge::detect::observe(&osc_bridge::midi_port::open_hardware, false, Duration::ZERO, &[], &[]).unwrap());
     let mut mine = Unit { inputs: vec![], outputs: vec![], in_indexes: vec![], out_indexes: vec![], usb: None,
-        client_kind: osc_bridge::detect::ClientKind::Unknown };
+        client_kind: osc_bridge::detect::ClientKind::Unknown, system_port: false };
     for u in seen {
         for (n, i) in u.inputs.iter().zip(&u.in_indexes).filter(|(n, _)| n.contains(marker)) {
             mine.inputs.push(n.clone());

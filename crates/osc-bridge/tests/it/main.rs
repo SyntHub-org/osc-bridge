@@ -112,6 +112,7 @@ mod sounds_stored;
 mod synth_search;
 mod synthub_frontier_guard;
 mod sysex_way_numbers;
+mod system_ports;
 mod take_invalid_hex;
 mod temp_folders;
 mod tier_order;

@@ -247,7 +247,7 @@ fn the_bench_is_recognised_on_the_ports_that_answer_and_midi_through_gets_nothin
 // ---- the learn mode ---------------------------------------------------------------------
 
 fn unit(port: &str, usb: Option<(u16, u16)>) -> Unit {
-    Unit { inputs: vec![port.into()], outputs: vec![port.into()], in_indexes: vec![0], out_indexes: vec![0], usb, client_kind: osc_bridge::detect::ClientKind::Unknown }
+    Unit { inputs: vec![port.into()], outputs: vec![port.into()], in_indexes: vec![0], out_indexes: vec![0], usb, client_kind: osc_bridge::detect::ClientKind::Unknown, system_port: false }
 }
 
 fn learned(port: &str) -> Learned {
@@ -336,7 +336,7 @@ fn unit_of(ports: &[&str], usb: Option<(u16, u16)>) -> Unit {
     let names: Vec<String> = ports.iter().map(|p| p.to_string()).collect();
     let indexes: Vec<usize> = (0..ports.len()).collect();
     Unit { inputs: names.clone(), outputs: names, in_indexes: indexes.clone(), out_indexes: indexes, usb,
-           client_kind: osc_bridge::detect::ClientKind::Unknown }
+           client_kind: osc_bridge::detect::ClientKind::Unknown, system_port: false }
 }
 
 /// The learn report of the unit on `ports`, each `(port, reply)` of `received` heard.

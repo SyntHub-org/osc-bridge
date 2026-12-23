@@ -46,7 +46,8 @@ pub const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// How `detect_hardware` answers a call that asks for a listening mode (`learn: true`): the
 /// arguments, the cards and the options of the server give the result or the refusal.
-pub type DetectMode = fn(&Value, &DeviceIndex, &McpOptions, crate::midi_port::Opener) -> Result<Value, String>;
+pub type DetectMode =
+    fn(&Value, &DeviceIndex, &McpOptions, crate::midi_port::Opener) -> Result<Value, String>;
 
 pub struct McpOptions {
     /// Which of two cards of one device wins: the caller's order (`recognition::TierOrder`).
@@ -107,18 +108,32 @@ impl DeviceIndex {
         let alone = dir.is_file();
         let unread = walk_json(dir, &mut |path| {
             // A maker's profile is not a driver.
-            if path.file_name().and_then(|f| f.to_str()).is_some_and(|f| f.starts_with('_')) { return; }
+            if path
+                .file_name()
+                .and_then(|f| f.to_str())
+                .is_some_and(|f| f.starts_with('_'))
+            {
+                return;
+            }
             // A file given alone has no path under the folder: a refused one is named by its file.
-            let under = if alone { path.file_name().map_or(path, Path::new) } else { path.strip_prefix(dir).unwrap_or(path) };
-            let id = under.with_extension("").to_string_lossy().replace('\\', "/");
+            let under = if alone {
+                path.file_name().map_or(path, Path::new)
+            } else {
+                path.strip_prefix(dir).unwrap_or(path)
+            };
+            let id = under
+                .with_extension("")
+                .to_string_lossy()
+                .replace('\\', "/");
             // The file's own text (what it says of itself), and the driver
             // as its firmware runs it: the MIDI it shares, and so the sounds
             // it loads, come from `osd`'s resolution.
-            let read = crate::device::read_own(path).and_then(|own| match crate::device::load(path) {
-                // A driver `osd` refuses is not listed.
-                Err(e) if e.chain().any(|cause| cause.is::<osd::Fault>()) => Err(e),
-                shared => Ok((own, shared.ok())),
-            });
+            let read =
+                crate::device::read_own(path).and_then(|own| match crate::device::load(path) {
+                    // A driver `osd` refuses is not listed.
+                    Err(e) if e.chain().any(|cause| cause.is::<osd::Fault>()) => Err(e),
+                    shared => Ok((own, shared.ok())),
+                });
             let (own, shared) = match read {
                 Ok(read) => read,
                 Err(e) => {
@@ -133,7 +148,9 @@ impl DeviceIndex {
             let slug = own.device.osc_prefix.trim_start_matches('/').to_string();
             let source = own.sources.iter().flatten().next();
             let tier = source.map(source_tier).unwrap_or_else(|| "unknown".into());
-            let firmware = source.and_then(|s| s.firmware.clone()).filter(|f| f != "unknown");
+            let firmware = source
+                .and_then(|s| s.firmware.clone())
+                .filter(|f| f != "unknown");
             let idx = entries.len();
             if !slug.is_empty() {
                 let better = match by_slug.get(&slug) {
@@ -143,7 +160,9 @@ impl DeviceIndex {
                         (order(&tier), path) < (order(&c.tier), c.path.as_path())
                     }
                 };
-                if better { by_slug.insert(slug.clone(), idx); }
+                if better {
+                    by_slug.insert(slug.clone(), idx);
+                }
             }
             entries.push(DeviceIndexEntry {
                 path: path.to_path_buf(),
@@ -154,14 +173,18 @@ impl DeviceIndex {
                 kind: crate::device::kind_name(own.device.kind).to_string(),
                 tier,
                 firmware,
-                manufacturer_id: body.identity.as_ref()
-                    .map(|i| crate::device::kept_list(&i.manufacturer_id).to_vec()).unwrap_or_default(),
+                manufacturer_id: body
+                    .identity
+                    .as_ref()
+                    .map(|i| crate::device::kept_list(&i.manufacturer_id).to_vec())
+                    .unwrap_or_default(),
                 identity: body.identity.clone(),
                 loads_sounds_of: body.loads_sounds_of.clone().unwrap_or_default(),
                 midi_of: own.midi_of.clone(),
             });
         });
-        let mut by_slug: HashMap<_, _> = by_slug.into_iter().map(|(slug, i)| (slug, Ok(i))).collect();
+        let mut by_slug: HashMap<_, _> =
+            by_slug.into_iter().map(|(slug, i)| (slug, Ok(i))).collect();
         // A refused id never takes the name that leads to a valid driver.
         for (id, why) in refused {
             by_slug.entry(id).or_insert(Err(why));
@@ -169,7 +192,11 @@ impl DeviceIndex {
         for (folder, cause) in &unread {
             eprintln!("unread folder: {}: {cause}", folder.display());
         }
-        Self { entries, by_slug, unread }
+        Self {
+            entries,
+            by_slug,
+            unread,
+        }
     }
 
     /// The folders of the catalogue that could not be read, each with its cause: their
@@ -181,17 +208,24 @@ impl DeviceIndex {
     /// Keeps why `osd` refuses the driver `name`, which is not among the files
     /// indexed: the answer to the tools that name it.
     pub(crate) fn refuse(&mut self, name: &str, why: &str) {
-        self.by_slug.entry(name.to_string()).or_insert_with(|| Err(why.to_string()));
+        self.by_slug
+            .entry(name.to_string())
+            .or_insert_with(|| Err(why.to_string()));
     }
 
     /// The driver a device tool is told to use, by its id or slug. A driver
     /// `osd` refuses is answered with its file and fault, one the catalogue
     /// does not know with `unknown`.
-    pub(crate) fn driver(&self, id_or_slug: &str, unknown: impl FnOnce() -> String) -> Result<&DeviceIndexEntry, String> {
-        self.find(id_or_slug).ok_or_else(|| match self.by_slug.get(id_or_slug) {
-            Some(Err(why)) => format!("the driver '{id_or_slug}' is refused: {why}"),
-            _ => unknown(),
-        })
+    pub(crate) fn driver(
+        &self,
+        id_or_slug: &str,
+        unknown: impl FnOnce() -> String,
+    ) -> Result<&DeviceIndexEntry, String> {
+        self.find(id_or_slug)
+            .ok_or_else(|| match self.by_slug.get(id_or_slug) {
+                Some(Err(why)) => format!("the driver '{id_or_slug}' is refused: {why}"),
+                _ => unknown(),
+            })
     }
 
     pub fn find_path(&self, slug: &str) -> Option<&Path> {
@@ -200,7 +234,9 @@ impl DeviceIndex {
 
     /// A driver by its id (`korg/minilogue`) or, failing that, its slug.
     pub fn find(&self, id_or_slug: &str) -> Option<&DeviceIndexEntry> {
-        self.entries.iter().find(|e| e.id == id_or_slug)
+        self.entries
+            .iter()
+            .find(|e| e.id == id_or_slug)
             .or_else(|| self.slug_entry(id_or_slug))
     }
 
@@ -216,7 +252,12 @@ impl DeviceIndex {
 /// a vendor; `file_id` when the name has no letter or digit.
 fn alone_id(own: &Device, file_id: String) -> String {
     let name = slugify(&own.device.name, '-');
-    let vendor = own.device.vendor.as_deref().map(|v| slugify(v, '-')).unwrap_or_default();
+    let vendor = own
+        .device
+        .vendor
+        .as_deref()
+        .map(|v| slugify(v, '-'))
+        .unwrap_or_default();
     match (vendor.is_empty(), name.is_empty()) {
         (_, true) => file_id,
         (true, false) => name,
@@ -237,14 +278,18 @@ fn source_tier(source: &osd::Source) -> String {
         ("contributed", Some("pencilresearch")) => "pencilresearch",
         ("contributed", Some("knobkraft")) => "knobkraft",
         (kind, _) => kind,
-    }.into()
+    }
+    .into()
 }
 
 /// Build the catalogue index once — every device tool reads from it
 /// instead of re-walking the tree.
 pub fn build_index(devices_dir: &Path, opts: &McpOptions) -> DeviceIndex {
-    eprintln!("MCP server starting (devices_dir={}, default_target={})",
-        devices_dir.display(), opts.default_target);
+    eprintln!(
+        "MCP server starting (devices_dir={}, default_target={})",
+        devices_dir.display(),
+        opts.default_target
+    );
     let index = DeviceIndex::build(devices_dir, opts.tier_order);
     eprintln!("indexed {} device file(s)", index.entries.len());
     index
@@ -264,25 +309,45 @@ pub fn serve(opts: McpOptions, input: impl BufRead, out: impl Write) -> Result<(
 /// One local MCP session: a JSON-RPC message per line of `input`, each reply a line of `out`,
 /// answered by the 17 local tools over the drivers of `opts.devices_dir`. The tools that reach
 /// the MIDI system take it from `open`.
-pub fn serve_with_midi(opts: McpOptions, input: impl BufRead, out: impl Write, open: crate::midi_port::Opener) -> Result<()> {
+pub fn serve_with_midi(
+    opts: McpOptions,
+    input: impl BufRead,
+    out: impl Write,
+    open: crate::midi_port::Opener,
+) -> Result<()> {
     let root = opts.devices_dir.clone().unwrap_or_default();
     serve_in(opts, &root, input, out, open)
 }
 
-fn serve_in(opts: McpOptions, root: &Path, input: impl BufRead, out: impl Write, open: crate::midi_port::Opener) -> Result<()> {
+fn serve_in(
+    opts: McpOptions,
+    root: &Path,
+    input: impl BufRead,
+    out: impl Write,
+    open: crate::midi_port::Opener,
+) -> Result<()> {
     let index = build_index(root, &opts);
-    run_session(input, out, |req| Ok(handle_request_with(req, &opts, &index, open)))
+    run_session(input, out, |req| {
+        Ok(handle_request_with(req, &opts, &index, open))
+    })
 }
 
 /// A session over JSON-RPC lines: each line of `input` parsed and handed to `handle`, each reply
 /// written as a line of `out`. A line that does not parse is told on the standard error and answered
 /// with the parse error of JSON-RPC (-32700, a null id).
-pub fn run_session(input: impl BufRead, mut out: impl Write, mut handle: impl FnMut(&Value) -> Result<Option<Value>>) -> Result<()> {
+pub fn run_session(
+    input: impl BufRead,
+    mut out: impl Write,
+    mut handle: impl FnMut(&Value) -> Result<Option<Value>>,
+) -> Result<()> {
     for line in input.split(b'\n') {
         let line = match line {
             Ok(l) if l.trim_ascii().is_empty() => continue,
             Ok(l) => l,
-            Err(e) => { eprintln!("stdin err: {e}"); break; }
+            Err(e) => {
+                eprintln!("stdin err: {e}");
+                break;
+            }
         };
         let reply = match serde_json::from_slice::<Value>(&line) {
             Ok(req) => handle(&req)?,
@@ -304,16 +369,35 @@ pub fn run_session(input: impl BufRead, mut out: impl Write, mut handle: impl Fn
     Ok(())
 }
 
-fn handle_request_with(req: &Value, opts: &McpOptions, index: &DeviceIndex, open: crate::midi_port::Opener) -> Option<Value> {
-    let nothing = Known { trust: Value::Null, candidates: Vec::new(), status: &|_| None, private: &|_| false };
-    rpc_reply(req, &tool_names(opts), || tools_list(opts), |name, args| call_local(name, args, opts, index, open, &nothing))
+fn handle_request_with(
+    req: &Value,
+    opts: &McpOptions,
+    index: &DeviceIndex,
+    open: crate::midi_port::Opener,
+) -> Option<Value> {
+    let nothing = Known {
+        trust: Value::Null,
+        candidates: Vec::new(),
+        status: &|_| None,
+        private: &|_| false,
+    };
+    rpc_reply(
+        req,
+        &tool_names(opts),
+        || tools_list(opts),
+        |name, args| call_local(name, args, opts, index, open, &nothing),
+    )
 }
 
 /// The reply to one JSON-RPC message of an MCP session — `initialize`,
 /// `tools/list` (from `tools`), `tools/call` of one of `offered` (run by
 /// `call`), `ping` — or None for a notification.
-pub fn rpc_reply(req: &Value, offered: &[&str], tools: impl FnOnce() -> Value,
-                 call: impl FnOnce(&str, &Value) -> Result<Value, String>) -> Option<Value> {
+pub fn rpc_reply(
+    req: &Value,
+    offered: &[&str],
+    tools: impl FnOnce() -> Value,
+    call: impl FnOnce(&str, &Value) -> Result<Value, String>,
+) -> Option<Value> {
     let id = req.get("id").cloned();
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
 
@@ -325,15 +409,23 @@ pub fn rpc_reply(req: &Value, offered: &[&str], tools: impl FnOnce() -> Value,
     let result: Result<Value, (i64, String)> = match method {
         "initialize" => Ok(init_result()),
         "tools/list" => Ok(tools()),
-        "tools/call" => match req.get("params").and_then(|p| Some((p.get("name")?.as_str()?, p.get("arguments").cloned().unwrap_or(json!({})))))
-        {
+        "tools/call" => match req.get("params").and_then(|p| {
+            Some((
+                p.get("name")?.as_str()?,
+                p.get("arguments").cloned().unwrap_or(json!({})),
+            ))
+        }) {
             // An unknown tool is a protocol error; a tool that fails reports
             // it in its result, so the model can read it and react (MCP spec).
-            Some((name, _)) if !offered.contains(&name) => Err((-32602, format!("unknown tool: {name}"))),
-            Some((name, args)) => Ok(call(name, &args).unwrap_or_else(|e| json!({
-                "content": [ { "type": "text", "text": e } ],
-                "isError": true,
-            }))),
+            Some((name, _)) if !offered.contains(&name) => {
+                Err((-32602, format!("unknown tool: {name}")))
+            }
+            Some((name, args)) => Ok(call(name, &args).unwrap_or_else(|e| {
+                json!({
+                    "content": [ { "type": "text", "text": e } ],
+                    "isError": true,
+                })
+            })),
             None => Err((-32602, "missing params.name".into())),
         },
         "ping" => Ok(json!({})),
@@ -914,7 +1006,7 @@ pub fn local_tool_schemas() -> Value {
             },
             {
                 "name": "detect_hardware",
-                "description": "Find the MIDI devices plugged into this computer and match them to catalogue drivers. Lists MIDI ports and sends each port the standard MIDI Identity Request (universal, read-only by the norm), and nothing else without consent: whatever designates the port (its USB id, its name), no maker request goes out. A maker request may be a load for another maker's device, so every one is held back, port by port, and each device lists held_back, the requests not sent. Consent adds them: pass consent_ports, the ports that may receive every maker request; the person must have been asked and agreed for that port (never pass it on your own). Reads each device's manufacturer, model and firmware. Reads the USB ids (vendor_id, product_id) of each USB device's card (Linux; absent for a virtual or DIN port). Returns, per device, the devices it may be (candidates), each once, with its state_label ('recognised' with a strong proof, 'probable' with a probability and no strong proof, 'possible, to confirm' with the name alone, or the service's own label while it is being confirmed), its proofs (each proof has a nature, strong, medium or weak, and a kind such as identity reply, usb id, maker, name), its card (file) when the local catalogue has it, and its firmware when recognised. When a service matches the ports, it names the devices, each with its probability, the most probable first; offline, the cached drivers are matched, each with a score: a driver whose identity block recognises the reply, the USB ids (usb) or the port name comes first, the variant for the firmware read from it above the others; of drivers matching equally, the one the others share their MIDI with comes first. Offline, when an identity reply recognised the first driver, only the drivers of its equality (the same proofs: several firmwares answer alike) carry equally_matching, which lists the others of the equality; otherwise a recognised driver lists in equally_matching the other recognised drivers of the same score. When an identity reply recognised the first driver and others rest on the same proofs (several firmwares answer alike), none of them is recognised: each has state 'tied', the state_label 'several firmwares answer alike, confirm yours', all of them are candidates, and the person must be asked which firmware is theirs. A port with no candidate is 'unknown' and the learn mode takes over. A ready-to-run 'osc-bridge run' command with the right port numbers is given only for a candidate with a strong proof and no rival: for the devices a service names, no other holding a strong proof; offline, none of equal score and no equality.",
+                "description": "Find the MIDI devices plugged into this computer and match them to catalogue drivers. Lists MIDI ports and sends each port the standard MIDI Identity Request (universal, read-only by the norm), and nothing else without consent: whatever designates the port (its USB id, its name), no maker request goes out. A maker request may be a load for another maker's device, so every one is held back, port by port, and each device lists held_back, the requests not sent. Consent adds them: pass consent_ports, the ports that may receive every maker request; the person must have been asked and agreed for that port (never pass it on your own). Reads each device's manufacturer, model and firmware. Reads the USB ids (vendor_id, product_id) of each USB device's card (Linux; absent for a virtual or DIN port). Returns, per device, the devices it may be (candidates), each once, with its state_label ('recognised' with a strong proof, 'probable' with a probability and no strong proof, 'possible, to confirm' with the name alone, or the service's own label while it is being confirmed), its proofs (each proof has a nature, strong, medium or weak, and a kind such as identity reply, usb id, maker, name), its card (file) when the local catalogue has it, and its firmware when recognised. When a service matches the ports, it names the devices, each with its probability, the most probable first; offline, the cached drivers are matched, each with a score: a driver whose identity block recognises the reply, the USB ids (usb) or the port name comes first, the variant for the firmware read from it above the others; of drivers matching equally, the one the others share their MIDI with comes first. Offline, when an identity reply recognised the first driver, only the drivers of its equality (the same proofs: several firmwares answer alike) carry equally_matching, which lists the others of the equality; otherwise a recognised driver lists in equally_matching the other recognised drivers of the same score. When an identity reply recognised the first driver and others rest on the same proofs (several firmwares answer alike), none of them is recognised: each has state 'tied', the state_label 'several firmwares answer alike, confirm yours', all of them are candidates, and the person must be asked which firmware is theirs. A port with no candidate is 'unknown' and the learn mode takes over. A port of the system (a global client of the ALSA kernel, an IAC bus of macOS, the synthesizer of Windows) is no device: it receives nothing, is listed with system_port: true, and a consent naming it has no effect. A ready-to-run 'osc-bridge run' command with the right port numbers is given only for a candidate with a strong proof and no rival: for the devices a service names, no other holding a strong proof; offline, none of equal score and no equality.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -941,6 +1033,7 @@ pub fn local_tool_schemas() -> Value {
                                 "properties": {
                                     "port": { "type": "string" },
                                     "out_port": { "type": ["integer", "null"] },
+                                    "system_port": { "type": "boolean", "description": "True for a port of the system, which is no device: nothing is sent to it. Absent otherwise." },
                                     "held_back": { "type": "array", "items": { "type": "string" }, "description": "The maker requests (hex) not sent to this port for want of the person's consent." },
                                     "in_port": { "type": ["integer", "null"] },
                                     "inputs": { "type": "array", "items": { "type": "string" }, "description": "Learn mode: the raw names of all the input ports of the device." },
@@ -993,9 +1086,25 @@ fn link_tool_output() -> Value {
 
 /// The 17 tools the local server answers.
 pub fn tool_names(_opts: &McpOptions) -> Vec<&'static str> {
-    vec!["list_devices", "get_device_docs", "list_routes", "export_device", "send", "get_status",
-         "add_link", "remove_link", "list_links", "detect_hardware", "backup_presets", "restore_presets", "install_export",
-         "list_roles", "list_controls", "set_by_role", "get_by_role"]
+    vec![
+        "list_devices",
+        "get_device_docs",
+        "list_routes",
+        "export_device",
+        "send",
+        "get_status",
+        "add_link",
+        "remove_link",
+        "list_links",
+        "detect_hardware",
+        "backup_presets",
+        "restore_presets",
+        "install_export",
+        "list_roles",
+        "list_controls",
+        "set_by_role",
+        "get_by_role",
+    ]
 }
 
 /// What the service knows, given to the local answer as values: the trust of every reported
@@ -1013,9 +1122,17 @@ pub struct Known<'a> {
 
 /// The local answer to one call of the 17 local tools, with what the service knows given as values;
 /// any other tool is unknown to it.
-pub fn call_local(name: &str, args: &Value, opts: &McpOptions, index: &DeviceIndex,
-                         open: crate::midi_port::Opener, known: &Known) -> Result<Value, String> {
-    if args.get("slug").is_some() { device_arg(args)?; }
+pub fn call_local(
+    name: &str,
+    args: &Value,
+    opts: &McpOptions,
+    index: &DeviceIndex,
+    open: crate::midi_port::Opener,
+    known: &Known,
+) -> Result<Value, String> {
+    if args.get("slug").is_some() {
+        device_arg(args)?;
+    }
     if let Some(done) = catalogue_tool(name, args, index, known.status) {
         return done;
     }
@@ -1100,8 +1217,15 @@ pub fn call_local(name: &str, args: &Value, opts: &McpOptions, index: &DeviceInd
 fn consent_arg(args: &Value) -> Result<Vec<String>, String> {
     match args.get("consent_ports") {
         None | Some(Value::Null) => Ok(Vec::new()),
-        Some(Value::Array(a)) => a.iter().map(|v| v.as_str().map(str::to_string)
-            .or_else(|| v.as_u64().map(|n| n.to_string())).ok_or_else(|| "consent_ports: each entry is a port name or index".to_string())).collect(),
+        Some(Value::Array(a)) => a
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .map(str::to_string)
+                    .or_else(|| v.as_u64().map(|n| n.to_string()))
+                    .ok_or_else(|| "consent_ports: each entry is a port name or index".to_string())
+            })
+            .collect(),
         Some(_) => Err("consent_ports: a list of port names or indexes".into()),
     }
 }
@@ -1112,14 +1236,21 @@ pub fn device_arg(args: &Value) -> Result<&str, String> {
     if args.get("slug").is_some() {
         return Err("`slug` no longer exists: name the device by `device` (a catalogue id or an OSC prefix, see list_devices)".into());
     }
-    args.get("device").and_then(Value::as_str).ok_or_else(|| "missing device: name the device (a catalogue id or an OSC prefix, see list_devices)".to_string())
+    args.get("device").and_then(Value::as_str).ok_or_else(|| {
+        "missing device: name the device (a catalogue id or an OSC prefix, see list_devices)"
+            .to_string()
+    })
 }
 
 /// The catalogue tools — `list_devices`, `get_device_docs`, `list_routes`,
 /// `export_device` — shared with the hosted server; None for any other
 /// tool. `status` gives a driver's trust for `list_devices`, when known.
-pub fn catalogue_tool(name: &str, args: &Value, index: &DeviceIndex, status: &dyn Fn(&str) -> Option<String>)
-                      -> Option<Result<Value, String>> {
+pub fn catalogue_tool(
+    name: &str,
+    args: &Value,
+    index: &DeviceIndex,
+    status: &dyn Fn(&str) -> Option<String>,
+) -> Option<Result<Value, String>> {
     Some(match name {
         "list_devices" => list_devices(index, &DeviceFilter::from_args(args), status),
         "get_device_docs" => device_arg(args).and_then(|d| get_device_docs(index, d)),
@@ -1131,18 +1262,23 @@ pub fn catalogue_tool(name: &str, args: &Value, index: &DeviceIndex, status: &dy
 
 /// The hardware drivers of the catalogue, in the shape `recognition::rank` scores.
 pub fn hardware_candidates(index: &DeviceIndex) -> Vec<crate::recognition::Candidate> {
-    index.entries.iter().filter(|e| e.kind != "software").map(|e| crate::recognition::Candidate {
-        id: e.id.clone(),
-        slug: e.slug.clone(),
-        name: e.name.clone(),
-        vendor: e.vendor.clone(),
-        file: e.path.display().to_string(),
-        tier: e.tier.clone(),
-        manufacturer_id: e.manufacturer_id.clone(),
-        identity: e.identity.clone(),
-        firmware: e.firmware.clone(),
-        midi_of: e.midi_of.clone(),
-    }).collect()
+    index
+        .entries
+        .iter()
+        .filter(|e| e.kind != "software")
+        .map(|e| crate::recognition::Candidate {
+            id: e.id.clone(),
+            slug: e.slug.clone(),
+            name: e.name.clone(),
+            vendor: e.vendor.clone(),
+            file: e.path.display().to_string(),
+            tier: e.tier.clone(),
+            manufacturer_id: e.manufacturer_id.clone(),
+            identity: e.identity.clone(),
+            firmware: e.firmware.clone(),
+            midi_of: e.midi_of.clone(),
+        })
+        .collect()
 }
 
 /// The maker requests the identity blocks of `index` name, sent while
@@ -1153,8 +1289,13 @@ pub fn detect_probes(index: &DeviceIndex) -> Vec<crate::recognition::Probe> {
 
 /// The requests of `detect_probes` with the faults of the identities set aside.
 fn detect_plan(index: &DeviceIndex) -> crate::recognition::Probes {
-    crate::recognition::probes(index.entries.iter().filter(|e| e.kind != "software")
-        .filter_map(|e| e.identity.as_ref().map(|i| (e.name.as_str(), i))))
+    crate::recognition::probes(
+        index
+            .entries
+            .iter()
+            .filter(|e| e.kind != "software")
+            .filter_map(|e| e.identity.as_ref().map(|i| (e.name.as_str(), i))),
+    )
 }
 
 /// A fault as one line of text: the device, the field and the cause.
@@ -1171,7 +1312,11 @@ pub fn fault_blocks(faults: &[crate::device::DeviceFault]) -> Vec<String> {
 
 /// Bytes as `F0 7E 7F …`.
 pub fn hex_bytes(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ")
+    bytes
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The three states of a device, from what it rests on: a strong proof, a probability without
@@ -1190,19 +1335,28 @@ const CANDIDATES: usize = 3;
 
 /// The proofs of a candidate as published: `{nature, kind}` each.
 pub fn proofs_json(proofs: &[crate::recognition::Proof]) -> Value {
-    json!(proofs.iter().map(|p| json!({ "nature": p.nature.as_str(), "kind": p.kind })).collect::<Vec<_>>())
+    json!(proofs
+        .iter()
+        .map(|p| json!({ "nature": p.nature.as_str(), "kind": p.kind }))
+        .collect::<Vec<_>>())
 }
 
 /// Whether a published candidate holds a strong proof.
 pub(crate) fn has_strong(c: &Value) -> bool {
-    c["proofs"].as_array().is_some_and(|ps| ps.iter().any(|p| p["nature"] == "strong"))
+    c["proofs"]
+        .as_array()
+        .is_some_and(|ps| ps.iter().any(|p| p["nature"] == "strong"))
 }
 
 /// The state the proofs and the probability of a published candidate give it.
 fn own_label(c: &Value) -> &'static str {
-    if has_strong(c) { RECOGNISED_LABEL }
-    else if c["probability"].is_number() { PROBABLE_LABEL }
-    else { POSSIBLE_LABEL }
+    if has_strong(c) {
+        RECOGNISED_LABEL
+    } else if c["probability"].is_number() {
+        PROBABLE_LABEL
+    } else {
+        POSSIBLE_LABEL
+    }
 }
 
 /// Whether a candidate is only possible: no strong proof and no probability.
@@ -1213,7 +1367,9 @@ pub(crate) fn is_possible(c: &Value) -> bool {
 /// The label the service gave a device of its own accord (being confirmed, in disagreement):
 /// any but the three states.
 fn service_label(c: &Value) -> Option<&str> {
-    c["state_label"].as_str().filter(|l| ![RECOGNISED_LABEL, PROBABLE_LABEL, POSSIBLE_LABEL].contains(l))
+    c["state_label"]
+        .as_str()
+        .filter(|l| ![RECOGNISED_LABEL, PROBABLE_LABEL, POSSIBLE_LABEL].contains(l))
 }
 
 /// The state a candidate is shown in: the service's own label, as given, else the one its
@@ -1229,20 +1385,31 @@ pub(crate) fn state_label(c: &Value) -> String {
 /// firmware read from the reply and the drivers matching it equally. Three at most, except the
 /// equality of the first one (`Ranked::equally`), given whole, each in the state `tied`. The
 /// hosted server answers `POST /v1/detect` with them.
-pub fn match_port(catalogue: &[crate::recognition::Candidate], port: &str, usb: Option<(u16, u16)>,
-                  replies: &[Vec<u8>], order: crate::recognition::TierOrder) -> Vec<Value> {
-    crate::recognition::rank(port, usb, replies, catalogue, CANDIDATES, order).iter().map(|r| {
-        let mut out = candidate_json(catalogue, r);
-        if r.tied {
-            out["state"] = json!(TIED_STATE);
-            out["state_label"] = json!(TIED_LABEL);
-        }
-        out
-    }).collect()
+pub fn match_port(
+    catalogue: &[crate::recognition::Candidate],
+    port: &str,
+    usb: Option<(u16, u16)>,
+    replies: &[Vec<u8>],
+    order: crate::recognition::TierOrder,
+) -> Vec<Value> {
+    crate::recognition::rank(port, usb, replies, catalogue, CANDIDATES, order)
+        .iter()
+        .map(|r| {
+            let mut out = candidate_json(catalogue, r);
+            if r.tied {
+                out["state"] = json!(TIED_STATE);
+                out["state_label"] = json!(TIED_LABEL);
+            }
+            out
+        })
+        .collect()
 }
 
 /// One ranked card as published, before any equality is said.
-fn candidate_json(catalogue: &[crate::recognition::Candidate], r: &crate::recognition::Ranked) -> Value {
+fn candidate_json(
+    catalogue: &[crate::recognition::Candidate],
+    r: &crate::recognition::Ranked,
+) -> Value {
     let c = &catalogue[r.index];
     let mut out = json!({ "id": c.id, "slug": c.slug, "name": c.name, "vendor": c.vendor, "source_tier": c.tier, "score": r.score });
     out["proofs"] = proofs_json(&r.proofs);
@@ -1250,9 +1417,15 @@ fn candidate_json(catalogue: &[crate::recognition::Candidate], r: &crate::recogn
         out["state"] = json!("possible");
         out["state_label"] = json!(POSSIBLE_LABEL);
     }
-    if let Some(fw) = r.recognised.as_ref().and_then(|rec| rec.firmware.as_ref()) { out["firmware"] = json!(fw); }
+    if let Some(fw) = r.recognised.as_ref().and_then(|rec| rec.firmware.as_ref()) {
+        out["firmware"] = json!(fw);
+    }
     if !r.equally.is_empty() {
-        out["equally_matching"] = json!(r.equally.iter().map(|&i| &catalogue[i].id).collect::<Vec<_>>());
+        out["equally_matching"] = json!(r
+            .equally
+            .iter()
+            .map(|&i| &catalogue[i].id)
+            .collect::<Vec<_>>());
     }
     out
 }
@@ -1268,32 +1441,72 @@ struct LocalRanking {
 impl LocalRanking {
     /// Every card of `catalogue` matching one port, its evidence added to the device's. `asked`
     /// are the requests sent to the device.
-    fn port(&mut self, catalogue: &[crate::recognition::Candidate], port: &str, usb: Option<(u16, u16)>,
-            replies: &[Vec<u8>], asked: &[&[u8]], order: crate::recognition::TierOrder) -> Vec<Value> {
-        crate::recognition::rank_asked(port, usb, replies, Some(asked), catalogue, usize::MAX, order).iter().enumerate().map(|(at, r)| {
+    fn port(
+        &mut self,
+        catalogue: &[crate::recognition::Candidate],
+        port: &str,
+        usb: Option<(u16, u16)>,
+        replies: &[Vec<u8>],
+        asked: &[&[u8]],
+        order: crate::recognition::TierOrder,
+    ) -> Vec<Value> {
+        crate::recognition::rank_asked(
+            port,
+            usb,
+            replies,
+            Some(asked),
+            catalogue,
+            usize::MAX,
+            order,
+        )
+        .iter()
+        .enumerate()
+        .map(|(at, r)| {
             let id = &catalogue[r.index].id;
             let seen = self.evidence.entry(id.clone()).or_default();
             *seen = seen.union(r.evidence);
-            if at < CANDIDATES { self.within_cut.insert(id.clone()); }
+            if at < CANDIDATES {
+                self.within_cut.insert(id.clone());
+            }
             let mut c = candidate_json(catalogue, r);
             c["kind"] = json!("candidate");
             c
-        }).collect()
+        })
+        .collect()
     }
 
     /// Judges the equality once over the merged candidates, best first: it is the one of the first
     /// card, and the cut never stops inside it. When an identity reply recognised that card, only
     /// the equality is left saying who matches equally.
     fn judge(&self, merged: &mut Vec<Value>) {
-        let of = |c: &Value| c["id"].as_str().and_then(|id| self.evidence.get(id)).copied().unwrap_or_default();
-        let within = |c: &Value| c["id"].as_str().is_some_and(|id| self.within_cut.contains(id));
-        let first = merged.iter().find(|c| within(c) && has_strong(c))
-            .or_else(|| merged.iter().find(|c| within(c))).map(of).unwrap_or_default();
-        let tied: Vec<String> = merged.iter().filter(|c| first.ties(of(c)))
-            .filter_map(|c| c["id"].as_str().map(str::to_string)).collect();
+        let of = |c: &Value| {
+            c["id"]
+                .as_str()
+                .and_then(|id| self.evidence.get(id))
+                .copied()
+                .unwrap_or_default()
+        };
+        let within = |c: &Value| {
+            c["id"]
+                .as_str()
+                .is_some_and(|id| self.within_cut.contains(id))
+        };
+        let first = merged
+            .iter()
+            .find(|c| within(c) && has_strong(c))
+            .or_else(|| merged.iter().find(|c| within(c)))
+            .map(of)
+            .unwrap_or_default();
+        let tied: Vec<String> = merged
+            .iter()
+            .filter(|c| first.ties(of(c)))
+            .filter_map(|c| c["id"].as_str().map(str::to_string))
+            .collect();
         let tied = if tied.len() > 1 { tied } else { Vec::new() };
         merged.retain(|c| within(c) || tied.iter().any(|id| c["id"] == *id));
-        if !first.by_reply() { return; }
+        if !first.by_reply() {
+            return;
+        }
         for c in merged.iter_mut() {
             let others: Vec<&String> = tied.iter().filter(|id| c["id"] != **id).collect();
             if others.len() < tied.len() {
@@ -1310,10 +1523,21 @@ impl LocalRanking {
 /// The candidates of `catalogue` for one device seen on `ports`, each a label and what it
 /// heard, best first: the list the detection of a device gives with no service. For the learn
 /// mode, which sends no maker request: none counts.
-pub(crate) fn local_candidates<'a>(catalogue: &[crate::recognition::Candidate], ports: impl Iterator<Item = (&'a str, &'a [Vec<u8>])>,
-                                   usb: Option<(u16, u16)>, order: crate::recognition::TierOrder) -> Vec<Value> {
+pub(crate) fn local_candidates<'a>(
+    catalogue: &[crate::recognition::Candidate],
+    ports: impl Iterator<Item = (&'a str, &'a [Vec<u8>])>,
+    usb: Option<(u16, u16)>,
+    order: crate::recognition::TierOrder,
+) -> Vec<Value> {
     let mut ranking = LocalRanking::default();
-    let per_port = ports.map(|(port, replies)| (port, ranking.port(catalogue, port, usb, replies, &[], order))).collect();
+    let per_port = ports
+        .map(|(port, replies)| {
+            (
+                port,
+                ranking.port(catalogue, port, usb, replies, &[], order),
+            )
+        })
+        .collect();
     merge_candidates(per_port, Some(&ranking))
 }
 
@@ -1331,30 +1555,108 @@ type ProbesOf<'a> = &'a dyn Fn() -> Result<Vec<crate::recognition::Probe>, Strin
 type AnswersOf<'a> = &'a dyn Fn(&[crate::detect::Probed]) -> Result<Vec<Value>, String>;
 
 /// `detect_hardware` as the tool is called: the arguments read, then `detect_hardware`.
-pub fn detect_tool(args: &Value, index: &DeviceIndex, opts: &McpOptions, probes_of: Option<ProbesOf>, answers: AnswersOf,
-                   open: crate::midi_port::Opener) -> Result<Value, String> {
+pub fn detect_tool(
+    args: &Value,
+    index: &DeviceIndex,
+    opts: &McpOptions,
+    probes_of: Option<ProbesOf>,
+    answers: AnswersOf,
+    open: crate::midi_port::Opener,
+) -> Result<Value, String> {
     let (probe, wait, consent) = detect_args(args)?;
-    detect_hardware(index, probes_of, answers, opts.devices_dir.is_some(), probe, wait, None, &consent, opts.tier_order, open)
+    detect_hardware(
+        index,
+        probes_of,
+        answers,
+        opts.devices_dir.is_some(),
+        probe,
+        wait,
+        None,
+        &consent,
+        opts.tier_order,
+        open,
+    )
+    .map(published)
 }
 
 /// The arguments of `detect_hardware`: whether it probes, how long it listens, and the ports the
 /// person consented to.
-pub(crate) fn detect_args(args: &Value) -> Result<(bool, std::time::Duration, Vec<String>), String> {
+pub(crate) fn detect_args(
+    args: &Value,
+) -> Result<(bool, std::time::Duration, Vec<String>), String> {
     let probe = args.get("probe").and_then(Value::as_bool).unwrap_or(true);
-    let wait = args.get("timeout_ms").and_then(Value::as_u64).unwrap_or(800).clamp(100, 5000);
-    Ok((probe, std::time::Duration::from_millis(wait), consent_arg(args)?))
+    let wait = args
+        .get("timeout_ms")
+        .and_then(Value::as_u64)
+        .unwrap_or(800)
+        .clamp(100, 5000);
+    Ok((
+        probe,
+        std::time::Duration::from_millis(wait),
+        consent_arg(args)?,
+    ))
 }
 
 /// The report of `detect_hardware` over what `capture` holds, once a recognition dialogue has
 /// ended: `answers` is one answer per port, `plan` the requests held back per output port, and
 /// each of `notes` is told in a text block after the report.
-pub(crate) fn dialogue_report(index: &DeviceIndex, answers: &[Value], probe: bool, capture: &crate::capture::Capture,
-                              plan: &[crate::recognition::PortSends], notes: Vec<String>, order: crate::recognition::TierOrder) -> Result<Value, String> {
-    let mut out = detection_report(index, answers, false, probe, Observed::replayed(capture), Vec::new(), plan, order)?;
+#[allow(clippy::too_many_arguments)] // the caller's order of the cards is the eighth value
+pub(crate) fn dialogue_report(
+    index: &DeviceIndex,
+    answers: &[Value],
+    lookups: &[Lookup],
+    probe: bool,
+    capture: &crate::capture::Capture,
+    plan: &[crate::recognition::PortSends],
+    notes: Vec<String>,
+    order: crate::recognition::TierOrder,
+) -> Result<(Value, Vec<Lookup>), String> {
+    // A device is judged on every port of it: one the service was not asked of, else one it
+    // did not conclude on, decides.
+    let of_devices = crate::detect::group_probed(&crate::detect::replay(capture))
+        .iter()
+        .map(|group| {
+            group
+                .iter()
+                .map(|&i| lookups.get(i).copied().unwrap_or(Lookup::NotConsulted))
+                .min()
+                .unwrap_or(Lookup::NotConsulted)
+        })
+        .collect();
+    let mut out = detection_report(
+        index,
+        answers,
+        false,
+        probe,
+        Observed::replayed(capture),
+        Vec::new(),
+        plan,
+        order,
+    )?;
     if let Some(blocks) = out["content"].as_array_mut() {
-        blocks.extend(notes.into_iter().map(|text| json!({ "type": "text", "text": text })));
+        blocks.extend(
+            notes
+                .into_iter()
+                .map(|text| json!({ "type": "text", "text": text })),
+        );
     }
-    Ok(out)
+    Ok((out, of_devices))
+}
+
+/// Says in a text block of `report` each port of the system `consent` names.
+pub(crate) fn say_consent_without_effect(report: &mut Value, consent: &[String]) {
+    let devices = report["structuredContent"]["devices"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let notes = crate::detect::consent_without_effect(&devices, consent);
+    if let Some(blocks) = report["content"].as_array_mut() {
+        blocks.extend(
+            notes
+                .into_iter()
+                .map(|text| json!({ "type": "text", "text": text })),
+        );
+    }
 }
 
 /// Find the MIDI devices plugged into this machine and their drivers: those
@@ -1363,48 +1665,108 @@ pub(crate) fn dialogue_report(index: &DeviceIndex, answers: &[Value], probe: boo
 /// (else the drivers of `index` do). The command to run names the driver by its
 /// file when `by_file` (a folder the user keeps), else by its id.
 #[allow(clippy::too_many_arguments)] // the caller's order of the cards is the ninth value
-pub fn detect_hardware(index: &DeviceIndex, probes_of: Option<ProbesOf>, answers: AnswersOf, by_file: bool, probe: bool,
-                   wait: std::time::Duration, write: Option<&Path>, consent: &[String], order: crate::recognition::TierOrder,
-                   open: crate::midi_port::Opener) -> Result<Value, String> {
+pub fn detect_hardware(
+    index: &DeviceIndex,
+    probes_of: Option<ProbesOf>,
+    answers: AnswersOf,
+    by_file: bool,
+    probe: bool,
+    wait: std::time::Duration,
+    write: Option<&Path>,
+    consent: &[String],
+    order: crate::recognition::TierOrder,
+    open: crate::midi_port::Opener,
+) -> Result<Value, String> {
     let mut faults = Vec::new();
     let probes = match probes_of {
         Some(probes_of) if probe => probes_of()?,
-        _ => { let plan = detect_plan(index); faults = plan.faults; plan.probes }
+        _ => {
+            let plan = detect_plan(index);
+            faults = plan.faults;
+            plan.probes
+        }
     };
-    let capture = crate::detect::observe(open, probe, wait, &probes, consent).map_err(|e| format!("MIDI scan: {e}"))?;
+    let capture = crate::detect::observe(open, probe, wait, &probes, consent)
+        .map_err(|e| format!("MIDI scan: {e}"))?;
     if let Some(path) = write {
         capture.write(path).map_err(|e| e.to_string())?;
     }
-    let plan = if probe { held_plan(&capture, &probes, consent)? } else { Vec::new() };
+    let plan = if probe {
+        held_plan(&capture, &probes, consent)?
+    } else {
+        Vec::new()
+    };
     let found = crate::detect::replay(&capture);
     let said = answers(&found)?;
-    let found = Observed { ports: found, sent: capture.requests };
-    detection_report(index, &said, by_file, probe, found, faults, &plan, order)
+    let found = Observed {
+        ports: found,
+        sent: capture.requests,
+    };
+    let mut report = detection_report(index, &said, by_file, probe, found, faults, &plan, order)?;
+    say_consent_without_effect(&mut report, consent);
+    Ok(report)
 }
 
 /// What each output port of `capture` received of `probes`, and what was held back.
-fn held_plan(capture: &crate::capture::Capture, probes: &[crate::recognition::Probe], consent: &[String]) -> Result<Vec<crate::recognition::PortSends>, String> {
+fn held_plan(
+    capture: &crate::capture::Capture,
+    probes: &[crate::recognition::Probe],
+    consent: &[String],
+) -> Result<Vec<crate::recognition::PortSends>, String> {
     let consented = crate::detect::consent_indexes(&capture.outputs, consent)?;
-    Ok(crate::recognition::send_plan(&crate::detect::output_usbs(capture), probes, &consented))
+    Ok(crate::detect::plan_sends(capture, probes, &consented))
 }
 
 /// The devices a capture shows, matched against the drivers of `devices_dir`: the report of
 /// `detect_hardware`, with no device plugged in and nothing sent. The caller's `order` ranks two
 /// cards of one device.
-pub fn detect_capture(devices_dir: &Path, capture: &crate::capture::Capture, order: crate::recognition::TierOrder) -> Result<Vec<Value>, String> {
+pub fn detect_capture(
+    devices_dir: &Path,
+    capture: &crate::capture::Capture,
+    order: crate::recognition::TierOrder,
+) -> Result<Vec<Value>, String> {
     let index = DeviceIndex::build(devices_dir, order);
-    let report = detection_report(&index, &[], true, false,Observed::replayed(capture), Vec::new(), &[], order)?;
-    Ok(report["structuredContent"]["devices"].as_array().cloned().unwrap_or_default())
+    let report = detection_report(
+        &index,
+        &[],
+        true,
+        false,
+        Observed::replayed(capture),
+        Vec::new(),
+        &[],
+        order,
+    )?;
+    Ok(report["structuredContent"]["devices"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default())
 }
 
 /// `detect_capture` with the requests `probes` would go out as, given the `consent` of the person:
 /// each device lists the maker requests held back for its output port.
-pub fn detect_capture_held(devices_dir: &Path, capture: &crate::capture::Capture, probes: &[crate::recognition::Probe],
-                           consent: &[String], order: crate::recognition::TierOrder) -> Result<Vec<Value>, String> {
+pub fn detect_capture_held(
+    devices_dir: &Path,
+    capture: &crate::capture::Capture,
+    probes: &[crate::recognition::Probe],
+    consent: &[String],
+    order: crate::recognition::TierOrder,
+) -> Result<Vec<Value>, String> {
     let index = DeviceIndex::build(devices_dir, order);
     let plan = held_plan(capture, probes, consent)?;
-    let report = detection_report(&index, &[], true, true,Observed::replayed(capture), Vec::new(), &plan, order)?;
-    Ok(report["structuredContent"]["devices"].as_array().cloned().unwrap_or_default())
+    let report = detection_report(
+        &index,
+        &[],
+        true,
+        true,
+        Observed::replayed(capture),
+        Vec::new(),
+        &plan,
+        order,
+    )?;
+    Ok(report["structuredContent"]["devices"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default())
 }
 
 /// The candidates of the ports of one device as one list: a device named on several ports is one
@@ -1417,34 +1779,70 @@ fn merge_candidates(per_port: Vec<(&str, Vec<Value>)>, local: Option<&LocalRanki
     let mut merged: Vec<Value> = Vec::new();
     for (port, candidates) in per_port {
         for mut c in candidates {
-            let proofs: Vec<Value> = c["proofs"].as_array().cloned().unwrap_or_default().into_iter()
+            let proofs: Vec<Value> = c["proofs"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
                 // The service names the port of a proof; one found here was given by this port.
-                .map(|mut p| { if !p["port"].is_string() { p["port"] = json!(port); } p }).collect();
+                .map(|mut p| {
+                    if !p["port"].is_string() {
+                        p["port"] = json!(port);
+                    }
+                    p
+                })
+                .collect();
             c["proofs"] = json!(proofs);
-            let Some(at) = merged.iter().position(|m| m["id"] == c["id"]) else { merged.push(c); continue };
+            let Some(at) = merged.iter().position(|m| m["id"] == c["id"]) else {
+                merged.push(c);
+                continue;
+            };
             let mut base = std::mem::replace(&mut merged[at], Value::Null);
             let mut all = base["proofs"].as_array().cloned().unwrap_or_default();
             let score = base["score"].as_u64().max(c["score"].as_u64());
-            let probability = [&base, &c].into_iter().filter_map(|d| Some((d["probability"].as_f64()?, d["probability"].clone())))
-                .max_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, p)| p);
+            let probability = [&base, &c]
+                .into_iter()
+                .filter_map(|d| Some((d["probability"].as_f64()?, d["probability"].clone())))
+                .max_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, p)| p);
             for p in c["proofs"].as_array().cloned().unwrap_or_default() {
-                if !all.iter().any(|q| q["nature"] == p["nature"] && q["kind"] == p["kind"]) { all.push(p); }
+                if !all
+                    .iter()
+                    .any(|q| q["nature"] == p["nature"] && q["kind"] == p["kind"])
+                {
+                    all.push(p);
+                }
             }
-            if has_strong(&c) && !has_strong(&base) { std::mem::swap(&mut base, &mut c); }
+            if has_strong(&c) && !has_strong(&base) {
+                std::mem::swap(&mut base, &mut c);
+            }
             // What another port says of the device and the leading one does not is kept.
             for k in ["firmware", "confirmations", "disputed", "state"] {
-                if let (None, Some(v)) = (base.get(k), c.get(k)) { base[k] = v.clone(); }
+                if let (None, Some(v)) = (base.get(k), c.get(k)) {
+                    base[k] = v.clone();
+                }
             }
             if service_label(&base).is_none() {
-                if let Some(label) = service_label(&c) { base["state_label"] = json!(label); }
+                if let Some(label) = service_label(&c) {
+                    base["state_label"] = json!(label);
+                }
             }
             base["proofs"] = json!(all);
-            if let Some(score) = score { base["score"] = json!(score); }
-            if let Some(probability) = probability { base["probability"] = probability; }
+            if let Some(score) = score {
+                base["score"] = json!(score);
+            }
+            if let Some(probability) = probability {
+                base["probability"] = probability;
+            }
             merged[at] = base;
         }
     }
-    let weight = |c: &Value| (c["probability"].as_f64().unwrap_or(f64::NEG_INFINITY), c["score"].as_u64());
+    let weight = |c: &Value| {
+        (
+            c["probability"].as_f64().unwrap_or(f64::NEG_INFINITY),
+            c["score"].as_u64(),
+        )
+    };
     merged.sort_by(|a, b| {
         let ((pa, sa), (pb, sb)) = (weight(a), weight(b));
         pb.total_cmp(&pa).then(sb.cmp(&sa))
@@ -1452,7 +1850,9 @@ fn merge_candidates(per_port: Vec<(&str, Vec<Value>)>, local: Option<&LocalRanki
     for c in merged.iter_mut() {
         let label = state_label(c);
         if !is_possible(c) && c["state"] == "possible" {
-            if let Some(o) = c.as_object_mut() { o.remove("state"); }
+            if let Some(o) = c.as_object_mut() {
+                o.remove("state");
+            }
         }
         c["state_label"] = json!(label);
     }
@@ -1469,8 +1869,67 @@ fn merge_candidates(per_port: Vec<(&str, Vec<Value>)>, local: Option<&LocalRanki
 /// What a port of a program keeps of the candidates: those whose card the local catalogue knows,
 /// by id, as a software. A card it does not know, or of another kind, is no candidate for a program.
 pub fn software_cards_only(index: &DeviceIndex, candidates: Vec<Value>) -> Vec<Value> {
-    candidates.into_iter().filter(|c| c["id"].as_str()
-        .and_then(|id| index.find(id)).is_some_and(|e| e.kind == "software")).collect()
+    candidates
+        .into_iter()
+        .filter(|c| {
+            c["id"]
+                .as_str()
+                .and_then(|id| index.find(id))
+                .is_some_and(|e| e.kind == "software")
+        })
+        .collect()
+}
+
+/// The ports of the device of `group`, as a report lists them.
+fn ports_of(found: &[crate::detect::Probed], group: &[usize]) -> Vec<Value> {
+    group.iter().map(|&i| json!({
+        "port": found[i].label(), "out_port": found[i].out_index, "in_port": found[i].in_index,
+    })).collect()
+}
+
+/// The mark of a port entry holding a request back: read by the text of `detect`, never published.
+const HELD_MARK: &str = "held";
+
+/// `report` as the tool publishes it: its port entries without the marks of the printed text.
+pub(crate) fn published(mut report: Value) -> Value {
+    let devices = report["structuredContent"]["devices"].as_array_mut();
+    for device in devices.into_iter().flatten() {
+        for port in device["ports"].as_array_mut().into_iter().flatten() {
+            if let Some(port) = port.as_object_mut() {
+                port.remove(HELD_MARK);
+            }
+        }
+    }
+    let text = serde_json::to_string_pretty(&report["structuredContent"]).unwrap_or_default();
+    report["content"][0]["text"] = json!(text);
+    report
+}
+
+/// A port of the system as a report says it: no device, so no identity, candidate or request.
+fn system_device(found: &[crate::detect::Probed], group: &[usize]) -> Value {
+    let d = &found[group[0]];
+    json!({
+        "port": d.label(),
+        "out_port": d.out_index,
+        "in_port": d.in_index,
+        "ports": ports_of(found, group),
+        "client_kind": d.client_kind.word(),
+        "identity": null,
+        "candidates": [],
+        "run_command": null,
+        "system_port": true,
+    })
+}
+
+/// What the online catalogue said of a port: the first of a device's ports in this order decides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Lookup {
+    /// The service was not asked, or did not answer.
+    NotConsulted,
+    /// It answered without concluding that it does not know the device.
+    Consulted,
+    /// It concluded without naming any device.
+    Absent,
 }
 
 /// What a detection observed: its ports, and the requests that went out on them.
@@ -1481,122 +1940,217 @@ struct Observed {
 
 impl Observed {
     fn replayed(capture: &crate::capture::Capture) -> Self {
-        Self { ports: crate::detect::replay(capture), sent: capture.requests.clone() }
+        Self {
+            ports: crate::detect::replay(capture),
+            sent: capture.requests.clone(),
+        }
     }
 }
 
 /// Ports on which nothing is known to have gone out.
 impl From<Vec<crate::detect::Probed>> for Observed {
     fn from(ports: Vec<crate::detect::Probed>) -> Self {
-        Self { ports, sent: Vec::new() }
+        Self {
+            ports,
+            sent: Vec::new(),
+        }
     }
 }
 
 /// The report of `detect_hardware` over the devices `observed`. `answers` is what the service said of
 /// each port, one answer per port in order; without any, the ports are matched against `index`.
 #[allow(clippy::too_many_arguments)] // the caller's order of the cards is the eighth value
-fn detection_report(index: &DeviceIndex, answers: &[Value], by_file: bool, probe: bool,
-                    observed: impl Into<Observed>, faults: Vec<crate::device::DeviceFault>,
-                    plan: &[crate::recognition::PortSends], order: crate::recognition::TierOrder) -> Result<Value, String> {
+fn detection_report(
+    index: &DeviceIndex,
+    answers: &[Value],
+    by_file: bool,
+    probe: bool,
+    observed: impl Into<Observed>,
+    faults: Vec<crate::device::DeviceFault>,
+    plan: &[crate::recognition::PortSends],
+    order: crate::recognition::TierOrder,
+) -> Result<Value, String> {
     let Observed { ports: found, sent } = observed.into();
     let offline = answers.is_empty();
     // Why a port was kept from the service: its device is judged here, as offline.
     let kept_of = |i: usize| answers.get(i).and_then(|a| a["kept_private"].as_str());
     // A port the service did not answer for is judged here too.
-    let judged_here = |i: usize| kept_of(i).is_some() || answers.get(i).is_some_and(|a| a["local"] == true);
-    let catalogue = if offline || (0..found.len()).any(judged_here) { hardware_candidates(index) } else { Vec::new() };
-    let mut matched: Vec<Vec<Value>> = (0..found.len()).map(|i| answers.get(i).map(port_answer).unwrap_or_default()).collect();
+    let judged_here =
+        |i: usize| kept_of(i).is_some() || answers.get(i).is_some_and(|a| a["local"] == true);
+    let catalogue = if offline || (0..found.len()).any(judged_here) {
+        hardware_candidates(index)
+    } else {
+        Vec::new()
+    };
+    let mut matched: Vec<Vec<Value>> = (0..found.len())
+        .map(|i| answers.get(i).map(port_answer).unwrap_or_default())
+        .collect();
     matched.resize_with(found.len(), Vec::new);
     // One answer per device: the ports of a device are judged together, a candidate keeping the
     // proofs of every port, each naming the port that gave it.
-    let devices: Vec<Value> = crate::detect::group_probed(&found).into_iter().map(|group| {
-        let mut per_port: Vec<(&str, Vec<Value>)> = Vec::new();
-        let mut ranking = LocalRanking::default();
-        let mut unlisted: Vec<Value> = Vec::new();
-        let kept = group.iter().find_map(|&i| kept_of(i));
-        let local = offline || kept.is_some() || group.iter().all(|&i| judged_here(i));
-        // The requests that went out to one of the ports of this device.
-        let asked: Vec<&[u8]> = sent.iter()
-            .filter(|r| group.iter().any(|&i| found[i].out_name.as_ref() == Some(&r.port)))
-            .map(|r| r.bytes.as_slice()).collect();
-        for &i in &group {
-            if local || judged_here(i) {
-                matched[i] = ranking.port(&catalogue, found[i].label(), found[i].usb, &found[i].replies, &asked, order);
+    let devices: Vec<Value> = crate::detect::group_probed(&found)
+        .into_iter()
+        .map(|group| {
+            if found[group[0]].system_port {
+                return system_device(&found, &group);
             }
-            let (mut candidates, mut more): (Vec<Value>, Vec<Value>) =
-                std::mem::take(&mut matched[i]).into_iter().partition(|c| c["kind"] == "candidate");
-            if found[i].client_kind == crate::detect::ClientKind::User {
-                candidates = software_cards_only(index, candidates);
-                more.clear();
+            let mut per_port: Vec<(&str, Vec<Value>)> = Vec::new();
+            let mut ranking = LocalRanking::default();
+            let mut unlisted: Vec<Value> = Vec::new();
+            let kept = group.iter().find_map(|&i| kept_of(i));
+            let local = offline || kept.is_some() || group.iter().all(|&i| judged_here(i));
+            // The requests that went out to one of the ports of this device.
+            let asked: Vec<&[u8]> = sent
+                .iter()
+                .filter(|r| {
+                    group
+                        .iter()
+                        .any(|&i| found[i].out_name.as_ref() == Some(&r.port))
+                })
+                .map(|r| r.bytes.as_slice())
+                .collect();
+            for &i in &group {
+                if local || judged_here(i) {
+                    matched[i] = ranking.port(
+                        &catalogue,
+                        found[i].label(),
+                        found[i].usb,
+                        &found[i].replies,
+                        &asked,
+                        order,
+                    );
+                }
+                let (mut candidates, mut more): (Vec<Value>, Vec<Value>) =
+                    std::mem::take(&mut matched[i])
+                        .into_iter()
+                        .partition(|c| c["kind"] == "candidate");
+                if found[i].client_kind == crate::detect::ClientKind::User {
+                    candidates = software_cards_only(index, candidates);
+                    more.clear();
+                }
+                for u in more {
+                    if !unlisted.contains(&u) {
+                        unlisted.push(u);
+                    }
+                }
+                per_port.push((found[i].label(), candidates));
             }
-            for u in more { if !unlisted.contains(&u) { unlisted.push(u); } }
-            per_port.push((found[i].label(), candidates));
-        }
-        let mut candidates = merge_candidates(per_port, local.then_some(&ranking));
-        for c in candidates.iter_mut() {
-            c["device"] = c["id"].clone();
-            if let Some(e) = c["device"].as_str().and_then(|id| index.find(id)) {
-                c["file"] = json!(e.path.display().to_string());
-                // The source of the card, for its credit.
-                c["source_tier"] = json!(e.tier);
+            let mut candidates = merge_candidates(per_port, local.then_some(&ranking));
+            for c in candidates.iter_mut() {
+                c["device"] = c["id"].clone();
+                if let Some(e) = c["device"].as_str().and_then(|id| index.find(id)) {
+                    c["file"] = json!(e.path.display().to_string());
+                    // The source of the card, for its credit.
+                    c["source_tier"] = json!(e.tier);
+                }
             }
-        }
-        // The port that carries the answer: the one of the first strong proof of the first
-        // candidate, else the first port of the device.
-        let proof_port = candidates.first().and_then(|c| c["proofs"].as_array()
-            .and_then(|ps| ps.iter().find(|p| p["nature"] == "strong").and_then(|p| p["port"].as_str())));
-        let main = proof_port.and_then(|n| group.iter().copied().find(|&i| found[i].label() == n)).unwrap_or(group[0]);
-        let d = &found[main];
-        // A run command needs a strong proof and no rival holding one too: of the service's
-        // devices any other, of the cards matched here one of equal score or of its equality.
-        let driver = candidates.first().filter(|first| has_strong(first) && first["state"] != TIED_STATE
-            && !candidates[1..].iter().any(|o| has_strong(o) && (!local || o["score"] == first["score"])))
-            .and_then(|c| if by_file { c["file"].as_str() } else { c["device"].as_str() });
-        let run_command = match (driver, d.out_index) {
-            (Some(driver), Some(out)) => Some(run_command(driver, out, d.in_index, cfg!(windows))),
-            _ => None,
-        };
-        let identity = d.identity.as_ref().or_else(|| group.iter().find_map(|&i| found[i].identity.as_ref()));
-        let kind = if group.iter().any(|&i| found[i].client_kind == crate::detect::ClientKind::Kernel) {
-            crate::detect::ClientKind::Kernel
-        } else { d.client_kind };
-        let mut device = json!({
-            "port": d.label(),
-            "out_port": d.out_index,
-            "in_port": d.in_index,
-            "ports": group.iter().map(|&i| json!({
-                "port": found[i].label(), "out_port": found[i].out_index, "in_port": found[i].in_index,
-            })).collect::<Vec<_>>(),
-            "client_kind": kind.word(),
-            "identity": identity.map(|id| json!({
-                "manufacturer_id": id.manufacturer_hex(),
-                "manufacturer": crate::recognition::manufacturer_name(&id.manufacturer),
-                "family": id.family,
-                "model": id.model,
-                "firmware": id.version.iter().map(u8::to_string).collect::<Vec<_>>().join("."),
-            })),
-            "candidates": candidates,
-            "run_command": run_command,
-        });
-        if !unlisted.is_empty() {
-            device["unlisted"] = json!(unlisted);
-        }
-        if let Some(why) = kept {
-            device["kept_private"] = json!(why);
-        }
-        let mut held: Option<Vec<String>> = None;
-        for sends in group.iter().filter_map(|&i| found[i].out_index.and_then(|o| plan.get(o))) {
-            let h = held.get_or_insert_with(Vec::new);
-            for m in sends.held.iter().map(|m| hex_bytes(m)) { if !h.contains(&m) { h.push(m); } }
-        }
-        if let Some(held) = held {
-            device["held_back"] = json!(held);
-        }
-        if let Some((vendor_id, product_id)) = group.iter().find_map(|&i| found[i].usb) {
-            device["usb"] = json!({ "vendor_id": vendor_id, "product_id": product_id });
-        }
-        device
-    }).collect();
+            // The port that carries the answer: the one of the first strong proof of the first
+            // candidate, else the first port of the device.
+            let proof_port = candidates.first().and_then(|c| {
+                c["proofs"].as_array().and_then(|ps| {
+                    ps.iter()
+                        .find(|p| p["nature"] == "strong")
+                        .and_then(|p| p["port"].as_str())
+                })
+            });
+            let main = proof_port
+                .and_then(|n| group.iter().copied().find(|&i| found[i].label() == n))
+                .unwrap_or(group[0]);
+            let d = &found[main];
+            // A run command needs a strong proof and no rival holding one too: of the service's
+            // devices any other, of the cards matched here one of equal score or of its equality.
+            let driver = candidates
+                .first()
+                .filter(|first| {
+                    has_strong(first)
+                        && first["state"] != TIED_STATE
+                        && !candidates[1..]
+                            .iter()
+                            .any(|o| has_strong(o) && (!local || o["score"] == first["score"]))
+                })
+                .and_then(|c| {
+                    if by_file {
+                        c["file"].as_str()
+                    } else {
+                        c["device"].as_str()
+                    }
+                });
+            let run_command = match (driver, d.out_index) {
+                (Some(driver), Some(out)) => {
+                    Some(run_command(driver, out, d.in_index, cfg!(windows)))
+                }
+                _ => None,
+            };
+            let identity = d
+                .identity
+                .as_ref()
+                .or_else(|| group.iter().find_map(|&i| found[i].identity.as_ref()));
+            let kind = if group
+                .iter()
+                .any(|&i| found[i].client_kind == crate::detect::ClientKind::Kernel)
+            {
+                crate::detect::ClientKind::Kernel
+            } else {
+                d.client_kind
+            };
+            let mut device = json!({
+                "port": d.label(),
+                "out_port": d.out_index,
+                "in_port": d.in_index,
+                "ports": ports_of(&found, &group),
+                "client_kind": kind.word(),
+                "identity": identity.map(|id| json!({
+                    "manufacturer_id": id.manufacturer_hex(),
+                    "manufacturer": crate::recognition::manufacturer_name(&id.manufacturer),
+                    "family": id.family,
+                    "model": id.model,
+                    "firmware": id.version.iter().map(u8::to_string).collect::<Vec<_>>().join("."),
+                })),
+                "candidates": candidates,
+                "run_command": run_command,
+            });
+            if !unlisted.is_empty() {
+                device["unlisted"] = json!(unlisted);
+            }
+            if let Some(why) = kept {
+                device["kept_private"] = json!(why);
+            }
+            let mut held: Option<Vec<String>> = None;
+            for sends in group
+                .iter()
+                .filter_map(|&i| found[i].out_index.and_then(|o| plan.get(o)))
+            {
+                let h = held.get_or_insert_with(Vec::new);
+                for m in sends.held.iter().map(|m| hex_bytes(m)) {
+                    if !h.contains(&m) {
+                        h.push(m);
+                    }
+                }
+            }
+            if let Some(held) = held {
+                device["held_back"] = json!(held);
+            }
+            // Which of its ports hold a request back, for the text of `detect` (`published`).
+            for (port, i) in device["ports"]
+                .as_array_mut()
+                .into_iter()
+                .flatten()
+                .zip(group.iter().copied())
+            {
+                if found[i]
+                    .out_index
+                    .and_then(|o| plan.get(o))
+                    .is_some_and(|s| !s.held.is_empty())
+                {
+                    port[HELD_MARK] = json!(true);
+                }
+            }
+            if let Some((vendor_id, product_id)) = group.iter().find_map(|&i| found[i].usb) {
+                device["usb"] = json!({ "vendor_id": vendor_id, "product_id": product_id });
+            }
+            device
+        })
+        .collect();
     let structured = json!({ "probed": probe, "devices": devices });
     let text = serde_json::to_string_pretty(&structured).unwrap_or_default();
     let mut out = content_structured(&text, structured);
@@ -1627,20 +2181,36 @@ pub fn port_answer(answer: &Value) -> Vec<Value> {
     let list = |k: &str| answer[k].as_array().cloned().unwrap_or_default();
     let mut devices = list("devices");
     if devices.is_empty() {
-        return list("unlisted").into_iter().filter(|u| u["vendor"].is_string() || u["model"].is_string())
-            .map(|mut u| { u["kind"] = json!("unlisted"); u }).collect();
+        return list("unlisted")
+            .into_iter()
+            .filter(|u| u["vendor"].is_string() || u["model"].is_string())
+            .map(|mut u| {
+                u["kind"] = json!("unlisted");
+                u
+            })
+            .collect();
     }
-    for d in devices.iter_mut() { d["kind"] = json!("candidate"); }
+    for d in devices.iter_mut() {
+        d["kind"] = json!("candidate");
+    }
     devices
 }
 
 /// A device without a card in words, with the fields the service gave and no other: the maker and
 /// model, then the firmware and the confirmations.
 pub fn unlisted_text(u: &Value) -> String {
-    let name = [u["vendor"].as_str(), u["model"].as_str()].into_iter().flatten().collect::<Vec<_>>().join(" ");
+    let name = [u["vendor"].as_str(), u["model"].as_str()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ");
     let mut text = name;
-    if let Some(f) = u["firmware"].as_str() { text.push_str(&format!(", firmware {f}")); }
-    if let Some(n) = u["confirmations"].as_u64() { text.push_str(&format!(", {n} confirmation(s)")); }
+    if let Some(f) = u["firmware"].as_str() {
+        text.push_str(&format!(", firmware {f}"));
+    }
+    if let Some(n) = u["confirmations"].as_u64() {
+        text.push_str(&format!(", {n} confirmation(s)"));
+    }
     text
 }
 
@@ -1654,12 +2224,37 @@ fn preset_device(index: &DeviceIndex, wanted: &str) -> Result<Device, String> {
 
 /// `install_export`: the export of `source` put on `target` by the way its
 /// driver declares (see `crate::install`).
-fn install_export(source: &Device, target: &Device, device: &str, on: &str, confirm: bool, open: crate::midi_port::Opener) -> Result<Value, String> {
-    let mut midi = open().map_err(|e| format!("{} cannot be reached (MIDI system): {e}", crate::export::device_title(target)))?;
-    let done = crate::install::install(source, target, confirm, midi.as_mut(),&mut crate::programs::SystemClock)?;
-    let lost: Vec<Value> = done.lost.iter().map(|l| json!({ "place": l.place, "reason": l.reason })).collect();
+fn install_export(
+    source: &Device,
+    target: &Device,
+    device: &str,
+    on: &str,
+    confirm: bool,
+    open: crate::midi_port::Opener,
+) -> Result<Value, String> {
+    let mut midi = open().map_err(|e| {
+        format!(
+            "{} cannot be reached (MIDI system): {e}",
+            crate::export::device_title(target)
+        )
+    })?;
+    let done = crate::install::install(
+        source,
+        target,
+        confirm,
+        midi.as_mut(),
+        &mut crate::programs::SystemClock,
+    )?;
+    let lost: Vec<Value> = done
+        .lost
+        .iter()
+        .map(|l| json!({ "place": l.place, "reason": l.reason }))
+        .collect();
     let text = if done.written {
-        format!("Wrote {} ({} bytes, {}) on {on}: {} message(s) sent.", done.path, done.size, done.format, done.messages)
+        format!(
+            "Wrote {} ({} bytes, {}) on {on}: {} message(s) sent.",
+            done.path, done.size, done.format, done.messages
+        )
     } else {
         format!("Nothing sent. With confirm_overwrite: true it would write {} ({} bytes, {}) on {on}, by {}; it may overwrite a file there.",
             done.path, done.size, done.format, done.way)
@@ -1669,42 +2264,102 @@ fn install_export(source: &Device, target: &Device, device: &str, on: &str, conf
     Ok(content_structured(&text, structured))
 }
 
-fn backup_presets(dev: &Device, in_port: &str, file: &Path, out_port: Option<&str>, max_secs: u64) -> Result<Value, String> {
+fn backup_presets(
+    dev: &Device,
+    in_port: &str,
+    file: &Path,
+    out_port: Option<&str>,
+    max_secs: u64,
+) -> Result<Value, String> {
     use crate::librarian::{backup_from_device, write_syx};
-    let cap = backup_from_device(dev, in_port, out_port, Duration::from_secs(3), Duration::from_secs(max_secs)).map_err(|e| e.to_string())?;
+    let cap = backup_from_device(
+        dev,
+        in_port,
+        out_port,
+        Duration::from_secs(3),
+        Duration::from_secs(max_secs),
+    )
+    .map_err(|e| e.to_string())?;
     if cap.messages.is_empty() {
         return Err(format!("no sound of {} received within {max_secs} s — start the dump from the device's menu, or pass out_port to send the driver's request", dev.device.name));
     }
     write_syx(file, &cap.messages).map_err(|e| e.to_string())?;
     let structured = json!({ "file": file.display().to_string(), "messages": cap.messages.len(), "bytes": cap.bytes });
-    Ok(content_structured(&format!("Saved {} SysEx message(s), {} bytes, to {}", cap.messages.len(), cap.bytes, file.display()), structured))
+    Ok(content_structured(
+        &format!(
+            "Saved {} SysEx message(s), {} bytes, to {}",
+            cap.messages.len(),
+            cap.bytes,
+            file.display()
+        ),
+        structured,
+    ))
 }
 
-fn restore_presets(dev: &Device, out_port: &str, file: &Path, target: Option<(&str, i64)>) -> Result<Value, String> {
-    let sent = crate::librarian::restore_to_device(dev, out_port, file, target).map_err(|e| format!("{e:#}"))?;
+fn restore_presets(
+    dev: &Device,
+    out_port: &str,
+    file: &Path,
+    target: Option<(&str, i64)>,
+) -> Result<Value, String> {
+    let sent = crate::librarian::restore_to_device(dev, out_port, file, target)
+        .map_err(|e| format!("{e:#}"))?;
     let bytes = std::fs::metadata(file).map(|m| m.len()).unwrap_or(0);
-    let structured = json!({ "file": file.display().to_string(), "messages": sent, "bytes": bytes });
-    Ok(content_structured(&format!("Sent {sent} SysEx message(s), {bytes} bytes, from {}", file.display()), structured))
+    let structured =
+        json!({ "file": file.display().to_string(), "messages": sent, "bytes": bytes });
+    Ok(content_structured(
+        &format!(
+            "Sent {sent} SysEx message(s), {bytes} bytes, from {}",
+            file.display()
+        ),
+        structured,
+    ))
 }
 
 /// The text of a detection report: one block per port, `usb: vvvv:pppp`
 /// (as `lsusb` writes it) right under the port when its ids are known.
 pub fn format_detection(devices: &[Value], probe: bool) -> String {
+    format_looked_up(devices, probe, &[])
+}
+
+/// `format_detection` given what the online catalogue said of each device, in order; a device
+/// with none was not looked up in it.
+pub(crate) fn format_looked_up(devices: &[Value], probe: bool, lookups: &[Lookup]) -> String {
     use std::fmt::Write as _;
     let mut out = String::new();
     if devices.is_empty() {
         out.push_str("No MIDI port found.\n");
     }
-    for d in devices {
-        let _ = writeln!(out, "{}  (out {}, in {})", d["port"].as_str().unwrap_or("?"),
-            d["out_port"].as_u64().map(|n| n.to_string()).unwrap_or("-".into()),
-            d["in_port"].as_u64().map(|n| n.to_string()).unwrap_or("-".into()));
+    let mut held_ports: Vec<&str> = Vec::new();
+    for (at, d) in devices.iter().enumerate() {
+        let _ = writeln!(
+            out,
+            "{}  (out {}, in {})",
+            d["port"].as_str().unwrap_or("?"),
+            d["out_port"]
+                .as_u64()
+                .map(|n| n.to_string())
+                .unwrap_or("-".into()),
+            d["in_port"]
+                .as_u64()
+                .map(|n| n.to_string())
+                .unwrap_or("-".into())
+        );
         // A device of several ports says which of them this block names.
         if let Some(ports) = d["ports"].as_array().filter(|p| p.len() > 1) {
             let name = d["port"].as_str().unwrap_or("?");
             if let Some(n) = ports.iter().position(|p| p["port"] == d["port"]) {
-                let _ = writeln!(out, "  port {} of {}", n + 1, name.split(':').next().unwrap_or(name));
+                let _ = writeln!(
+                    out,
+                    "  port {} of {}",
+                    n + 1,
+                    name.split(':').next().unwrap_or(name)
+                );
             }
+        }
+        if d["system_port"] == true {
+            out.push_str("  system port: no device, nothing is sent to it\n");
+            continue;
         }
         let id16 = |k: &str| d["usb"][k].as_u64().and_then(|n| u16::try_from(n).ok());
         if let (Some(v), Some(p)) = (id16("vendor_id"), id16("product_id")) {
@@ -1713,54 +2368,153 @@ pub fn format_detection(devices: &[Value], probe: bool) -> String {
         if let Some(why) = d["kept_private"].as_str() {
             let _ = writeln!(out, "  kept private: {why}");
         }
-        if let Some(held) = d["held_back"].as_array().filter(|h| !h.is_empty()) {
-            let _ = writeln!(out, "  held back (no consent, see --consent): {} maker request(s)", held.len());
+        let held = d["held_back"].as_array().filter(|h| !h.is_empty());
+        if let Some(held) = held {
+            held_ports.extend(
+                d["ports"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|p| p[HELD_MARK] == true)
+                    .filter_map(|p| p["port"].as_str()),
+            );
+            let _ = writeln!(
+                out,
+                "  held back (no consent, see --consent): {} maker request(s)",
+                held.len()
+            );
         }
         match d["identity"].as_object() {
             Some(id) => {
-                let _ = writeln!(out, "  identity: {} [{}], family {}, model {}, firmware {}",
-                    id["manufacturer"].as_str().unwrap_or("unknown manufacturer"),
-                    id["manufacturer_id"].as_str().unwrap_or(""), id["family"], id["model"],
-                    id["firmware"].as_str().unwrap_or(""));
+                let _ = writeln!(
+                    out,
+                    "  identity: {} [{}], family {}, model {}, firmware {}",
+                    id["manufacturer"]
+                        .as_str()
+                        .unwrap_or("unknown manufacturer"),
+                    id["manufacturer_id"].as_str().unwrap_or(""),
+                    id["family"],
+                    id["model"],
+                    id["firmware"].as_str().unwrap_or("")
+                );
             }
             None if probe => out.push_str("  identity: no reply\n"),
             None => {}
         }
         for c in d["candidates"].as_array().into_iter().flatten() {
-            let state = c["state_label"].as_str().map(|l| format!(" — {l}")).unwrap_or_default();
+            let state = c["state_label"]
+                .as_str()
+                .map(|l| format!(" — {l}"))
+                .unwrap_or_default();
             let id = c["device"].as_str().or(c["id"].as_str()).unwrap_or("");
-            let name = c["name"].as_str().map(|n| format!("{n} — ")).unwrap_or_default();
-            let file = c["file"].as_str().map(|f| format!(" — {f}")).unwrap_or_default();
+            let name = c["name"]
+                .as_str()
+                .map(|n| format!("{n} — "))
+                .unwrap_or_default();
+            let file = c["file"]
+                .as_str()
+                .map(|f| format!(" — {f}"))
+                .unwrap_or_default();
             // Only what the candidate carries: a card matched here has a score, a device of the
             // service a probability.
             let said: Vec<String> = [
                 c["source_tier"].as_str().map(str::to_string),
-                c["probability"].as_number().map(|p| format!("probability {p}")),
+                c["probability"]
+                    .as_number()
+                    .map(|p| format!("probability {p}")),
                 c["score"].as_number().map(|s| format!("score {s}")),
                 c["firmware"].as_str().map(|f| format!("firmware {f}")),
-            ].into_iter().flatten().collect();
-            let said = if said.is_empty() { String::new() } else { format!(" ({})", said.join(", ")) };
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            let said = if said.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", said.join(", "))
+            };
             let _ = writeln!(out, "  match: {name}{id}{file}{said}{state}");
-            let because: Vec<String> = c["proofs"].as_array().into_iter().flatten()
-                .map(|p| format!("{} ({})", p["kind"].as_str().unwrap_or("?"), p["nature"].as_str().unwrap_or("?"))).collect();
+            let because: Vec<String> = c["proofs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|p| {
+                    format!(
+                        "{} ({})",
+                        p["kind"].as_str().unwrap_or("?"),
+                        p["nature"].as_str().unwrap_or("?")
+                    )
+                })
+                .collect();
             if !because.is_empty() {
                 let _ = writeln!(out, "    because: {}", because.join(", "));
             }
         }
-        if d["candidates"].as_array().is_none_or(|c| c.is_empty()) && d["unlisted"].as_array().is_none_or(|u| u.is_empty()) {
-            out.push_str("  unknown: nothing proves which device it is; `osc-bridge detect --learn` learns it\n");
+        if d["candidates"].as_array().is_none_or(|c| c.is_empty())
+            && d["unlisted"].as_array().is_none_or(|u| u.is_empty())
+        {
+            let port = d["port"].as_str().unwrap_or("?");
+            unrecognised(
+                &mut out,
+                port,
+                lookups.get(at).copied().unwrap_or(Lookup::NotConsulted),
+                held.is_some(),
+            );
         }
         for u in d["unlisted"].as_array().into_iter().flatten() {
-            let said = u["state_label"].as_str().map(str::to_string)
-                .unwrap_or_else(|| if u["disputed"] == true { "disputed".into() } else { "named by the service".into() });
-            if !(u["vendor"].is_string() || u["model"].is_string()) { continue; }
+            let said = u["state_label"]
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    if u["disputed"] == true {
+                        "disputed".into()
+                    } else {
+                        "named by the service".into()
+                    }
+                });
+            if !(u["vendor"].is_string() || u["model"].is_string()) {
+                continue;
+            }
             let _ = writeln!(out, "  unlisted: {} — {said}", unlisted_text(u));
         }
         if let Some(cmd) = d["run_command"].as_str() {
             let _ = writeln!(out, "  run:   {cmd}");
         }
     }
+    if !held_ports.is_empty() {
+        let _ = writeln!(out, "\nRequests held back without consent on: {}.\n\
+            Consent lets osc-bridge recognise a device that does not answer the universal question. \
+            Give it with `osc-bridge detect --consent <PORT>`, repeated per port.", held_ports.join(", "));
+    }
     out
+}
+
+/// What is said of an unrecognised device, and what can be done next.
+fn unrecognised(out: &mut String, port: &str, lookup: Lookup, held: bool) {
+    use std::fmt::Write as _;
+    const LEARN: &str = "`osc-bridge detect --learn` learns it";
+    if lookup == Lookup::Absent {
+        let _ = writeln!(
+            out,
+            "  {port} is not in the catalogue yet. To add it: {LEARN}, then share its fingerprint \
+            (--share-fingerprint <PORT> --vendor <VENDOR> --model <MODEL> --firmware <FIRMWARE>)."
+        );
+        return;
+    }
+    let looked = if lookup == Lookup::NotConsulted {
+        "; the online catalogue was not consulted"
+    } else {
+        ""
+    };
+    if held {
+        let _ = writeln!(out, "  not recognised yet{looked}. First allow the held back requests (consent, see below), \
+            else {LEARN}.");
+    } else {
+        let _ = writeln!(
+            out,
+            "  unknown: nothing proves which device it is{looked}; {LEARN}."
+        );
+    }
 }
 
 /// The `list_devices` arguments. Everything is optional; nothing given
@@ -1777,39 +2531,62 @@ impl DeviceFilter {
     fn from_args(args: &Value) -> Self {
         let text = |k: &str| args.get(k).and_then(Value::as_str).map(str::to_lowercase);
         Self {
-            words: text("query").unwrap_or_default().split_whitespace().map(str::to_string).collect(),
+            words: text("query")
+                .unwrap_or_default()
+                .split_whitespace()
+                .map(str::to_string)
+                .collect(),
             vendor: text("vendor"),
             kind: text("kind"),
-            limit: args.get("limit").and_then(Value::as_u64).map(|n| n.max(1) as usize),
+            limit: args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|n| n.max(1) as usize),
         }
     }
 
     fn keeps(&self, e: &DeviceIndexEntry) -> bool {
         let haystack = format!("{} {} {}", e.vendor, e.name, e.slug).to_lowercase();
         self.words.iter().all(|w| haystack.contains(w.as_str()))
-            && self.vendor.as_ref().is_none_or(|v| e.vendor.to_lowercase() == *v)
+            && self
+                .vendor
+                .as_ref()
+                .is_none_or(|v| e.vendor.to_lowercase() == *v)
             && self.kind.as_ref().is_none_or(|k| e.kind == *k)
     }
 }
 
-fn list_devices(index: &DeviceIndex, filter: &DeviceFilter, status: &dyn Fn(&str) -> Option<String>) -> Result<Value, String> {
-    let matching: Vec<&DeviceIndexEntry> = index.entries.iter().filter(|e| filter.keeps(e)).collect();
+fn list_devices(
+    index: &DeviceIndex,
+    filter: &DeviceFilter,
+    status: &dyn Fn(&str) -> Option<String>,
+) -> Result<Value, String> {
+    let matching: Vec<&DeviceIndexEntry> =
+        index.entries.iter().filter(|e| filter.keeps(e)).collect();
     let count = matching.len();
-    let devices: Vec<Value> = matching.into_iter().take(filter.limit.unwrap_or(usize::MAX)).map(|e| json!({
-        "device": e.id,
-        "usage_status": status(&e.id),
-        "name": e.name,
-        "vendor": e.vendor,
-        "osc_prefix": e.slug,
-        "kind": e.kind,
-        "source_tier": e.tier,
-        "firmware": e.firmware,
-        "loads_sounds_of": e.loads_sounds_of,
-        "file": e.path.display().to_string(),
-    })).collect();
+    let devices: Vec<Value> = matching
+        .into_iter()
+        .take(filter.limit.unwrap_or(usize::MAX))
+        .map(|e| {
+            json!({
+                "device": e.id,
+                "usage_status": status(&e.id),
+                "name": e.name,
+                "vendor": e.vendor,
+                "osc_prefix": e.slug,
+                "kind": e.kind,
+                "source_tier": e.tier,
+                "firmware": e.firmware,
+                "loads_sounds_of": e.loads_sounds_of,
+                "file": e.path.display().to_string(),
+            })
+        })
+        .collect();
     let structured = json!({ "count": count, "devices": devices });
-    let text = format!("{count} devices found.\n\n{}",
-        serde_json::to_string_pretty(&structured["devices"]).unwrap_or_default());
+    let text = format!(
+        "{count} devices found.\n\n{}",
+        serde_json::to_string_pretty(&structured["devices"]).unwrap_or_default()
+    );
     Ok(content_structured(&text, structured))
 }
 
@@ -1817,19 +2594,38 @@ fn list_devices(index: &DeviceIndex, filter: &DeviceFilter, status: &dyn Fn(&str
 /// parameters, drum sounds.
 pub fn surface_addresses(dev: &Device) -> Vec<String> {
     let prefix = &dev.device.osc_prefix;
-    let cc = dev.cc_params.iter().flat_map(|t| t.entries.iter().map(|e| e.osc.clone()));
-    let params = dev.params.iter().flat_map(|t| t.entries.iter().map(|e| e.osc.clone()));
-    let triggers = dev.triggers.iter().flat_map(|t| t.entries.iter().map(|e| e.osc.clone()));
-    dev.commands.iter().flatten().map(|c| crate::device::address_text(&c.osc)).chain(cc).chain(params).chain(triggers)
-        .map(|a| format!("{prefix}{a}")).collect()
+    let cc = dev
+        .cc_params
+        .iter()
+        .flat_map(|t| t.entries.iter().map(|e| e.osc.clone()));
+    let params = dev
+        .params
+        .iter()
+        .flat_map(|t| t.entries.iter().map(|e| e.osc.clone()));
+    let triggers = dev
+        .triggers
+        .iter()
+        .flat_map(|t| t.entries.iter().map(|e| e.osc.clone()));
+    dev.commands
+        .iter()
+        .flatten()
+        .map(|c| crate::device::address_text(&c.osc))
+        .chain(cc)
+        .chain(params)
+        .chain(triggers)
+        .map(|a| format!("{prefix}{a}"))
+        .collect()
 }
 
 /// `Moog Music` → `moog_music`: lower case, other characters as `sep`.
 pub fn slugify(s: &str, sep: char) -> String {
     let mut out = String::new();
     for c in s.chars() {
-        if c.is_ascii_alphanumeric() { out.push(c.to_ascii_lowercase()); }
-        else if !out.ends_with(sep) && !out.is_empty() { out.push(sep); }
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        } else if !out.ends_with(sep) && !out.is_empty() {
+            out.push(sep);
+        }
     }
     out.trim_end_matches(sep).to_string()
 }
@@ -1837,26 +2633,42 @@ pub fn slugify(s: &str, sep: char) -> String {
 /// The catalogue folder of a vendor: the one its drivers already use, else
 /// a new one from its name.
 pub fn vendor_dir(index: &DeviceIndex, vendor: &str) -> String {
-    index.entries.iter().find(|e| e.vendor.eq_ignore_ascii_case(vendor))
+    index
+        .entries
+        .iter()
+        .find(|e| e.vendor.eq_ignore_ascii_case(vendor))
         .and_then(|e| e.id.split('/').next().map(str::to_string))
         .unwrap_or_else(|| slugify(vendor, '-'))
 }
 
 fn load_device_by_slug(index: &DeviceIndex, slug: &str) -> Result<Device, String> {
-    let path = &index.driver(slug, || format!("no device '{slug}' (see list_devices)"))?.path;
+    let path = &index
+        .driver(slug, || format!("no device '{slug}' (see list_devices)"))?
+        .path;
     crate::device::load_with_docs(path).map_err(|e| format!("load {}: {e}", path.display()))
 }
 
 fn export_device(index: &DeviceIndex, args: &Value) -> Result<Value, String> {
     let wanted = device_arg(args)?;
-    let format: crate::export::Format = args.get("format").and_then(Value::as_str).ok_or("missing format")?
-        .parse().map_err(|e: anyhow::Error| e.to_string())?;
-    let entry = index.driver(wanted, || format!("no driver '{wanted}' (see list_devices)"))?;
-    let dev = crate::device::load(&entry.path).map_err(|e| format!("load {}: {e}", entry.path.display()))?;
+    let format: crate::export::Format = args
+        .get("format")
+        .and_then(Value::as_str)
+        .ok_or("missing format")?
+        .parse()
+        .map_err(|e: anyhow::Error| e.to_string())?;
+    let entry = index.driver(wanted, || {
+        format!("no driver '{wanted}' (see list_devices)")
+    })?;
+    let dev = crate::device::load(&entry.path)
+        .map_err(|e| format!("load {}: {e}", entry.path.display()))?;
     let out = crate::export::export(&dev, format).map_err(|e| e.to_string())?;
     let document = out.value;
     let file_name = format!("{}.{}", entry.id.replace('/', "_"), format.extension());
-    let lost: Vec<Value> = out.lost.iter().map(|l| json!({ "place": l.place, "reason": l.reason })).collect();
+    let lost: Vec<Value> = out
+        .lost
+        .iter()
+        .map(|l| json!({ "place": l.place, "reason": l.reason }))
+        .collect();
     let structured = json!({ "device": entry.id, "format": args["format"], "media_type": format.media_type(),
         "file_name": file_name, "bytes": document.len(), "lost": lost });
     Ok(content_structured(&document, structured))
@@ -1866,7 +2678,10 @@ fn get_device_docs(index: &DeviceIndex, slug: &str) -> Result<Value, String> {
     let dev = load_device_by_slug(index, slug)?;
     let (has_docs, markdown) = match crate::device::attached_docs(&dev) {
         Some(md) => (true, md),
-        None => (false, format!("No companion .md found for device '{slug}'.")),
+        None => (
+            false,
+            format!("No companion .md found for device '{slug}'."),
+        ),
     };
     let structured = json!({ "device": slug, "has_docs": has_docs, "markdown": markdown });
     Ok(content_structured(&markdown, structured))
@@ -1881,10 +2696,14 @@ fn bank_json(b: &osd::Bank) -> Value {
         "first_number": b.first_number.unwrap_or(1),
     });
     for (k, v) in [("msb", b.msb), ("lsb", b.lsb), ("channel", b.channel)] {
-        if let Some(v) = v { o[k] = json!(v); }
+        if let Some(v) = v {
+            o[k] = json!(v);
+        }
     }
     for (k, v) in [("display", &b.display), ("selects", &b.selects)] {
-        if let Some(v) = v { o[k] = json!(v); }
+        if let Some(v) = v {
+            o[k] = json!(v);
+        }
     }
     o
 }
@@ -1894,7 +2713,9 @@ fn bank_json(b: &osd::Bank) -> Value {
 fn meaning_json(written: &Value) -> Value {
     let mut meaning = json!({ "to_confirm": true });
     for key in ["title", "role", "values", "polarity", "range", "ways"] {
-        if let Some(v) = written.get(key) { meaning[key] = without_notes(v); }
+        if let Some(v) = written.get(key) {
+            meaning[key] = without_notes(v);
+        }
     }
     meaning
 }
@@ -1902,8 +2723,12 @@ fn meaning_json(written: &Value) -> Value {
 /// `value` without the notes for people (the `_` keys) at any depth.
 fn without_notes(value: &Value) -> Value {
     match value {
-        Value::Object(o) => Value::Object(o.iter().filter(|(k, _)| !k.starts_with('_'))
-            .map(|(k, v)| (k.clone(), without_notes(v))).collect()),
+        Value::Object(o) => Value::Object(
+            o.iter()
+                .filter(|(k, _)| !k.starts_with('_'))
+                .map(|(k, v)| (k.clone(), without_notes(v)))
+                .collect(),
+        ),
         Value::Array(a) => a.iter().map(without_notes).collect(),
         other => other.clone(),
     }
@@ -1914,7 +2739,10 @@ const FILTERED_LIMIT: usize = 5;
 
 /// The `filter` of a `list_routes` call, trimmed and lower case; none when empty.
 fn routes_filter(args: &Value) -> Option<String> {
-    args.get("filter").and_then(Value::as_str).map(|f| f.trim().to_lowercase()).filter(|f| !f.is_empty())
+    args.get("filter")
+        .and_then(Value::as_str)
+        .map(|f| f.trim().to_lowercase())
+        .filter(|f| !f.is_empty())
 }
 
 fn routes_limit(args: &Value) -> Result<Option<usize>, String> {
@@ -1922,16 +2750,28 @@ fn routes_limit(args: &Value) -> Result<Option<usize>, String> {
         None | Some(Value::Null) => Ok(None),
         Some(v) => match v.as_u64() {
             Some(n) if n >= 1 => Ok(Some(usize::try_from(n).unwrap_or(usize::MAX))),
-            _ => Err(format!("`limit` must be a whole number of 1 or more, not {v}")),
+            _ => Err(format!(
+                "`limit` must be a whole number of 1 or more, not {v}"
+            )),
         },
     }
 }
 
 /// The text a filter looks in for a setting, as `osd` writes its entry.
 fn setting_text(entry: &Value) -> String {
-    let meanings = entry["possible_meanings"].as_array().into_iter().flatten().map(|m| &m["title"]);
-    ["osc", "title", "description", "value_description"].iter().map(|k| &entry[*k]).chain(meanings)
-        .filter_map(Value::as_str).collect::<Vec<_>>().join(" ").to_lowercase()
+    let meanings = entry["possible_meanings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|m| &m["title"]);
+    ["osc", "title", "description", "value_description"]
+        .iter()
+        .map(|k| &entry[*k])
+        .chain(meanings)
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
 }
 
 /// `list_routes` with no argument but the device: every route of the driver.
@@ -1948,7 +2788,11 @@ fn list_routes_asked(index: &DeviceIndex, slug: &str, args: &Value) -> Result<Va
     let prefix = dev.device.osc_prefix.clone();
     let mut cmds: Vec<Value> = Vec::new();
     // A MIDI driver sends the frame, whatever `osc` ways a command also writes.
-    let osc_driver = dev.device.transport.as_ref().is_some_and(|t| t.kind == osd::TransportKind::Osc);
+    let osc_driver = dev
+        .device
+        .transport
+        .as_ref()
+        .is_some_and(|t| t.kind == osd::TransportKind::Osc);
     for c in dev.commands.iter().flatten() {
         let mode = match crate::device::sent_message(c.forward.as_ref(), c.ways.as_deref()) {
             Some(_) if osc_driver || c.forward.is_some() => "forward (OSC)",
@@ -1962,45 +2806,88 @@ fn list_routes_asked(index: &DeviceIndex, slug: &str, args: &Value) -> Result<Va
     }
     let expects = |e: &Option<String>| e.clone().unwrap_or_else(|| "continuous".into());
     // The ways of each control as `osd` writes the driver.
-    let written: Value = serde_json::from_str(&osd::write(&osd::Descriptor::Device(Box::new(dev.clone()))))
-        .map_err(|e| format!("{slug}: {e}"))?;
+    let written: Value =
+        serde_json::from_str(&osd::write(&osd::Descriptor::Device(Box::new(dev.clone()))))
+            .map_err(|e| format!("{slug}: {e}"))?;
     let ways = |table: &str, n: usize| written[table]["entries"][n]["ways"].clone();
-    let cc_params: Vec<Value> = dev.cc_params.as_ref().map(|t| t.entries.iter().enumerate().map(|(n, e)| {
-        let mut entry = json!({
-            "address": format!("{prefix}{}", e.osc),
-            "ways": ways("cc_params", n),
-            "range": e.reference_scale(),
-            "expects": expects(&e.expects),
-            "usage": e.value_description,
-        });
-        if let Some(meanings) = written["cc_params"]["entries"][n]["possible_meanings"].as_array() {
-            entry["possible_meanings"] = meanings.iter().map(meaning_json).collect();
-        }
-        entry
-    }).collect()).unwrap_or_default();
-    let params: Vec<Value> = dev.params.as_ref().map(|t| t.entries.iter().enumerate().map(|(n, e)| json!({
-        "address": format!("{prefix}{}", e.osc),
-        "ways": ways("params", n),
-        "range": e.reference_scale(),
-        "expects": expects(&e.expects),
-        // OSD gives a parameter no description of its values.
-        "usage": null,
-    })).collect()).unwrap_or_default();
-    let triggers: Vec<Value> = dev.triggers.as_ref().map(|t| t.entries.iter().map(|e| json!({
-        "address": format!("{prefix}{}", e.osc),
-        "sound": e.sound,
-        "section": e.section,
-        "channel": e.channel,
-        "channel_mode": crate::device::channel_mode_name(e.channel_mode),
-        "note_range": e.note_range,
-        "note": e.note,
-        "velocity_usage": e.velocity_usage,
-    })).collect()).unwrap_or_default();
-    let replies: Vec<Value> = dev.replies.iter().flatten().map(|r| json!({
-        "match_osc": r.match_osc.as_ref().map(crate::device::address_text),
-        "match_frame_len": r.match_frame.as_ref().map_or(0, Vec::len),
-        "emit_osc": crate::device::emit_text(r),
-    })).collect();
+    let cc_params: Vec<Value> = dev
+        .cc_params
+        .as_ref()
+        .map(|t| {
+            t.entries
+                .iter()
+                .enumerate()
+                .map(|(n, e)| {
+                    let mut entry = json!({
+                        "address": format!("{prefix}{}", e.osc),
+                        "ways": ways("cc_params", n),
+                        "range": e.reference_scale(),
+                        "expects": expects(&e.expects),
+                        "usage": e.value_description,
+                    });
+                    if let Some(meanings) =
+                        written["cc_params"]["entries"][n]["possible_meanings"].as_array()
+                    {
+                        entry["possible_meanings"] = meanings.iter().map(meaning_json).collect();
+                    }
+                    entry
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let params: Vec<Value> = dev
+        .params
+        .as_ref()
+        .map(|t| {
+            t.entries
+                .iter()
+                .enumerate()
+                .map(|(n, e)| {
+                    json!({
+                        "address": format!("{prefix}{}", e.osc),
+                        "ways": ways("params", n),
+                        "range": e.reference_scale(),
+                        "expects": expects(&e.expects),
+                        // OSD gives a parameter no description of its values.
+                        "usage": null,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let triggers: Vec<Value> = dev
+        .triggers
+        .as_ref()
+        .map(|t| {
+            t.entries
+                .iter()
+                .map(|e| {
+                    json!({
+                        "address": format!("{prefix}{}", e.osc),
+                        "sound": e.sound,
+                        "section": e.section,
+                        "channel": e.channel,
+                        "channel_mode": crate::device::channel_mode_name(e.channel_mode),
+                        "note_range": e.note_range,
+                        "note": e.note,
+                        "velocity_usage": e.velocity_usage,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let replies: Vec<Value> = dev
+        .replies
+        .iter()
+        .flatten()
+        .map(|r| {
+            json!({
+                "match_osc": r.match_osc.as_ref().map(crate::device::address_text),
+                "match_frame_len": r.match_frame.as_ref().map_or(0, Vec::len),
+                "emit_osc": crate::device::emit_text(r),
+            })
+        })
+        .collect();
     let identity = (dev.device.transport.as_ref().is_none_or(|t| t.kind != osd::TransportKind::Osc)).then(|| json!({
         "address": format!("{prefix}{}", crate::programs::IDENTITY),
         "reply_address": format!("{prefix}{} <firmware> <hex>", crate::programs::IDENTITY_REPLY),
@@ -2016,7 +2903,8 @@ fn list_routes_asked(index: &DeviceIndex, slug: &str, args: &Value) -> Result<Va
         "dump": crate::device::kept(&p.dump).map(|d| crate::device::dump_kind_name(d.kind)),
     }));
     // The playing addresses the driver does not write in full.
-    let playing: Vec<&crate::runtime::PerformanceRoute> = crate::runtime::PERFORMANCE_ROUTES.iter()
+    let playing: Vec<&crate::runtime::PerformanceRoute> = crate::runtime::PERFORMANCE_ROUTES
+        .iter()
         .filter(|r| !crate::runtime::writes_in_full(&dev, &format!("{prefix}{}", r.path)))
         .collect();
     let performance: Vec<Value> = dev.midi_out.as_ref().map(|mo| playing.iter().map(|r| {
@@ -2030,28 +2918,64 @@ fn list_routes_asked(index: &DeviceIndex, slug: &str, args: &Value) -> Result<Va
         json!({ "address": format!("{prefix}{}", r.path), "args": args, "title": r.title })
     }).collect()).unwrap_or_default();
     let texts: [Vec<String>; 5] = [
-        dev.commands.iter().flatten().map(|c| {
-            let mut text = vec![crate::device::address_text(&c.osc)];
-            text.extend(c.args.iter().flatten().map(|a| a.name.clone()));
-            text.join(" ").to_lowercase()
-        }).collect(),
-        written["cc_params"]["entries"].as_array().into_iter().flatten().map(setting_text).collect(),
-        written["params"]["entries"].as_array().into_iter().flatten().map(setting_text).collect(),
-        dev.triggers.iter().flat_map(|t| &t.entries).map(|e| {
-            format!("{} {} {}", e.osc, e.sound, e.section.as_deref().unwrap_or_default()).to_lowercase()
-        }).collect(),
-        playing.iter().map(|r| {
-            let names: Vec<&str> = r.args.iter().map(|a| a.name).collect();
-            format!("{} {} {}", r.path, r.title, names.join(" ")).to_lowercase()
-        }).collect(),
+        dev.commands
+            .iter()
+            .flatten()
+            .map(|c| {
+                let mut text = vec![crate::device::address_text(&c.osc)];
+                text.extend(c.args.iter().flatten().map(|a| a.name.clone()));
+                text.join(" ").to_lowercase()
+            })
+            .collect(),
+        written["cc_params"]["entries"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(setting_text)
+            .collect(),
+        written["params"]["entries"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(setting_text)
+            .collect(),
+        dev.triggers
+            .iter()
+            .flat_map(|t| &t.entries)
+            .map(|e| {
+                format!(
+                    "{} {} {}",
+                    e.osc,
+                    e.sound,
+                    e.section.as_deref().unwrap_or_default()
+                )
+                .to_lowercase()
+            })
+            .collect(),
+        playing
+            .iter()
+            .map(|r| {
+                let names: Vec<&str> = r.args.iter().map(|a| a.name).collect();
+                format!("{} {} {}", r.path, r.title, names.join(" ")).to_lowercase()
+            })
+            .collect(),
     ];
-    let most = limit.or(filter.as_ref().map(|_| FILTERED_LIMIT)).unwrap_or(usize::MAX);
+    let most = limit
+        .or(filter.as_ref().map(|_| FILTERED_LIMIT))
+        .unwrap_or(usize::MAX);
     let mut remaining = serde_json::Map::new();
     let mut lists = [cmds, cc_params, params, triggers, performance];
-    for ((name, list), texts) in ["commands", "cc_params", "params", "triggers", "performance"].iter().zip(&mut lists).zip(&texts) {
-        let mut kept: Vec<Value> = std::mem::take(list).into_iter().zip(texts)
+    for ((name, list), texts) in ["commands", "cc_params", "params", "triggers", "performance"]
+        .iter()
+        .zip(&mut lists)
+        .zip(&texts)
+    {
+        let mut kept: Vec<Value> = std::mem::take(list)
+            .into_iter()
+            .zip(texts)
             .filter(|(_, text)| filter.as_ref().is_none_or(|f| text.contains(f.as_str())))
-            .map(|(route, _)| route).collect();
+            .map(|(route, _)| route)
+            .collect();
         remaining.insert(name.to_string(), json!(kept.len().saturating_sub(most)));
         kept.truncate(most);
         *list = kept;
@@ -2085,34 +3009,68 @@ const SEND_ANSWER_GUARD: Duration = Duration::from_secs(3);
 /// driver of the address builds for a parameter or a command.
 fn send_writes_sysex(addr: &str, args: &Value, index: &DeviceIndex) -> bool {
     use crate::librarian::needs_confirmation;
-    let osc_args: Vec<rosc::OscType> = args.as_array().map(|a| a.iter().map(json_to_osc).collect()).unwrap_or_default();
+    let osc_args: Vec<rosc::OscType> = args
+        .as_array()
+        .map(|a| a.iter().map(json_to_osc).collect())
+        .unwrap_or_default();
     if addr.ends_with("/raw/syx") {
         if let Some(rosc::OscType::String(s)) = osc_args.first() {
-            let bytes: Vec<u8> = s.split_ascii_whitespace()
-                .filter_map(|t| u8::from_str_radix(t.trim_start_matches("0x"), 16).ok()).collect();
+            let bytes: Vec<u8> = s
+                .split_ascii_whitespace()
+                .filter_map(|t| u8::from_str_radix(t.trim_start_matches("0x"), 16).ok())
+                .collect();
             return needs_confirmation(&bytes);
         }
         return false;
     }
-    let Some(slug) = addr.trim_start_matches('/').split('/').next() else { return false };
-    let Ok(entry) = index.driver(slug, String::new) else { return false };
-    let Ok(dev) = crate::device::load(&entry.path) else { return false };
-    crate::runtime::encode(dev, rosc::OscMessage { addr: addr.to_string(), args: osc_args })
-        .iter().any(|f| needs_confirmation(f))
+    let Some(slug) = addr.trim_start_matches('/').split('/').next() else {
+        return false;
+    };
+    let Ok(entry) = index.driver(slug, String::new) else {
+        return false;
+    };
+    let Ok(dev) = crate::device::load(&entry.path) else {
+        return false;
+    };
+    crate::runtime::encode(
+        dev,
+        rosc::OscMessage {
+            addr: addr.to_string(),
+            args: osc_args,
+        },
+    )
+    .iter()
+    .any(|f| needs_confirmation(f))
 }
 
 /// Send one message in a packet with a `/bridge/sync <id>` and hand back at the first answer:
 /// `/bridge/fault <address> <reason>` is an error result, `/bridge/done <id>` is `sent: true`.
 fn send_osc_message(addr: &str, args: &Value, target: SocketAddr) -> Result<Value, String> {
-    use rosc::{OscBundle, OscMessage, OscPacket, OscTime, OscType, encoder};
-    let osc_args: Vec<OscType> = args.as_array().map(|a| a.iter().map(json_to_osc).collect()).unwrap_or_default();
-    let id = format!("send-{}", std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+    use rosc::{encoder, OscBundle, OscMessage, OscPacket, OscTime, OscType};
+    let osc_args: Vec<OscType> = args
+        .as_array()
+        .map(|a| a.iter().map(json_to_osc).collect())
+        .unwrap_or_default();
+    let id = format!(
+        "send-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    );
     let pkt = OscPacket::Bundle(OscBundle {
-        timetag: OscTime { seconds: 0, fractional: 1 },
+        timetag: OscTime {
+            seconds: 0,
+            fractional: 1,
+        },
         content: vec![
-            OscPacket::Message(OscMessage { addr: addr.to_string(), args: osc_args }),
-            OscPacket::Message(OscMessage { addr: "/bridge/sync".into(), args: vec![OscType::String(id.clone())] }),
+            OscPacket::Message(OscMessage {
+                addr: addr.to_string(),
+                args: osc_args,
+            }),
+            OscPacket::Message(OscMessage {
+                addr: "/bridge/sync".into(),
+                args: vec![OscType::String(id.clone())],
+            }),
         ],
     });
     let bytes = encoder::encode(&pkt).map_err(|e| format!("osc encode: {e:?}"))?;
@@ -2122,16 +3080,32 @@ fn send_osc_message(addr: &str, args: &Value, target: SocketAddr) -> Result<Valu
     let mut buf = [0u8; 65536];
     loop {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
-        let silent = || format!(
-            "osc-bridge does not answer at {target}: {addr} may not have been handled. Is osc-bridge running on that address?");
-        if left.is_zero() { return Err(silent()); }
-        sock.set_read_timeout(Some(left)).map_err(|e| e.to_string())?;
-        let Ok((n, _)) = sock.recv_from(&mut buf) else { return Err(silent()); };
-        let Ok((_, pkt)) = rosc::decoder::decode_udp(&buf[..n]) else { continue };
+        let silent = || {
+            format!(
+            "osc-bridge does not answer at {target}: {addr} may not have been handled. Is osc-bridge running on that address?")
+        };
+        if left.is_zero() {
+            return Err(silent());
+        }
+        sock.set_read_timeout(Some(left))
+            .map_err(|e| e.to_string())?;
+        let Ok((n, _)) = sock.recv_from(&mut buf) else {
+            return Err(silent());
+        };
+        let Ok((_, pkt)) = rosc::decoder::decode_udp(&buf[..n]) else {
+            continue;
+        };
         let mut answers = Vec::new();
         flatten_messages(pkt, &mut answers);
         for m in answers {
-            let strings: Vec<String> = m.args.iter().filter_map(|a| match a { OscType::String(s) => Some(s.clone()), _ => None }).collect();
+            let strings: Vec<String> = m
+                .args
+                .iter()
+                .filter_map(|a| match a {
+                    OscType::String(s) => Some(s.clone()),
+                    _ => None,
+                })
+                .collect();
             if m.addr == "/bridge/fault" && strings.len() == 2 {
                 let structured = json!({
                     "sent": false,
@@ -2140,7 +3114,10 @@ fn send_osc_message(addr: &str, args: &Value, target: SocketAddr) -> Result<Valu
                     "bytes": bytes.len(),
                     "target": target.to_string(),
                 });
-                let mut res = content_structured(&format!("Not sent: {} — {}", strings[0], strings[1]), structured);
+                let mut res = content_structured(
+                    &format!("Not sent: {} — {}", strings[0], strings[1]),
+                    structured,
+                );
                 res["isError"] = json!(true);
                 return Ok(res);
             }
@@ -2151,7 +3128,10 @@ fn send_osc_message(addr: &str, args: &Value, target: SocketAddr) -> Result<Valu
                     "bytes": bytes.len(),
                     "target": target.to_string(),
                 });
-                return Ok(content_structured(&format!("Sent {addr} ({} bytes) to {target}.", bytes.len()), structured));
+                return Ok(content_structured(
+                    &format!("Sent {addr} ({} bytes) to {target}.", bytes.len()),
+                    structured,
+                ));
             }
         }
     }
@@ -2160,7 +3140,11 @@ fn send_osc_message(addr: &str, args: &Value, target: SocketAddr) -> Result<Valu
 fn flatten_messages(pkt: rosc::OscPacket, out: &mut Vec<rosc::OscMessage>) {
     match pkt {
         rosc::OscPacket::Message(m) => out.push(m),
-        rosc::OscPacket::Bundle(b) => for p in b.content { flatten_messages(p, out); },
+        rosc::OscPacket::Bundle(b) => {
+            for p in b.content {
+                flatten_messages(p, out);
+            }
+        }
     }
 }
 
@@ -2172,8 +3156,12 @@ fn get_status(target: SocketAddr) -> Result<Value, String> {
 /// orchestrator, asked like `/bridge/status`.
 fn link_tool(name: &str, args: &Value, target: SocketAddr) -> Result<Value, String> {
     use rosc::OscType;
-    let text = |key: &str| args.get(key).and_then(Value::as_str).map(str::to_string)
-        .ok_or_else(|| format!("missing {key}"));
+    let text = |key: &str| {
+        args.get(key)
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| format!("missing {key}"))
+    };
     match name {
         "list_links" => ask_orchestrator("/bridge/link/list", vec![], target),
         "remove_link" => {
@@ -2184,9 +3172,16 @@ fn link_tool(name: &str, args: &Value, target: SocketAddr) -> Result<Value, Stri
             let mut osc_args = vec![OscType::String(text("from")?), OscType::String(text("to")?)];
             if let Some(map) = args.get("map") {
                 let range = |key: &str| -> Result<[f32; 2], String> {
-                    let a = map.get(key).and_then(Value::as_array).filter(|a| a.len() == 2)
+                    let a = map
+                        .get(key)
+                        .and_then(Value::as_array)
+                        .filter(|a| a.len() == 2)
                         .ok_or_else(|| format!("map.{key} must be [lo, hi]"))?;
-                    let n = |i: usize| a[i].as_f64().map(|x| x as f32).ok_or_else(|| format!("map.{key} must be numbers"));
+                    let n = |i: usize| {
+                        a[i].as_f64()
+                            .map(|x| x as f32)
+                            .ok_or_else(|| format!("map.{key} must be numbers"))
+                    };
                     Ok([n(0)?, n(1)?])
                 };
                 let (from, to) = (range("from")?, range("to")?);
@@ -2202,18 +3197,31 @@ const REPLY_DELAY: Duration = Duration::from_millis(500);
 
 /// Send one control message to a running orchestrator and give every reply
 /// that arrives within `REPLY_DELAY`, or say that none did.
-fn ask_orchestrator(addr: &str, osc_args: Vec<rosc::OscType>, target: SocketAddr) -> Result<Value, String> {
-    use rosc::{OscMessage, OscPacket, encoder};
+fn ask_orchestrator(
+    addr: &str,
+    osc_args: Vec<rosc::OscType>,
+    target: SocketAddr,
+) -> Result<Value, String> {
+    use rosc::{encoder, OscMessage, OscPacket};
     let sock = UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
-    let pkt = OscPacket::Message(OscMessage { addr: addr.into(), args: osc_args });
+    let pkt = OscPacket::Message(OscMessage {
+        addr: addr.into(),
+        args: osc_args,
+    });
     let bytes = encoder::encode(&pkt).map_err(|e| format!("osc encode: {e:?}"))?;
     sock.send_to(&bytes, target).map_err(|e| e.to_string())?;
     let mut buf = [0u8; 65536];
     let mut replies: Vec<Value> = Vec::new();
     let end = Instant::now() + REPLY_DELAY;
-    while let Some(left) = end.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()) {
-        sock.set_read_timeout(Some(left)).map_err(|e| e.to_string())?;
-        let Ok((n, _)) = sock.recv_from(&mut buf) else { break };
+    while let Some(left) = end
+        .checked_duration_since(Instant::now())
+        .filter(|left| !left.is_zero())
+    {
+        sock.set_read_timeout(Some(left))
+            .map_err(|e| e.to_string())?;
+        let Ok((n, _)) = sock.recv_from(&mut buf) else {
+            break;
+        };
         if let Ok((_, pkt)) = rosc::decoder::decode_udp(&buf[..n]) {
             collect_messages(pkt, &mut replies);
         }
@@ -2222,9 +3230,13 @@ fn ask_orchestrator(addr: &str, osc_args: Vec<rosc::OscType>, target: SocketAddr
     let text = if replied {
         serde_json::to_string_pretty(&replies).unwrap_or_default()
     } else {
-        format!("No reply from {target} within {} ms. Is osc-bridge running on that port?", REPLY_DELAY.as_millis())
+        format!(
+            "No reply from {target} within {} ms. Is osc-bridge running on that port?",
+            REPLY_DELAY.as_millis()
+        )
     };
-    let structured = json!({ "target": target.to_string(), "replied": replied, "replies": replies });
+    let structured =
+        json!({ "target": target.to_string(), "replied": replied, "replies": replies });
     Ok(content_structured(&text, structured))
 }
 
@@ -2235,7 +3247,11 @@ fn collect_messages(pkt: rosc::OscPacket, out: &mut Vec<Value>) {
             "addr": m.addr,
             "args": m.args.iter().map(osc_to_json).collect::<Vec<_>>(),
         })),
-        OscPacket::Bundle(b) => for p in b.content { collect_messages(p, out); }
+        OscPacket::Bundle(b) => {
+            for p in b.content {
+                collect_messages(p, out);
+            }
+        }
     }
 }
 
@@ -2259,7 +3275,9 @@ pub fn json_to_osc(v: &Value) -> rosc::OscType {
         Value::String(s) => OscType::String(s.clone()),
         // A typed argument, as the tool describes it: {"int": 64}, {"string": "F0 .."}.
         Value::Object(o) if o.len() == 1 => match o.iter().next() {
-            Some((k, v)) if matches!(k.as_str(), "int" | "float" | "string" | "bool") => json_to_osc(v),
+            Some((k, v)) if matches!(k.as_str(), "int" | "float" | "string" | "bool") => {
+                json_to_osc(v)
+            }
             _ => OscType::Nil,
         },
         _ => OscType::Nil,
@@ -2310,9 +3328,11 @@ fn walk_json<F: FnMut(&Path)>(dir: &Path, f: &mut F) -> Vec<(PathBuf, String)> {
         if !walked.insert(std::fs::canonicalize(&folder).unwrap_or_else(|_| folder.clone())) {
             continue;
         }
-        let listed = std::fs::read_dir(&folder).and_then(|entries| entries
-            .map(|entry| entry.and_then(|e| Ok((e.path(), e.file_type()?))))
-            .collect::<std::io::Result<Vec<_>>>());
+        let listed = std::fs::read_dir(&folder).and_then(|entries| {
+            entries
+                .map(|entry| entry.and_then(|e| Ok((e.path(), e.file_type()?))))
+                .collect::<std::io::Result<Vec<_>>>()
+        });
         let mut entries = match listed {
             Ok(entries) => entries,
             Err(e) => {
@@ -2335,7 +3355,9 @@ fn walk_json<F: FnMut(&Path)>(dir: &Path, f: &mut F) -> Vec<(PathBuf, String)> {
                         links.push_back(path);
                         continue;
                     }
-                    Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && !is_json(&path) => {
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::PermissionDenied && !is_json(&path) =>
+                    {
                         unread.push((path, e.to_string()));
                         continue;
                     }
@@ -2362,7 +3384,9 @@ pub fn run_command(driver: &str, out_port: usize, in_port: Option<usize>, window
     } else {
         format!("'{}'", driver.replace('\'', r"'\''"))
     };
-    let in_port = in_port.map(|n| format!(" --in-port {n}")).unwrap_or_default();
+    let in_port = in_port
+        .map(|n| format!(" --in-port {n}"))
+        .unwrap_or_default();
     format!("osc-bridge run --device {driver} --out-port {out_port}{in_port}")
 }
 

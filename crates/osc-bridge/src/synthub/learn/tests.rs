@@ -29,7 +29,7 @@ fn at(ms: u64, msg: &[u8]) -> Heard { at_on(SYNTH, ms, msg) }
 fn unit_of(inputs: &[&str], outputs: &[&str], usb: Option<(u16, u16)>) -> Unit {
     Unit { in_indexes: (0..inputs.len()).collect(), out_indexes: (0..outputs.len()).collect(),
            inputs: inputs.iter().map(|s| s.to_string()).collect(),
-           outputs: outputs.iter().map(|s| s.to_string()).collect(), usb, client_kind: ClientKind::Unknown }
+           outputs: outputs.iter().map(|s| s.to_string()).collect(), usb, client_kind: ClientKind::Unknown, system_port: false }
 }
 
 fn device(usb: Option<(u16, u16)>) -> Unit { unit_of(&[SYNTH], &[SYNTH], usb) }

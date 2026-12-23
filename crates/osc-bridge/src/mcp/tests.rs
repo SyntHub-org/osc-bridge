@@ -681,7 +681,7 @@ const IN_DISAGREEMENT: &str = "in disagreement: several devices are named for it
 
 fn probed(name: &str, usb: Option<(u16, u16)>) -> crate::detect::Probed {
     crate::detect::Probed { out_index: Some(0), out_name: Some(name.into()), in_index: Some(0), in_name: Some(name.into()),
-        identity: None, usb, replies: Vec::new(), client_kind: crate::detect::ClientKind::Unknown }
+        identity: None, usb, replies: Vec::new(), client_kind: crate::detect::ClientKind::Unknown, system_port: false }
 }
 
 /// What the service says of each port of `found`, as the link hands it to the detection: the

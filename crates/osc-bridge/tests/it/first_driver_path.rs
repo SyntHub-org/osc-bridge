@@ -101,7 +101,7 @@ fn catalogue() -> DeviceIndex {
 
 fn unit(port: &str) -> Unit {
     Unit { inputs: vec![port.into()], outputs: vec![port.into()], in_indexes: vec![0], out_indexes: vec![0], usb: None,
-           client_kind: osc_bridge::detect::ClientKind::Unknown }
+           client_kind: osc_bridge::detect::ClientKind::Unknown, system_port: false }
 }
 
 /// What the learn mode learns of the device on `port`: it hears the identity reply `reply`, if

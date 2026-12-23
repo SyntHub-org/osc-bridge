@@ -5,7 +5,7 @@ use osc_bridge::capture::{Capture, FORMAT_VERSION};
 use osc_bridge::detect::ClientKind;
 use osc_bridge::mcp::DeviceIndex;
 use osc_bridge::synthub::learn::{
-    is_system_port, learn_report, learn_service_matches, learn_units, units, Learned, ServiceMatches, Unit,
+    learn_report, learn_service_matches, learn_units, units, Learned, ServiceMatches, Unit,
 };
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -17,7 +17,7 @@ fn catalogue() -> DeviceIndex {
 
 fn unit(port: &str) -> Unit {
     Unit { inputs: vec![port.into()], outputs: vec![port.into()], in_indexes: vec![0], out_indexes: vec![0], usb: None,
-           client_kind: ClientKind::Unknown }
+           client_kind: ClientKind::Unknown, system_port: port.starts_with("Midi Through") }
 }
 
 fn learned(port: &str) -> Learned {
@@ -70,22 +70,6 @@ const UNKNOWN: &str = "Zork Thing 1";
 const KNOWN_LOCALLY: &str = "Acme Box 1";
 
 // ---- the ports of the system are no device ----
-
-#[test]
-fn the_midi_through_client_of_alsa_is_a_port_of_the_system_whatever_its_numbers_or_case() {
-    for label in ["Midi Through:Midi Through Port-0 14:0", "midi through:Midi Through Port-0 20:3",
-                  "MIDI THROUGH:Midi Through Port-1 14:1", "Midi Through"] {
-        assert!(is_system_port(label), "{label}");
-    }
-}
-
-#[test]
-fn a_real_device_or_a_name_only_containing_midi_through_is_not_a_port_of_the_system() {
-    for label in ["Minilab3:Minilab3 MIDI 24:0", "Zork Thing 1", "Acme:Midi Through Box 20:0",
-                  "Through:Midi Through Port-0 14:0", ""] {
-        assert!(!is_system_port(label), "{label}");
-    }
-}
 
 #[test]
 fn the_report_leaves_out_a_port_of_the_system_and_keeps_a_real_device_beside_it() {

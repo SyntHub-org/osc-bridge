@@ -12,7 +12,7 @@ use super::super::connect::{kept_said, why_kept};
 use super::super::online::{keep_sheet, DetectFailure, Online};
 use crate::capture::{Capture, Received, Request};
 use crate::detect::{consent_indexes, group_probed, replay, Probed};
-use crate::mcp::{hex_bytes, DeviceIndex};
+use crate::mcp::{hex_bytes, port_answer, DeviceIndex, Lookup};
 use crate::midi_port::{guarded_open, Midi, Opener, PortId};
 use crate::recognition::{maker_request_fault, PortSends};
 
@@ -29,6 +29,8 @@ pub(super) struct Outcome {
     pub(super) plan: Vec<PortSends>,
     /// What the person is told beside the report.
     pub(super) notes: Vec<String>,
+    /// What the service said of each port observed, in order.
+    pub(super) lookups: Vec<Lookup>,
 }
 
 /// What a dialogue is run with.
@@ -48,9 +50,20 @@ impl Dialogue<'_> {
     /// Runs the dialogue over the ports of `capture`, which receives every request sent and every
     /// reply heard, whatever it ends on. An error is a refusal of the service (400, 426).
     pub(super) fn run(&self, capture: &mut Capture) -> Result<Outcome, String> {
-        let consented = if self.probe { consent_indexes(&capture.outputs, self.consent)? } else { Vec::new() };
+        let consented = if self.probe {
+            consent_indexes(&capture.outputs, self.consent)?
+        } else {
+            Vec::new()
+        };
         let count = replay(capture).len();
         let mut answers: Vec<Option<Value>> = vec![None; count];
+        // A port of the system is no device: the service is asked nothing of it.
+        for (answer, port) in answers.iter_mut().zip(replay(capture)) {
+            if port.system_port {
+                *answer = Some(json!({ "port": port.label(), "devices": [] }));
+            }
+        }
+        let mut lookups = vec![Lookup::NotConsulted; count];
         let mut asked: Vec<Vec<Vec<u8>>> = vec![Vec::new(); count];
         let mut held: Vec<Vec<Vec<u8>>> = vec![Vec::new(); capture.outputs.len()];
         let mut notes: Vec<String> = Vec::new();
@@ -59,30 +72,53 @@ impl Dialogue<'_> {
             let found = replay(capture);
             // Judged again at each step, on every reply heard: a reply may show a private device.
             for (i, why) in self.kept(&found).into_iter().enumerate() {
-                if let Some(why) = why {
-                    answers[i] = Some(json!({ "port": found[i].label(), "devices": [], "kept_private": why }));
+                if let Some(why) = why.filter(|_| !found[i].system_port) {
+                    lookups[i] = Lookup::NotConsulted;
+                    answers[i] = Some(
+                        json!({ "port": found[i].label(), "devices": [], "kept_private": why }),
+                    );
                 }
             }
             let active: Vec<usize> = (0..count).filter(|&i| answers[i].is_none()).collect();
-            if active.is_empty() { break; }
-            let ports: Vec<Value> = active.iter().map(|&i| port_of(&found[i], &asked[i])).collect();
-            let entries: Vec<Vec<usize>> = group_probed(&found).iter()
-                .map(|g| g.iter().filter_map(|i| active.binary_search(i).ok()).collect::<Vec<_>>())
-                .filter(|entry| !entry.is_empty()).collect();
+            if active.is_empty() {
+                break;
+            }
+            let ports: Vec<Value> = active
+                .iter()
+                .map(|&i| port_of(&found[i], &asked[i]))
+                .collect();
+            let entries: Vec<Vec<usize>> = group_probed(&found)
+                .iter()
+                .map(|g| {
+                    g.iter()
+                        .filter_map(|i| active.binary_search(i).ok())
+                        .collect::<Vec<_>>()
+                })
+                .filter(|entry| !entry.is_empty())
+                .collect();
             let said = match self.client.detect_step(&ports, &entries) {
                 Ok(said) => said,
                 Err(DetectFailure::Refused(why)) => return Err(why),
                 Err(DetectFailure::Unavailable(why)) => {
                     notes.push(format!("The SyntHub server did not answer ({why}): the ports it has not answered for are \
                         recognised from the drivers and sheets kept on this machine."));
-                    for &i in &active { answers[i] = Some(local(&found[i])); }
+                    for &i in &active {
+                        lookups[i] = Lookup::NotConsulted;
+                        answers[i] = Some(local(&found[i]));
+                    }
                     break;
                 }
             };
             let mut to_send: Vec<(usize, String, Vec<u8>)> = Vec::new();
             for (&i, mut answer) in active.iter().zip(said) {
                 let port = found[i].label().to_string();
-                let Some(next) = answer.get("next").cloned() else {
+                let next = answer.get("next").cloned();
+                lookups[i] = if next.is_none() && port_answer(&answer).is_empty() {
+                    Lookup::Absent
+                } else {
+                    Lookup::Consulted
+                };
+                let Some(next) = next else {
                     notes.extend(keep_sheets(self.cache, &mut answer));
                     answers[i] = Some(answer);
                     continue;
@@ -93,9 +129,13 @@ impl Dialogue<'_> {
                         answers[i] = Some(local(&found[i]));
                     }
                     Ok(request) => match (found[i].out_index, &found[i].out_name) {
-                        (Some(o), Some(name)) if self.probe && consented.contains(&o) => to_send.push((i, name.clone(), request)),
+                        (Some(o), Some(name)) if self.probe && consented.contains(&o) => {
+                            to_send.push((i, name.clone(), request))
+                        }
                         (Some(o), Some(_)) if self.probe => {
-                            if !held[o].contains(&request) { held[o].push(request); }
+                            if !held[o].contains(&request) {
+                                held[o].push(request);
+                            }
                             answers[i] = Some(local(&found[i]));
                         }
                         _ => {
@@ -106,19 +146,31 @@ impl Dialogue<'_> {
                     },
                 }
             }
-            if to_send.is_empty() { continue; }
+            if to_send.is_empty() {
+                continue;
+            }
             if midi.is_none() {
                 midi = Some(guarded_open(self.open).map_err(|e| format!("MIDI scan: {e}"))?);
             }
             let Some(midi) = midi.as_mut() else { break };
             for (i, port, request) in to_send {
-                match midi.send(&port, std::slice::from_ref(&request), "a request the SyntHub server asks for, to recognise the device") {
+                match midi.send(
+                    &port,
+                    std::slice::from_ref(&request),
+                    "a request the SyntHub server asks for, to recognise the device",
+                ) {
                     Ok(()) => {
-                        capture.requests.push(Request { port, bytes: request.clone() });
+                        capture.requests.push(Request {
+                            port,
+                            bytes: request.clone(),
+                        });
                         asked[i].push(request);
                     }
                     Err(e) => {
-                        notes.push(format!("{port}: the request {} was not sent: {e}", hex_bytes(&request)));
+                        notes.push(format!(
+                            "{port}: the request {} was not sent: {e}",
+                            hex_bytes(&request)
+                        ));
                         answers[i] = Some(local(&found[i]));
                     }
                 }
@@ -126,30 +178,68 @@ impl Dialogue<'_> {
             let inputs = PortId::list(&capture.inputs);
             let started = std::time::Instant::now();
             for (port, bytes) in midi.received(self.wait) {
-                if bytes.first() != Some(&0xF0) { continue; }
-                let Some(input) = found.iter().find(|p| p.out_name.as_deref() == Some(port.as_str()) && p.in_index.is_some())
-                    .and_then(|p| inputs.get(p.in_index?)).cloned() else { continue };
-                capture.received.push(Received { port: input, bytes, ms: started.elapsed().as_millis() as u64 });
+                if bytes.first() != Some(&0xF0) {
+                    continue;
+                }
+                let Some(input) = found
+                    .iter()
+                    .find(|p| p.out_name.as_deref() == Some(port.as_str()) && p.in_index.is_some())
+                    .and_then(|p| inputs.get(p.in_index?))
+                    .cloned()
+                else {
+                    continue;
+                };
+                capture.received.push(Received {
+                    port: input,
+                    bytes,
+                    ms: started.elapsed().as_millis() as u64,
+                });
             }
         }
         let found = replay(capture);
-        let answers = answers.into_iter().zip(&found).map(|(a, p)| a.unwrap_or_else(|| local(p))).collect();
+        let answers = answers
+            .into_iter()
+            .zip(&found)
+            .map(|(a, p)| a.unwrap_or_else(|| local(p)))
+            .collect();
         let plan = if self.probe {
-            capture.outputs.iter().zip(held).map(|(port, held)| PortSends { port: port.clone(), sent: Vec::new(), held }).collect()
+            capture
+                .outputs
+                .iter()
+                .zip(held)
+                .map(|(port, held)| PortSends {
+                    port: port.clone(),
+                    sent: Vec::new(),
+                    held,
+                })
+                .collect()
         } else {
             Vec::new()
         };
-        Ok(Outcome { answers, plan, notes })
+        Ok(Outcome {
+            answers,
+            plan,
+            notes,
+            lookups,
+        })
     }
 
     /// Why each port of `found` stays private; none for a port that is shared.
     fn kept(&self, found: &[Probed]) -> Vec<Option<String>> {
         let groups = group_probed(found);
-        let devices: Vec<Vec<&Probed>> = groups.iter().map(|g| g.iter().map(|&i| &found[i]).collect()).collect();
+        let devices: Vec<Vec<&Probed>> = groups
+            .iter()
+            .map(|g| g.iter().map(|&i| &found[i]).collect())
+            .collect();
         let mut kept = vec![None; found.len()];
-        for (group, why) in groups.iter().zip(why_kept(self.index, self.private, &devices)) {
+        for (group, why) in groups
+            .iter()
+            .zip(why_kept(self.index, self.private, &devices))
+        {
             let said = why.map(|why| kept_said(why, self.index, self.private));
-            for &i in group { kept[i].clone_from(&said); }
+            for &i in group {
+                kept[i].clone_from(&said);
+            }
         }
         kept
     }
@@ -157,9 +247,14 @@ impl Dialogue<'_> {
     /// The request `next` asks for, or why it is not sent.
     fn next_request(&self, next: &Value, asked: &[Vec<u8>]) -> Result<Vec<u8>, String> {
         let hex = next["request_hex"].as_str().unwrap_or_default();
-        let bad = |why: String| format!("the SyntHub server asked for a request that was not sent: {why}");
-        let request = crate::librarian::parse_hex(hex).map_err(|_| bad("it is not hexadecimal".into()))?;
-        if let Some(fault) = maker_request_fault(&request) { return Err(bad(fault)); }
+        let bad = |why: String| {
+            format!("the SyntHub server asked for a request that was not sent: {why}")
+        };
+        let request =
+            crate::librarian::parse_hex(hex).map_err(|_| bad("it is not hexadecimal".into()))?;
+        if let Some(fault) = maker_request_fault(&request) {
+            return Err(bad(fault));
+        }
         if asked.contains(&request) {
             return Err(format!("the SyntHub server asked again for {}, already sent: not sent again, the dialogue of this port stops", hex_bytes(&request)));
         }
@@ -180,7 +275,12 @@ fn local(port: &Probed) -> Value {
 fn port_of(port: &Probed, asked: &[Vec<u8>]) -> Value {
     let replies = &port.replies;
     let skipped = replies.len().saturating_sub(REPLIES_SENT);
-    let hex = replies.iter().enumerate().filter(|(at, _)| *at == 0 || *at > skipped).map(|(_, r)| hex_bytes(r)).collect();
+    let hex = replies
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| *at == 0 || *at > skipped)
+        .map(|(_, r)| hex_bytes(r))
+        .collect();
     let mut out = crate::mcp::detect_port(port.label(), hex, port.usb);
     out["asked_hex"] = json!(asked.iter().map(|r| hex_bytes(r)).collect::<Vec<_>>());
     out
@@ -191,11 +291,23 @@ fn port_of(port: &Probed, asked: &[Vec<u8>]) -> Value {
 pub(crate) fn keep_sheets(cache: Option<&Path>, answer: &mut Value) -> Vec<String> {
     let mut notes = Vec::new();
     for list in ["devices", "candidates"] {
-        for device in answer.get_mut(list).and_then(Value::as_array_mut).into_iter().flatten() {
-            let Some(sheet) = device.as_object_mut().and_then(|o| o.remove("sheet")) else { continue };
-            let (Some(cache), Some(id)) = (cache, device["id"].as_str()) else { continue };
+        for device in answer
+            .get_mut(list)
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            let Some(sheet) = device.as_object_mut().and_then(|o| o.remove("sheet")) else {
+                continue;
+            };
+            let (Some(cache), Some(id)) = (cache, device["id"].as_str()) else {
+                continue;
+            };
             if let Err(e) = keep_sheet(cache, id, &sheet) {
-                notes.push(format!("{id}: its sheet is not kept on this machine: {}", crate::mcp::one_line(&e)));
+                notes.push(format!(
+                    "{id}: its sheet is not kept on this machine: {}",
+                    crate::mcp::one_line(&e)
+                ));
             }
         }
     }

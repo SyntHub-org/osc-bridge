@@ -33,6 +33,7 @@ fn unit() -> Unit {
         out_indexes: vec![0],
         usb: None,
         client_kind: ClientKind::Unknown,
+        system_port: false,
     }
 }
 
