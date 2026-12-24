@@ -1,6 +1,7 @@
 {
   "hello": { "type": "hello", "code": "ABC-123", "user": "u_42" },
   "ports": { "type": "ports", "outputs": ["Out A", "Out B"], "inputs": ["In A"] },
+  "ports_ready": { "type": "ports", "outputs": ["Out A", "Out B"], "inputs": ["In A"], "ready": 7 },
   "share": { "type": "share", "enabled": true },
   "midi_out": { "type": "midi_out", "port": "Out A", "data": [176, 74, 64] },
   "midi_in": { "type": "midi_in", "port": "In A", "data": [144, 60, 100] },
@@ -15,5 +16,8 @@
   },
   "confirm_reply": { "type": "confirm_reply", "id": "c1", "accepted": true },
   "confirm_cancel": { "type": "confirm_cancel", "id": "c1" },
-  "paired": { "type": "paired" }
+  "paired": { "type": "paired" },
+  "listen_open": { "type": "listen", "open": true, "id": 7 },
+  "listen_closed": { "type": "listen", "open": false },
+  "error": { "type": "error", "error": "unknown session" }
 }

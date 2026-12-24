@@ -22,23 +22,25 @@
 //! `examples/test_synth` driver (`TestSynth`), so everything can be tried
 //! without hardware.
 
-use anyhow::{anyhow, Context, Result};
-use std::io::BufRead;
-use crossbeam_channel::{unbounded, Sender};
-use serde_json::Value;
-use midir::{Ignore, MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
-use crate::synthub::relay_protocol::{
-    confirm_reply_frame, midi_in_frame, needs_confirmation, parse_door_frame, ports_frame, share_frame, ServerFrame,
-};
 use crate::midi_port::{input_ports, output_ports, port_for, report_failed, survey, PortId};
+use crate::synthub::relay_protocol::{
+    confirm_reply_frame, midi_in_frame, needs_confirmation, parse_door_frame, ports_frame,
+    ready_frame, share_frame, ServerFrame,
+};
+use anyhow::{anyhow, Context, Result};
+use crossbeam_channel::{unbounded, Sender};
+use midir::{Ignore, MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
+use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::BufRead;
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message, WebSocket};
 
-pub const DEFAULT_RELAY: &str = concat!("wss://", crate::synthub::online::service_host!(), "/relay");
+pub const DEFAULT_RELAY: &str =
+    concat!("wss://", crate::synthub::online::service_host!(), "/relay");
 const RESCAN: Duration = Duration::from_secs(3);
 const READ_TIMEOUT: Duration = Duration::from_millis(5);
 
@@ -66,7 +68,10 @@ pub(crate) fn ports_changed(old: &[PortId], new: &[PortId]) -> bool {
 fn port_names() -> Result<(Vec<String>, Vec<String>)> {
     let out = MidiOutput::new(CLIENT)?;
     let inp = MidiInput::new(CLIENT)?;
-    Ok((output_ports(&out).into_iter().map(|(n, _)| n).collect(), input_ports(&inp).into_iter().map(|(n, _)| n).collect()))
+    Ok((
+        output_ports(&out).into_iter().map(|(n, _)| n).collect(),
+        input_ports(&inp).into_iter().map(|(n, _)| n).collect(),
+    ))
 }
 
 /// Keep of `listed` the names that are there as many times as in `seen`.
@@ -78,12 +83,22 @@ fn retain_seen<P>(listed: &mut Vec<(String, P)>, seen: &[String]) {
 
 /// Open the ports the door may listen to: with a `private` list, recognise them first and keep
 /// from the service those the list covers or that cannot be told apart from them.
-fn open_recognised(private: &[String], test_synth: bool, door: &mut Door, incoming: &Sender<(String, Vec<u8>)>) -> Result<Ports> {
+fn open_recognised(
+    private: &[String],
+    test_synth: bool,
+    door: &mut Door,
+    incoming: &Sender<(String, Vec<u8>)>,
+) -> Result<Ports> {
     if private.is_empty() {
         return open_ports(incoming, None);
     }
     let drivers = crate::synthub::online::cache_dir();
-    let found = private::recognise_ports(private, drivers.as_deref(), test_synth, &crate::midi_port::open_hardware)?;
+    let found = private::recognise_ports(
+        private,
+        drivers.as_deref(),
+        test_synth,
+        &crate::midi_port::open_hardware,
+    )?;
     for line in &found.kept.notices {
         println!("{line}");
     }
@@ -95,7 +110,10 @@ fn open_recognised(private: &[String], test_synth: bool, door: &mut Door, incomi
 /// Each input forwards what it receives to `incoming`. With `seen`, the names of the outputs and
 /// of the inputs recognised, only those are opened: a name the system now lists another number of
 /// times is left for the next recognition.
-fn open_ports(incoming: &Sender<(String, Vec<u8>)>, seen: Option<&(Vec<String>, Vec<String>)>) -> Result<Ports> {
+fn open_ports(
+    incoming: &Sender<(String, Vec<u8>)>,
+    seen: Option<&(Vec<String>, Vec<String>)>,
+) -> Result<Ports> {
     let mut ports = Ports::default();
     let probe_out = MidiOutput::new(CLIENT)?;
     let mut outs = output_ports(&probe_out);
@@ -106,13 +124,19 @@ fn open_ports(incoming: &Sender<(String, Vec<u8>)>, seen: Option<&(Vec<String>, 
     let opened = RefCell::new(Vec::new());
     let states = survey(&out_names, &[], &|id| {
         let port = port_for(&outs, id).ok_or("the port is gone")?;
-        let conn = MidiOutput::new(CLIENT).map_err(|e| e.to_string())?.connect(port, CLIENT).map_err(|e| e.to_string())?;
+        let conn = MidiOutput::new(CLIENT)
+            .map_err(|e| e.to_string())?
+            .connect(port, CLIENT)
+            .map_err(|e| e.to_string())?;
         opened.borrow_mut().push((id.name.clone(), conn));
         Ok(())
     });
     report_failed("output", &states);
     for (name, conn) in opened.into_inner() {
-        if !ports.outputs.contains_key(&name) { ports.outputs.insert(name.clone(), conn); ports.names.0.push(name); }
+        if !ports.outputs.contains_key(&name) {
+            ports.outputs.insert(name.clone(), conn);
+            ports.names.0.push(name);
+        }
     }
     ports.ids.0 = states.into_iter().map(|(id, _)| id).collect();
     let probe_in = MidiInput::new(CLIENT)?;
@@ -127,15 +151,25 @@ fn open_ports(incoming: &Sender<(String, Vec<u8>)>, seen: Option<&(Vec<String>, 
         let mut inp = MidiInput::new(CLIENT).map_err(|e| e.to_string())?;
         inp.ignore(Ignore::None);
         let (tx, label) = (incoming.clone(), id.name.clone());
-        let conn = inp.connect(port, CLIENT, move |_, msg, _| {
-            if msg.first() != Some(&0xF8) && msg.first() != Some(&0xFE) {
-                let _ = tx.send((label.clone(), msg.to_vec()));
-            }
-        }, ()).map_err(|e| e.to_string())?;
+        let conn = inp
+            .connect(
+                port,
+                CLIENT,
+                move |_, msg, _| {
+                    if msg.first() != Some(&0xF8) && msg.first() != Some(&0xFE) {
+                        let _ = tx.send((label.clone(), msg.to_vec()));
+                    }
+                },
+                (),
+            )
+            .map_err(|e| e.to_string())?;
         opened_in.borrow_mut().push((id.name.clone(), conn));
         Ok(())
     });
-    for (name, conn) in opened_in.into_inner() { ports.inputs.push(conn); ports.names.1.push(name); }
+    for (name, conn) in opened_in.into_inner() {
+        ports.inputs.push(conn);
+        ports.names.1.push(name);
+    }
     report_failed("input", &states);
     ports.ids.1 = states.into_iter().map(|(id, _)| id).collect();
     Ok(ports)
@@ -161,12 +195,16 @@ pub struct TestSynth {
 
 impl Default for TestSynth {
     fn default() -> Self {
-        Self { sound: [64, 0, 0, 40, 0] }
+        Self {
+            sound: [64, 0, 0, 40, 0],
+        }
     }
 }
 
 impl TestSynth {
-    pub const IDENTITY_REPLY: [u8; 15] = [0xF0, 0x7E, 0x00, 0x06, 0x02, 0x7D, 0x01, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0xF7];
+    pub const IDENTITY_REPLY: [u8; 15] = [
+        0xF0, 0x7E, 0x00, 0x06, 0x02, 0x7D, 0x01, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0xF7,
+    ];
     pub const DUMP_REQUEST: [u8; 5] = [0xF0, 0x7D, 0x01, 0x10, 0xF7];
     /// The patch message's header; the five values and F7 follow.
     pub const PATCH: [u8; 4] = [0xF0, 0x7D, 0x01, 0x20];
@@ -176,8 +214,12 @@ impl TestSynth {
     /// What the synth sends in answer to `msg`.
     pub fn answer(&mut self, msg: &[u8]) -> Option<Vec<u8>> {
         match msg.first()? {
-            0xF0 if msg == crate::recognition::IDENTITY_REQUEST => Some(Self::IDENTITY_REPLY.to_vec()),
-            0xF0 if msg == Self::DUMP_REQUEST => Some([&Self::PATCH[..], &self.sound, &[0xF7]].concat()),
+            0xF0 if msg == crate::recognition::IDENTITY_REQUEST => {
+                Some(Self::IDENTITY_REPLY.to_vec())
+            }
+            0xF0 if msg == Self::DUMP_REQUEST => {
+                Some([&Self::PATCH[..], &self.sound, &[0xF7]].concat())
+            }
             0xF0 if msg.len() == 10 && msg.starts_with(&Self::PATCH) && msg[9] == 0xF7 => {
                 self.sound.copy_from_slice(&msg[4..9]);
                 None
@@ -195,12 +237,21 @@ impl TestSynth {
 }
 
 fn hex(data: &[u8]) -> String {
-    data.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ")
+    data.iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Play one message on `port`: a real output, or the test synth, whose
 /// answer goes back as if received.
-fn deliver(ports: &mut Ports, incoming: &Sender<(String, Vec<u8>)>, synth: &mut Option<TestSynth>, port: &str, data: &[u8]) {
+fn deliver(
+    ports: &mut Ports,
+    incoming: &Sender<(String, Vec<u8>)>,
+    synth: &mut Option<TestSynth>,
+    port: &str,
+    data: &[u8],
+) {
     if let Some(synth) = synth.as_mut().filter(|_| port == TEST_SYNTH_PORT) {
         println!("  -> {port}  {}", hex(data));
         if let Some(reply) = synth.answer(data) {
@@ -224,7 +275,9 @@ fn answers() -> crossbeam_channel::Receiver<Option<String>> {
 }
 
 /// `answers` read from `input`. A line that is not UTF-8 is no answer: it is passed over.
-fn answers_from(input: impl BufRead + Send + 'static) -> crossbeam_channel::Receiver<Option<String>> {
+fn answers_from(
+    input: impl BufRead + Send + 'static,
+) -> crossbeam_channel::Receiver<Option<String>> {
     let (tx, rx) = unbounded();
     std::thread::spawn(move || {
         for line in input.lines() {
@@ -233,7 +286,9 @@ fn answers_from(input: impl BufRead + Send + 'static) -> crossbeam_channel::Rece
                 Err(e) if e.kind() == std::io::ErrorKind::InvalidData => continue,
                 Err(_) => break,
             };
-            if tx.send(Some(line)).is_err() { return; }
+            if tx.send(Some(line)).is_err() {
+                return;
+            }
         }
         let _ = tx.send(None);
     });
@@ -243,12 +298,20 @@ fn answers_from(input: impl BufRead + Send + 'static) -> crossbeam_channel::Rece
 /// Whether `--private-port` keeps this port private: its name contains one of the fragments,
 /// case ignored. Read at the moment of each use, so a port plugged in later is private at once.
 fn is_private(name: &str, fragments: &[String]) -> bool {
-    fragments.iter().any(|f| name.to_lowercase().contains(&f.to_lowercase()))
+    fragments
+        .iter()
+        .any(|f| name.to_lowercase().contains(&f.to_lowercase()))
 }
 
 /// The private ones among these port names, for the person's terminal.
-fn private_port_names<'a>(names: impl Iterator<Item = &'a String>, fragments: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = names.filter(|n| is_private(n, fragments)).cloned().collect();
+fn private_port_names<'a>(
+    names: impl Iterator<Item = &'a String>,
+    fragments: &[String],
+) -> Vec<String> {
+    let mut out: Vec<String> = names
+        .filter(|n| is_private(n, fragments))
+        .cloned()
+        .collect();
     out.sort();
     out.dedup();
     out
@@ -271,12 +334,15 @@ pub fn run(server: &str, share: bool, test_synth: bool, private_ports: &[String]
     // One TLS crypto provider for the process (several may be compiled in).
     let _ = rustls::crypto::ring::default_provider().install_default();
     let file = crate::synthub::online::account_file();
-    let known = file.as_deref().and_then(crate::synthub::online::read_account);
+    let known = file
+        .as_deref()
+        .and_then(crate::synthub::online::read_account);
     let url = match &known {
         Some(id) => format!("{server}?user={id}"),
         None => server.to_string(),
     };
-    let (mut ws, _) = tungstenite::connect(url.as_str()).with_context(|| format!("connect to {server}"))?;
+    let (mut ws, _) =
+        tungstenite::connect(url.as_str()).with_context(|| format!("connect to {server}"))?;
     let hello = loop {
         match ws.read()? {
             Message::Text(t) => break parse_door_frame(&t),
@@ -286,11 +352,20 @@ pub fn run(server: &str, share: bool, test_synth: bool, private_ports: &[String]
     };
     let (code, user) = match hello {
         Some(ServerFrame::Error { error }) => return Err(anyhow!("relay: {error}")),
-        Some(ServerFrame::Hello { code, user }) if crate::synthub::online::is_user_id(&user) => (code, user),
-        _ => return Err(anyhow!("the relay's first message names no account: the door is not opened")),
+        Some(ServerFrame::Hello { code, user }) if crate::synthub::online::is_user_id(&user) => {
+            (code, user)
+        }
+        _ => {
+            return Err(anyhow!(
+                "the relay's first message names no account: the door is not opened"
+            ))
+        }
     };
     let (code, user) = (code.as_str(), user.as_str());
-    if let Some(replaced) = file.as_deref().and_then(|f| crate::synthub::online::keep_account(f, user)) {
+    if let Some(replaced) = file
+        .as_deref()
+        .and_then(|f| crate::synthub::online::keep_account(f, user))
+    {
         eprintln!("{replaced}");
     }
     println!("Relay code: {code}");
@@ -312,7 +387,9 @@ pub fn run(server: &str, share: bool, test_synth: bool, private_ports: &[String]
     let mut last_scan = Instant::now();
     macro_rules! wiring {
         ($effects:expr) => {
-            apply($effects, &mut door, &mut auto, &mut ws, &mut ports, &in_tx, &mut synth)?
+            apply(
+                $effects, &mut door, &mut auto, &mut ws, &mut ports, &in_tx, &mut synth,
+            )?
         };
     }
     loop {
@@ -320,7 +397,9 @@ pub fn run(server: &str, share: bool, test_synth: bool, private_ports: &[String]
         if last_scan.elapsed() >= RESCAN && (private.is_empty() || !door.sending()) {
             last_scan = Instant::now();
             if let Ok((o, i)) = port_names() {
-                if ports_changed(&ports.ids.0, &PortId::list(&o)) || ports_changed(&ports.ids.1, &PortId::list(&i)) {
+                if ports_changed(&ports.ids.0, &PortId::list(&o))
+                    || ports_changed(&ports.ids.1, &PortId::list(&i))
+                {
                     drop(ports);
                     // What the closed ports left unread is dropped: their devices are to be recognised again.
                     if !private.is_empty() {
@@ -338,7 +417,11 @@ pub fn run(server: &str, share: bool, test_synth: bool, private_ports: &[String]
                 outs.push(TEST_SYNTH_PORT.into());
                 ins.push(TEST_SYNTH_PORT.into());
             }
-            println!("Devices: outputs [{}], inputs [{}]", outs.join(", "), ins.join(", "));
+            println!(
+                "Devices: outputs [{}], inputs [{}]",
+                outs.join(", "),
+                ins.join(", ")
+            );
             let mut hidden = private_port_names(outs.iter().chain(&ins), private_ports);
             hidden.extend(outs.iter().chain(&ins).filter(|n| door.private(n)).cloned());
             hidden.sort();
@@ -352,8 +435,12 @@ pub fn run(server: &str, share: bool, test_synth: bool, private_ports: &[String]
         }
         while let Ok(line) = typed.try_recv() {
             let word = line.as_deref().map(|l| l.trim().to_lowercase());
-            if word.is_none() { auto.nobody = true; }
-            if !door.asked() { continue; }
+            if word.is_none() {
+                auto.nobody = true;
+            }
+            if !door.asked() {
+                continue;
+            }
             let accepted = matches!(word.as_deref(), Some("y" | "yes" | "a" | "always"));
             auto.always |= matches!(word.as_deref(), Some("a" | "always"));
             let effects = door.on_answer(accepted, Instant::now());
@@ -371,9 +458,13 @@ pub fn run(server: &str, share: bool, test_synth: bool, private_ports: &[String]
         }
         match ws.read() {
             Ok(Message::Text(t)) => {
-                let Some(frame) = parse_door_frame(&t) else { continue };
+                let Some(frame) = parse_door_frame(&t) else {
+                    continue;
+                };
                 match frame {
-                    ServerFrame::Paired => println!("An agent is connected. Only it can use this code; restart for a new one."),
+                    ServerFrame::Paired => println!(
+                        "An agent is connected. Only it can use this code; restart for a new one."
+                    ),
                     ServerFrame::Error { error } => println!("relay error: {error}"),
                     ServerFrame::Hello { .. } => {}
                     frame => {
@@ -382,10 +473,16 @@ pub fn run(server: &str, share: bool, test_synth: bool, private_ports: &[String]
                     }
                 }
             }
-            Ok(Message::Close(_)) => { println!("The relay closed the session."); return Ok(()); }
+            Ok(Message::Close(_)) => {
+                println!("The relay closed the session.");
+                return Ok(());
+            }
             Ok(_) => {}
             Err(tungstenite::Error::Io(e))
-                if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) => {}
             Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => {
                 println!("The relay closed the session.");
                 return Ok(());
@@ -400,10 +497,18 @@ pub fn run(server: &str, share: bool, test_synth: bool, private_ports: &[String]
 enum Effect {
     /// Play `data` on the output `port`.
     Send { port: String, data: Vec<u8> },
+    /// Answer the service's `listen` with this frame.
+    Ready { frame: Value },
     /// Tell the service the person's answer to request `id`.
     Reply { id: Value, accepted: bool },
     /// Ask the person whether request `id` may send its `messages` (`bytes` in all) to `port`.
-    Ask { id: Value, port: String, messages: usize, bytes: u64, why: Option<String> },
+    Ask {
+        id: Value,
+        port: String,
+        messages: usize,
+        bytes: u64,
+        why: Option<String>,
+    },
     /// The agent withdrew the request being asked.
     Withdrawn,
     /// A message that needs the person's consent arrived as an ordinary one: nothing is sent.
@@ -434,6 +539,8 @@ struct Door {
     kept: Vec<String>,
     /// The outputs of the last `ports` frame.
     outputs: Vec<String>,
+    /// The inputs of the last `ports` frame.
+    inputs: Vec<String>,
     waiting: VecDeque<ServerFrame>,
     asked: bool,
     batch: Option<Batch>,
@@ -441,7 +548,16 @@ struct Door {
 
 impl Door {
     fn new(share: bool, private_ports: &[String]) -> Self {
-        Self { share, private_ports: private_ports.to_vec(), kept: Vec::new(), outputs: Vec::new(), waiting: VecDeque::new(), asked: false, batch: None }
+        Self {
+            share,
+            private_ports: private_ports.to_vec(),
+            kept: Vec::new(),
+            outputs: Vec::new(),
+            inputs: Vec::new(),
+            waiting: VecDeque::new(),
+            asked: false,
+            batch: None,
+        }
     }
 
     /// The ports the last recognition keeps private, whole names, beside `--private-port`.
@@ -467,6 +583,7 @@ impl Door {
         let (outputs, inputs) = (shared(outputs), shared(inputs));
         let frames = vec![ports_frame(&outputs, &inputs), share_frame(self.share)];
         self.outputs = outputs;
+        self.inputs = inputs;
         frames
     }
 
@@ -482,18 +599,34 @@ impl Door {
 
     fn on_frame(&mut self, frame: ServerFrame, _now: Instant) -> Vec<Effect> {
         match frame {
-            ServerFrame::MidiOut { port, data } if !self.outputs.contains(&port) => vec![Effect::NoOutput { port, data }],
-            ServerFrame::Confirm { id, port, .. } if !self.outputs.contains(&port) => {
-                vec![Effect::Reply { id, accepted: false }]
+            ServerFrame::Listen { opened: Some(id) } => {
+                vec![Effect::Ready {
+                    frame: ready_frame(&self.outputs, &self.inputs, id),
+                }]
             }
-            ServerFrame::MidiOut { port, data } if needs_confirmation(&data) => vec![Effect::Unconfirmed { port, data }],
+            ServerFrame::MidiOut { port, data } if !self.outputs.contains(&port) => {
+                vec![Effect::NoOutput { port, data }]
+            }
+            ServerFrame::Confirm { id, port, .. } if !self.outputs.contains(&port) => {
+                vec![Effect::Reply {
+                    id,
+                    accepted: false,
+                }]
+            }
+            ServerFrame::MidiOut { port, data } if needs_confirmation(&data) => {
+                vec![Effect::Unconfirmed { port, data }]
+            }
             ServerFrame::MidiOut { port, data } => vec![Effect::Send { port, data }],
             ServerFrame::Confirm { .. } => {
                 self.waiting.push_back(frame);
                 self.advance()
             }
             ServerFrame::ConfirmCancel { id } => {
-                let Some(i) = self.waiting.iter().position(|r| matches!(r, ServerFrame::Confirm { id: i, .. } if *i == id)) else {
+                let Some(i) = self
+                    .waiting
+                    .iter()
+                    .position(|r| matches!(r, ServerFrame::Confirm { id: i, .. } if *i == id))
+                else {
                     return Vec::new();
                 };
                 self.waiting.remove(i);
@@ -511,16 +644,36 @@ impl Door {
 
     /// The person's answer to the request asked.
     fn on_answer(&mut self, accepted: bool, now: Instant) -> Vec<Effect> {
-        if !self.asked { return Vec::new(); }
+        if !self.asked {
+            return Vec::new();
+        }
         self.asked = false;
-        let Some(ServerFrame::Confirm { id, port, messages, gap_ms, .. }) = self.waiting.pop_front() else { return Vec::new() };
+        let Some(ServerFrame::Confirm {
+            id,
+            port,
+            messages,
+            gap_ms,
+            ..
+        }) = self.waiting.pop_front()
+        else {
+            return Vec::new();
+        };
         let mut out = Vec::new();
         // A port that has become private since the question takes nothing.
         if accepted && self.outputs.contains(&port) {
-            self.batch = Some(Batch { id, port, messages: messages.into(), gap: Duration::from_millis(gap_ms.min(2000)), next_at: now });
+            self.batch = Some(Batch {
+                id,
+                port,
+                messages: messages.into(),
+                gap: Duration::from_millis(gap_ms.min(2000)),
+                next_at: now,
+            });
             out.extend(self.tick(now));
         } else {
-            out.push(Effect::Reply { id, accepted: false });
+            out.push(Effect::Reply {
+                id,
+                accepted: false,
+            });
             out.extend(self.advance());
         }
         out
@@ -531,13 +684,23 @@ impl Door {
     fn tick(&mut self, now: Instant) -> Vec<Effect> {
         let mut out = Vec::new();
         while let Some(b) = self.batch.as_mut() {
-            if b.next_at > now { break; }
-            let Some(data) = b.messages.pop_front() else { break };
-            out.push(Effect::Send { port: b.port.clone(), data });
+            if b.next_at > now {
+                break;
+            }
+            let Some(data) = b.messages.pop_front() else {
+                break;
+            };
+            out.push(Effect::Send {
+                port: b.port.clone(),
+                data,
+            });
             b.next_at = now + b.gap;
             if b.messages.is_empty() {
                 let done = self.batch.take().expect("batch");
-                out.push(Effect::Reply { id: done.id, accepted: true });
+                out.push(Effect::Reply {
+                    id: done.id,
+                    accepted: true,
+                });
             }
         }
         out.extend(self.advance());
@@ -548,14 +711,33 @@ impl Door {
     /// whose port the last announcement no longer lists is refused, not asked.
     fn advance(&mut self) -> Vec<Effect> {
         let mut out = Vec::new();
-        if self.asked || self.batch.is_some() { return out; }
-        while let Some(ServerFrame::Confirm { id, port, messages, bytes, why, .. }) = self.waiting.front() {
+        if self.asked || self.batch.is_some() {
+            return out;
+        }
+        while let Some(ServerFrame::Confirm {
+            id,
+            port,
+            messages,
+            bytes,
+            why,
+            ..
+        }) = self.waiting.front()
+        {
             if self.outputs.contains(port) {
                 self.asked = true;
-                out.push(Effect::Ask { id: id.clone(), port: port.clone(), messages: messages.len(), bytes: *bytes, why: why.clone() });
+                out.push(Effect::Ask {
+                    id: id.clone(),
+                    port: port.clone(),
+                    messages: messages.len(),
+                    bytes: *bytes,
+                    why: why.clone(),
+                });
                 break;
             }
-            out.push(Effect::Reply { id: id.clone(), accepted: false });
+            out.push(Effect::Reply {
+                id: id.clone(),
+                accepted: false,
+            });
             self.waiting.pop_front();
         }
         out
@@ -571,22 +753,46 @@ struct Auto {
 
 /// Wire the effects of the door: ports, service and terminal. An answer given for the run
 /// answers an `Ask` at once, its effects following.
-fn apply(effects: Vec<Effect>, door: &mut Door, auto: &mut Auto, ws: &mut WebSocket<MaybeTlsStream<TcpStream>>,
-         ports: &mut Ports, incoming: &Sender<(String, Vec<u8>)>, synth: &mut Option<TestSynth>) -> Result<()> {
+fn apply(
+    effects: Vec<Effect>,
+    door: &mut Door,
+    auto: &mut Auto,
+    ws: &mut WebSocket<MaybeTlsStream<TcpStream>>,
+    ports: &mut Ports,
+    incoming: &Sender<(String, Vec<u8>)>,
+    synth: &mut Option<TestSynth>,
+) -> Result<()> {
     let mut todo: VecDeque<Effect> = effects.into();
     while let Some(effect) = todo.pop_front() {
         match effect {
             Effect::Send { port, data } => deliver(ports, incoming, synth, &port, &data),
+            Effect::Ready { frame } => ws.send(Message::Text(frame.to_string().into()))?,
             Effect::Reply { id, accepted } => {
-                if !accepted { println!("  x  refused: nothing sent"); }
-                ws.send(Message::Text(confirm_reply_frame(&id, accepted).to_string().into()))?;
+                if !accepted {
+                    println!("  x  refused: nothing sent");
+                }
+                ws.send(Message::Text(
+                    confirm_reply_frame(&id, accepted).to_string().into(),
+                ))?;
             }
             Effect::Withdrawn => println!("  (the agent withdrew its request)"),
-            Effect::Unconfirmed { port, data } => println!("  x  {port}  {}  (not confirmed)", hex(&data)),
-            Effect::NoOutput { port, data } => println!("  x  {port} (no such output)  {}", hex(&data)),
-            Effect::Ask { port, messages, bytes, why, .. } => {
+            Effect::Unconfirmed { port, data } => {
+                println!("  x  {port}  {}  (not confirmed)", hex(&data))
+            }
+            Effect::NoOutput { port, data } => {
+                println!("  x  {port} (no such output)  {}", hex(&data))
+            }
+            Effect::Ask {
+                port,
+                messages,
+                bytes,
+                why,
+                ..
+            } => {
                 if auto.always || auto.nobody {
-                    if auto.nobody && !auto.always { println!("  x  refused (no terminal to ask)"); }
+                    if auto.nobody && !auto.always {
+                        println!("  x  refused (no terminal to ask)");
+                    }
                     todo.extend(door.on_answer(auto.always, Instant::now()));
                     continue;
                 }
@@ -595,7 +801,9 @@ fn apply(effects: Vec<Effect>, door: &mut Door, auto: &mut Auto, ws: &mut WebSoc
                 match why {
                     Some(why) => {
                         println!("Your agent wants to {why}: {messages} SysEx message(s) ({bytes} bytes) to {port}.");
-                        println!("Accept only if you expect it: this program cannot check what they do.");
+                        println!(
+                            "Accept only if you expect it: this program cannot check what they do."
+                        );
                     }
                     None => {
                         println!("Your agent wants to send {messages} SysEx message(s) ({bytes} bytes) to {port}.");
