@@ -15,11 +15,11 @@
     "ci:preparer": "bash scripts/ci_preparer.sh"
   },
   "devDependencies": {
-    "@roomi-fields/grillhouse": "^0.57.0",
+    "@roomi-fields/grillhouse": "^0.58.0",
     "turbo": "2.11.8"
   },
   "grillhouse": {
-    "version": "0.57.0",
+    "version": "0.58.0",
     "flux": {
       ".github/workflows/cla.yml": [],
       ".github/workflows/version-mirrors.yml": [],
@@ -29,7 +29,7 @@
         "synth-core"
       ]
     },
-    "outil": "0.57.0"
+    "outil": "0.58.0"
   },
   "packageManager": "npm@11.20.0",
   "workspaces": [
