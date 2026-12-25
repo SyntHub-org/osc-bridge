@@ -130,7 +130,7 @@ fn controls(dev: &osd::Device) -> Vec<Control> {
                 step_count: e.step_count,
                 priority: e.priority.unwrap_or(u8::MAX),
                 sysex: true,
-                read_way: crate::device::sendable_way(&e.ways, &["sysex"])
+                read_way: crate::device::sendable_way(&e.ways, &["sysex"], None)
                     .ok()
                     .map(|way| ReadWay {
                         entry: e.clone(),

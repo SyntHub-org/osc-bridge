@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use crate::args;
 use crate::device::{
     address_text, attached_docs, emitted, full_osc_path, osc_arg_played, prefixed, sendable_way,
-    sent_message, under_prefix,
+    sent_message, under_prefix, Carried,
 };
 use crate::frame::{self, Bindings, Value};
 use crate::midi_codec;
@@ -1803,20 +1803,32 @@ fn handle_message(
     if let Some((entry, default_ch)) = cc_params.get(&msg.addr) {
         let sent = || -> Result<Vec<Vec<u8>>, String> {
             let v = msg.args.first().ok_or("this address needs a value")?;
-            let way = sendable_way(&entry.ways, &CONTROL_KINDS).map_err(|e| e.to_string())?;
-            let scale = match entry.reference_scale() {
-                Some(scale) => scale,
-                // `osd` says why the scale is unknown.
-                None => {
-                    return Err(entry
-                        .in_way(0, way)
-                        .err()
-                        .map_or_else(|| "no known scale".into(), |e| e.to_string()))
-                }
+            // The value in the reference scale, read once: a transform runs once.
+            let mut referenced = None;
+            let mut on = |way: &Way| -> Result<i64, String> {
+                let val = match referenced {
+                    Some(val) => val,
+                    None => {
+                        let Some(scale) = entry.reference_scale() else {
+                            // `osd` says why the scale is unknown.
+                            return Err(entry
+                                .in_way(0, way)
+                                .err()
+                                .map_or_else(|| "no known scale".into(), |e| e.to_string()));
+                        };
+                        let transform = entry.transform.as_ref();
+                        *referenced
+                            .insert(entry_value(scripts, transform, v, scale, &msg.addr, ans)?)
+                    }
+                };
+                entry.in_way(val, way).map_err(|e| e.to_string())
             };
-            let val = entry_value(scripts, entry.transform.as_ref(), v, scale, &msg.addr, ans)?;
-            let carried = entry.in_way(val, way).map_err(|e| e.to_string())?;
-            control_messages(way, *default_ch, carried, &msg.args)
+            let value = Carried {
+                received: osc_to_string(v),
+                on: &mut on,
+            };
+            let way = sendable_way(&entry.ways, &CONTROL_KINDS, Some(value))?;
+            control_messages(way, *default_ch, on(way)?, &msg.args)
         };
         match sent() {
             Ok(frames) => {
@@ -1835,7 +1847,7 @@ fn handle_message(
             return ans.fault(&msg.addr, "this address needs a value");
         };
         let Some(pt) = &dev.params else { return };
-        let way = match sendable_way(&entry.ways, &["sysex"]) {
+        let way = match sendable_way(&entry.ways, &["sysex"], None) {
             Ok(way) => way,
             Err(e) => return ans.fault(&msg.addr, e),
         };

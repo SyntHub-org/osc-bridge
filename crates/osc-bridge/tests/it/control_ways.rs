@@ -1,8 +1,9 @@
 //! A control of a 0.7 driver reaches its messages by ways: the engine sends the value by the
 //! first way written that it can send (a CC, an NRPN, an RPN, or the SysEx of a parameter),
-//! whose `recognize` is not `none` and which holds in every context (no `in`, no `slice`); the
-//! value, refused outside the reference scale of the control, is scaled to the way. Without such a
-//! way nothing is sent and the sender gets `/bridge/fault <address> <reason>`. No socket, no
+//! whose `recognize` is not `none`, which holds in every context (no `in`) and whose `slice`, if it
+//! has one, holds the value the way would carry, bounds included; the value, refused outside the
+//! reference scale of the control, is scaled to the way, a `slice` changing no scale. Without such
+//! a way nothing is sent and the sender gets `/bridge/fault <address> <reason>`. No socket, no
 //! MIDI port.
 
 use osc_bridge::programs::Paced;
@@ -151,11 +152,11 @@ fn a_way_the_device_does_not_recognise_is_passed_over_whatever_it_transmits() {
 }
 
 #[test]
-fn a_way_that_holds_in_a_context_or_a_slice_is_passed_over() {
+fn a_way_that_holds_in_a_context_or_in_a_slice_without_the_value_is_passed_over() {
     let mut in_mode = cc(json!([11]));
     in_mode["in"] = json!({ "mode": "single" });
     let mut sliced = cc(json!([12]));
-    sliced["slice"] = json!([0, 63]);
+    sliced["slice"] = json!([64, 127]);
     let d = controls(json!([{ "osc": "/a", "ways": [in_mode, sliced, cc(json!([20]))] }]));
     assert_eq!(sent(&d, "/box/a", &[5]), [vec![0xB0, 20, 5]]);
 }
@@ -248,13 +249,165 @@ fn a_control_whose_ways_hold_only_in_a_context_or_a_slice_names_them_in_its_faul
     let mut in_mode = cc(json!([11]));
     in_mode["in"] = json!({ "mode": "single" });
     let mut sliced = cc(json!([12]));
-    sliced["slice"] = json!([0, 63]);
+    sliced["slice"] = json!([64, 127]);
     let d = controls(
         json!([{ "osc": "/in", "ways": [in_mode] }, { "osc": "/slice", "ways": [sliced] }]),
     );
     let reason = refused(&d, "/box/in", &[5]);
     assert!(reason.contains("`in`"), "{reason}");
     let reason = refused(&d, "/box/slice", &[5]);
+    assert!(reason.contains("slice"), "{reason}");
+}
+
+// ---- a way that holds for a slice of its values ------------------------------
+
+/// An NRPN way 0/`lsb` of 7 bits over `range`, that holds for `slice`.
+fn sliced_nrpn(lsb: u8, range: [i64; 2], slice: [i64; 2]) -> Value {
+    with(nrpn(0, lsb, 7, range), "slice", json!(slice))
+}
+
+/// The whole numbers a reason writes.
+fn numbers(reason: &str) -> Vec<i64> {
+    reason
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|n| n.parse().ok())
+        .collect()
+}
+
+fn assert_gives(reason: &str, expected: &[i64]) {
+    let given = numbers(reason);
+    for n in expected {
+        assert!(given.contains(n), "{n} is not given: {reason}");
+    }
+}
+
+#[test]
+fn a_way_whose_slice_holds_the_value_sends_its_message_and_nothing_else() {
+    let d = controls(json!([{ "osc": "/a", "ways": [sliced_nrpn(122, [12, 13], [12, 13])] }]));
+    for value in [12u8, 13] {
+        assert_eq!(
+            sent(&d, "/box/a", &[i32::from(value), 3]),
+            [vec![0xB3, 99, 0], vec![0xB3, 98, 122], vec![0xB3, 6, value]],
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn a_value_outside_the_slice_sends_nothing_and_the_reason_gives_it_with_the_slice() {
+    let d = controls(json!([{ "osc": "/a", "ways": [sliced_nrpn(71, [0, 31], [0, 15])] }]));
+    let reason = refused(&d, "/box/a", &[20]);
+    assert!(reason.contains("slice"), "{reason}");
+    assert_gives(&reason, &[20, 0, 15, 71]);
+}
+
+#[test]
+fn the_bounds_of_a_slice_are_included() {
+    let d = controls(json!([{ "osc": "/a", "ways": [sliced_nrpn(71, [0, 63], [16, 31])] }]));
+    for value in [16u8, 31] {
+        assert_eq!(
+            sent(&d, "/box/a", &[i32::from(value)]),
+            entry(0, 71, value, None),
+            "{value}"
+        );
+    }
+    for value in [15, 32] {
+        let reason = refused(&d, "/box/a", &[value]);
+        assert_gives(&reason, &[i64::from(value), 16, 31]);
+    }
+}
+
+#[test]
+fn a_slice_is_judged_against_the_value_scaled_to_its_way_the_first_holding_way_being_sent() {
+    let d = controls(json!([{ "osc": "/a", "scale": [0, 31], "ways": [
+        sliced_nrpn(1, [0, 31], [0, 15]),
+        sliced_nrpn(2, [0, 62], [32, 62]) ] }]));
+    for (value, lsb, carried) in [
+        (5, 1, 5),
+        (15, 1, 15),
+        (16, 2, 32),
+        (20, 2, 40),
+        (31, 2, 62),
+    ] {
+        assert_eq!(
+            sent(&d, "/box/a", &[value]),
+            entry(0, lsb, carried, None),
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn a_way_without_a_slice_holds_for_every_value_and_the_first_written_goes_first() {
+    let d = controls(json!([
+        { "osc": "/sliced_first", "ways": [sliced_nrpn(1, [0, 31], [0, 15]), nrpn(0, 2, 7, [0, 31])] },
+        { "osc": "/whole_first", "ways": [nrpn(0, 3, 7, [0, 31]), sliced_nrpn(4, [0, 31], [0, 15])] }
+    ]));
+    assert_eq!(sent(&d, "/box/sliced_first", &[5]), entry(0, 1, 5, None));
+    assert_eq!(sent(&d, "/box/sliced_first", &[20]), entry(0, 2, 20, None));
+    assert_eq!(sent(&d, "/box/whole_first", &[5]), entry(0, 3, 5, None));
+}
+
+#[test]
+fn a_slice_is_judged_against_the_result_of_the_transform() {
+    let d = loaded(json!({
+        "$schema": "https://w3id.org/osd/0.7/device.schema.json",
+        "device": { "name": "Box", "vendor": "Acme", "osc_prefix": "/box" },
+        "capabilities": ["lua"],
+        "cc_params": { "channel": 0, "entries": [
+            { "osc": "/a", "scale": [0, 62], "transform": "return value * 2",
+              "ways": [sliced_nrpn(71, [0, 62], [32, 62])] }
+        ] }
+    }));
+    assert_eq!(sent(&d, "/box/a", &[20]), entry(0, 71, 40, None));
+    let reason = refused(&d, "/box/a", &[13]);
+    assert_gives(&reason, &[13, 26, 32, 62, 71]);
+}
+
+#[test]
+fn a_slice_is_judged_against_the_pitch_bend_the_value_is_converted_to() {
+    let bend = with(p_bend(), "slice", json!([640, 650]));
+    let d = one(Some([0, 127]), json!([bend]));
+    assert_eq!(sent(&d, "/box/a", &[5]), [vec![0xE0, 5, 5]]);
+    refused(&d, "/box/a", &[6]);
+}
+
+#[test]
+fn the_reason_of_a_value_no_slice_holds_names_each_way_with_what_it_would_carry() {
+    let d = controls(json!([{ "osc": "/a", "scale": [0, 31], "ways": [
+        sliced_nrpn(71, [0, 31], [0, 15]),
+        sliced_nrpn(93, [0, 62], [50, 62]) ] }]));
+    let reason = refused(&d, "/box/a", &[20]);
+    assert!(reason.contains("slice"), "{reason}");
+    assert_gives(&reason, &[20, 71, 0, 15, 93, 40, 50, 62]);
+}
+
+#[test]
+fn two_controls_sharing_a_number_in_disjoint_slices_are_each_played_by_their_address() {
+    let d = controls(json!([
+        { "osc": "/low", "ways": [sliced_nrpn(122, [0, 15], [0, 15])] },
+        { "osc": "/high", "ways": [sliced_nrpn(122, [16, 31], [16, 31])] }
+    ]));
+    assert_eq!(sent(&d, "/box/low", &[9]), entry(0, 122, 9, None));
+    assert_eq!(sent(&d, "/box/high", &[25]), entry(0, 122, 25, None));
+    refused(&d, "/box/low", &[25]);
+    refused(&d, "/box/high", &[9]);
+}
+
+#[test]
+fn a_way_bound_to_a_context_is_not_sent_even_when_its_slice_holds_the_value() {
+    let mut both = sliced_nrpn(1, [0, 127], [0, 63]);
+    both["in"] = json!({ "mode": "single" });
+    let mut in_mode = cc(json!([11]));
+    in_mode["in"] = json!({ "mode": "multi" });
+    let d = controls(json!([
+        { "osc": "/both", "ways": [both] },
+        { "osc": "/apart", "ways": [in_mode, sliced_nrpn(2, [0, 127], [0, 63])] }
+    ]));
+    let reason = refused(&d, "/box/both", &[5]);
+    assert!(reason.contains("`in`"), "{reason}");
+    let reason = refused(&d, "/box/apart", &[100]);
+    assert!(reason.contains("`in`"), "{reason}");
     assert!(reason.contains("slice"), "{reason}");
 }
 
@@ -401,7 +554,7 @@ fn a_pitch_bend_or_channel_pressure_way_deaf_or_bound_to_a_context_or_a_slice_is
         for (key, value) in [
             ("recognize", json!("none")),
             ("in", json!({ "mode": "single" })),
-            ("slice", json!([0, 63])),
+            ("slice", json!([1000, 2000])),
         ] {
             let passed = with(way.clone(), key, value);
             let d = one(Some([0, 127]), json!([passed, cc(json!([20]))]));

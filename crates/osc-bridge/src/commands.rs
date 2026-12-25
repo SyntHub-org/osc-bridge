@@ -133,7 +133,7 @@ pub fn inspect(path: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Result<
             let range = e
                 .reference_scale()
                 .map_or(String::new(), |[lo, hi]| format!("range=[{lo},{hi}]"));
-            match crate::device::sendable_way(&e.ways, &["sysex"]) {
+            match crate::device::sendable_way(&e.ways, &["sysex"], None) {
                 Ok(way) => {
                     let [pr, p, c, r] = crate::frame::sysex_numbers(way);
                     writeln!(

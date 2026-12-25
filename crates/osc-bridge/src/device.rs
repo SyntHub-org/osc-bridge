@@ -311,19 +311,56 @@ fn unknown_width(way: &Way) -> bool {
     way.value_bits == Some(ValueBits::Unknown)
 }
 
+/// The value a call asks for, as a way of `cc_params` would carry it: what a
+/// `slice` is judged against.
+pub(crate) struct Carried<'a> {
+    /// The value as received.
+    pub received: String,
+    /// The value in the scale of a way.
+    pub on: &'a mut dyn FnMut(&Way) -> Result<i64, String>,
+}
+
 /// The way the engine sends a control reached by `ways`: the first one written
 /// whose kind is among `kinds`, that the device recognises, that holds in every
-/// context, and whose width and byte order the engine can write. Without one, why.
-pub(crate) fn sendable_way<'a>(ways: &'a [Way], kinds: &[&str]) -> Result<&'a Way, String> {
+/// context, whose width and byte order the engine can write, and whose `slice`,
+/// if it has one, holds the value the way would carry. Without `value`, a way
+/// with a `slice` is not chosen. Without a way, why.
+pub(crate) fn sendable_way<'a>(
+    ways: &'a [Way],
+    kinds: &[&str],
+    mut value: Option<Carried>,
+) -> Result<&'a Way, String> {
     let candidates = || {
         ways.iter().filter(|w| {
             kinds.contains(&w.ctrl_type.as_str()) && w.recognize != Some(osd::Direction::None)
         })
     };
-    if let Some(way) = candidates().find(|w| {
-        w.held_in.is_none() && w.slice.is_none() && w.byte_order.is_none() && !unknown_width(w)
-    }) {
-        return Ok(way);
+    // Each way its `slice` sets aside, with what it would carry.
+    let mut outside = Vec::new();
+    for way in
+        candidates().filter(|w| w.held_in.is_none() && w.byte_order.is_none() && !unknown_width(w))
+    {
+        let Some([low, high]) = way.slice else {
+            return Ok(way);
+        };
+        let Some(value) = &mut value else {
+            continue;
+        };
+        let carried = (value.on)(way)?;
+        if (low..=high).contains(&carried) {
+            return Ok(way);
+        }
+        let numbers: Vec<String> = way
+            .ctrl_index
+            .iter()
+            .flatten()
+            .map(ToString::to_string)
+            .collect();
+        outside.push(format!(
+            "{} {} would carry {carried}, outside its slice {low} to {high}",
+            way.ctrl_type,
+            numbers.join(":")
+        ));
     }
     if ways.is_empty() {
         return Err("the driver does not give the message of this control yet (no way)".into());
@@ -338,10 +375,14 @@ pub(crate) fn sendable_way<'a>(ways: &'a [Way], kinds: &[&str]) -> Result<&'a Wa
     }
     let mut held = Vec::new();
     if candidates().any(|w| w.held_in.is_some()) {
-        held.push("in some contexts (`in`)");
+        held.push("the ways that hold only in some contexts (`in`) are not sent".to_string());
     }
-    if candidates().any(|w| w.slice.is_some()) {
-        held.push("for a slice of its values (`slice`)");
+    if let Some(value) = value.filter(|_| !outside.is_empty()) {
+        held.push(format!(
+            "no slice (`slice`) holds the value {} received: {}",
+            value.received,
+            outside.join("; ")
+        ));
     }
     if held.is_empty() {
         Err(format!(
@@ -349,10 +390,7 @@ pub(crate) fn sendable_way<'a>(ways: &'a [Way], kinds: &[&str]) -> Result<&'a Wa
             kinds.join(", ")
         ))
     } else {
-        Err(format!(
-            "the ways of this control hold only {}: none is sent",
-            held.join(" or ")
-        ))
+        Err(held.join("; "))
     }
 }
 
