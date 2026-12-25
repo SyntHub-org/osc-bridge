@@ -47,8 +47,19 @@ fn call(
     address: &str,
     args: &[i32],
 ) -> (Vec<Vec<u8>>, Vec<(String, String)>) {
+    call_prepared(device, address, args, |_| {})
+}
+
+/// The same call, on a dispatch state that `prepare` has changed first.
+pub(crate) fn call_prepared(
+    device: &osc_bridge::Device,
+    address: &str,
+    args: &[i32],
+    prepare: impl FnOnce(&mut DeviceDispatch),
+) -> (Vec<Vec<u8>>, Vec<(String, String)>) {
     let (tx, rx) = bounded::<Paced>(64);
-    let state = DeviceDispatch::build(device.clone(), tx);
+    let mut state = DeviceDispatch::build(device.clone(), tx);
+    prepare(&mut state);
     let faults: Arc<Mutex<Vec<(String, String)>>> = Default::default();
     let sink = faults.clone();
     let reply: ReplyTo = Arc::new(move |_, m| {
@@ -992,7 +1003,7 @@ fn parameter_map_get_of_a_sysex_number_reads_the_command_whose_id_is_that_number
         "script": format!("local ctx = ...\nctx.payload = {{240, parameterMap.get(1, PT_SYSEX, {number}), 247}}\nreturn ctx") })
     };
     let level = |name: &str, extra: Value, default: i64| {
-        let mut c = json!({ "osc": name, "frame": [], "args": [{ "name": "v", "type": "u7", "range": [0, 127], "default": default }] });
+        let mut c = json!({ "osc": name, "frame": [240, 125, 247], "args": [{ "name": "v", "type": "u7", "range": [0, 127], "default": default }] });
         for (k, v) in extra.as_object().unwrap() {
             c[k] = v.clone();
         }

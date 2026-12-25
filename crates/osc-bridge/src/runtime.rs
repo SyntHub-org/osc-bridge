@@ -740,11 +740,8 @@ fn maybe_run_cmd_script(
     };
     let osc = address_text(&cmd.osc);
     let Some(m) = cell.get() else {
-        ans.fault(
-            msg_addr,
-            "command script ignored: script engine unavailable",
-        );
-        return Some(frame);
+        ans.fault(msg_addr, "command not sent: script engine unavailable");
+        return None;
     };
     let ctx = ScriptContext {
         payload: frame,
@@ -1856,8 +1853,7 @@ fn handle_message(
             None => v.clone(),
         };
         match frame::bindings_for_param_set(pt, entry, way, &v) {
-            Ok(b) => match frame::build_frame(dev, pt.set_frame.as_deref().unwrap_or_default(), &b)
-            {
+            Ok(b) => match param_frame(dev, pt.set_frame.as_deref(), "set_frame", &b) {
                 Ok(frm) => enqueue(tx, frm, &msg.addr, ans),
                 Err(e) => ans.fault(&msg.addr, format!("build_frame: {}: {e}", dev.device.name)),
             },
@@ -1911,7 +1907,7 @@ fn handle_message(
                     Err(e) => return ans.fault(&msg.addr, e),
                 }
             }
-            match frame::build_frame(dev, pt.get_frame.as_deref().unwrap_or_default(), &b) {
+            match param_frame(dev, pt.get_frame.as_deref(), "get_frame", &b) {
                 Ok(frm) => {
                     note_read(send_osc, reply_to, from);
                     enqueue(tx, frm, &msg.addr, ans);
@@ -1928,12 +1924,38 @@ fn handle_message(
     ans.fault(&msg.addr, "unknown address");
 }
 
+/// The message of a parameter, from the frame `name` of `params`; an empty one
+/// gives none.
+fn param_frame(
+    dev: &Device,
+    tokens: Option<&[osd::FrameToken]>,
+    name: &str,
+    b: &Bindings,
+) -> Result<Vec<u8>> {
+    let Some(tokens) = tokens.filter(|t| !t.is_empty()) else {
+        anyhow::bail!("the sheet gives no message: `{name}` is empty");
+    };
+    frame::build_frame(dev, tokens, b)
+}
+
 fn dispatch_command(
     cmd: &Command,
     caps: &HashMap<String, String>,
     args: &[OscType],
     dev: &Device,
 ) -> Result<(Vec<u8>, Vec<frame::ChecksumSlot>)> {
+    let origin = |e: anyhow::Error| {
+        anyhow::anyhow!(
+            "{}: {}: {e}",
+            dev.device.name,
+            full_osc_path(dev, &address_text(&cmd.osc))
+        )
+    };
+    if let Some(why) = crate::device::no_message(dev, cmd) {
+        return Err(origin(anyhow::anyhow!(
+            "the sheet gives this command no message: {why}"
+        )));
+    }
     let mut b = Bindings::new();
 
     // Bind captured path parts: a number in the range of the argument of its name,
@@ -1993,13 +2015,6 @@ fn dispatch_command(
         b.set_u7(&pb.bind, v);
     }
 
-    let origin = |e: anyhow::Error| {
-        anyhow::anyhow!(
-            "{}: {}: {e}",
-            dev.device.name,
-            full_osc_path(dev, &address_text(&cmd.osc))
-        )
-    };
     let frame_tokens = cmd.frame.as_deref().unwrap_or_default();
     if cmd.script.is_some() {
         return frame::build_frame_deferred(dev, frame_tokens, &b).map_err(origin);

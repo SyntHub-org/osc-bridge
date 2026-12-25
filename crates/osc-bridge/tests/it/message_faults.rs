@@ -21,7 +21,7 @@ fn driver() -> osd::Device {
     device_of(r#"{
   "device": { "name": "Acme", "vendor": "Acme", "revision": "A1", "osc_prefix": "/acme" },
   "commands": [
-    { "osc": "/set", "args": [ { "name": "v", "type": "u7", "range": [0, 127] } ], "frame": [] },
+    { "osc": "/set", "args": [ { "name": "v", "type": "u7", "range": [0, 127] } ], "frame": [240, 125, 247] },
     { "osc": "/boom", "args": [], "frame": [], "script": "error('command script exploded')" }
   ],
   "custom_commands": [

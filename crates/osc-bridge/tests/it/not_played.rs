@@ -1,9 +1,11 @@
 //! What a 0.8 sheet describes and the engine does not play: the sheet loads, a call sends
 //! nothing and answers `/bridge/fault` naming what is not played, and the warnings given when the
-//! sheet is loaded say it before any send. No socket, no MIDI port.
+//! sheet is loaded say it before any send. The same for a command or a parameter whose sheet
+//! gives no message on a MIDI device, and for a command whose script cannot run. No socket, no
+//! MIDI port.
 
 use crate::common::{files, temp, tool_call};
-use crate::control_ways::{loaded, refused, sent};
+use crate::control_ways::{call_prepared, loaded, refused, sent};
 use osc_bridge::commands;
 use serde_json::{json, Value};
 
@@ -212,4 +214,214 @@ fn a_control_of_unknown_width_is_listed_with_the_range_the_sheet_gives_and_witho
         assert!(bare["range"].is_null(), "{tool}: {bare}");
         assert_eq!(ranged["range"], json!([-100, 100]), "{tool}: {ranged}");
     }
+}
+
+/// A MIDI driver at `/box` holding `commands`, with the SysEx header F0 7D when `header`.
+fn midi_box(header: bool, commands: Value) -> Value {
+    let mut d = json!({"$schema":"https://w3id.org/osd/0.8/device.schema.json",
+        "device":{"name":"Box","vendor":"Acme","osc_prefix":"/box"},
+        "capabilities":["lua"],
+        "commands":commands});
+    if header {
+        d["sysex"] = json!({"header":[240,125]});
+    }
+    d
+}
+
+fn value() -> Value {
+    json!([{"name":"v","type":"u7"}])
+}
+
+fn osc_way() -> Value {
+    json!([{"ctrlType":"osc","path":"/live/play","args":[]}])
+}
+
+/// Commands the sheet gives no message, beside commands it gives one.
+fn incomplete(header: bool) -> Value {
+    midi_box(
+        header,
+        json!([
+            {"osc":"/unframed"},
+            {"osc":"/unframed_valued","args":value()},
+            {"osc":"/unframed_osc","ways":osc_way()},
+            {"osc":"/empty_valued","args":value(),"frame":[]},
+            {"osc":["/empty_captured/",{"capture":"n"}],"frame":[]},
+            {"osc":"/empty_bare","frame":[]},
+            {"osc":"/whole","args":value(),"frame":[240,126,{"arg":"v"},247]},
+            {"osc":"/scripted","frame":[240,126,1,247],"script":"return ..."}
+        ]),
+    )
+}
+
+/// The fault of a call that sends nothing says why the sheet gives no message.
+#[track_caller]
+fn refused_for_its_message(d: &osc_bridge::Device, address: &str, args: &[i32]) {
+    let why = refused(d, address, args);
+    assert!(
+        !why.is_empty() && !why.contains("unknown address") && !why.contains("missing arg"),
+        "{address} {args:?}: {why}"
+    );
+}
+
+#[test]
+fn a_command_without_a_frame_or_script_sends_nothing_and_is_a_fault() {
+    for header in [true, false] {
+        let d = loaded(incomplete(header));
+        refused_for_its_message(&d, "/box/unframed", &[]);
+        refused_for_its_message(&d, "/box/unframed_valued", &[5]);
+        refused_for_its_message(&d, "/box/unframed_osc", &[]);
+    }
+}
+
+#[test]
+fn a_command_with_an_empty_frame_that_takes_a_value_sends_nothing_and_is_a_fault() {
+    for header in [true, false] {
+        let d = loaded(incomplete(header));
+        refused_for_its_message(&d, "/box/empty_valued", &[5]);
+        refused_for_its_message(&d, "/box/empty_captured/3", &[]);
+    }
+}
+
+#[test]
+fn a_command_with_an_empty_frame_and_no_header_sends_nothing_and_is_a_fault() {
+    refused_for_its_message(&loaded(incomplete(false)), "/box/empty_bare", &[]);
+}
+
+#[test]
+fn a_command_with_an_empty_frame_and_no_value_sends_the_header_and_its_end() {
+    assert_eq!(
+        sent(&loaded(incomplete(true)), "/box/empty_bare", &[]),
+        [vec![0xF0, 125, 0xF7]]
+    );
+}
+
+#[test]
+fn the_other_commands_of_an_incomplete_sheet_are_sent() {
+    let d = loaded(incomplete(false));
+    assert_eq!(sent(&d, "/box/whole", &[5]), [vec![0xF0, 126, 5, 0xF7]]);
+    assert_eq!(sent(&d, "/box/scripted", &[]), [vec![0xF0, 126, 1, 0xF7]]);
+}
+
+#[test]
+fn a_command_whose_script_cannot_run_sends_nothing_and_is_a_fault() {
+    let d = loaded(incomplete(false));
+    // A dispatch whose script engine did not start.
+    let (frames, faults) = call_prepared(&d, "/box/scripted", &[], |s| {
+        s.scripts = Default::default();
+    });
+    assert!(frames.is_empty(), "the untreated frame left: {frames:?}");
+    assert_eq!(faults.len(), 1, "{faults:?}");
+    assert_eq!(faults[0].0, "/box/scripted");
+    assert!(faults[0].1.contains("script engine"), "{faults:?}");
+}
+
+/// A MIDI driver with a header whose parameter frames are `set` and `get` (absent when null).
+fn parameters(set: Value, get: Value) -> Value {
+    let mut d = json!({"$schema":"https://w3id.org/osd/0.8/device.schema.json",
+        "device":{"name":"Box","vendor":"Acme","osc_prefix":"/box"},
+        "sysex":{"header":[240,125]},
+        "params":{"value_type":"u7","set_frame":set,"get_frame":get,"entries":[
+            {"osc":"/level","scale":[0,127],"ways":[{"ctrlType":"sysex","pr":1,"p":2}]}]}});
+    let params = d["params"].as_object_mut().unwrap();
+    params.retain(|_, v| !v.is_null());
+    d
+}
+
+#[test]
+fn writing_a_parameter_with_an_empty_set_frame_sends_nothing_and_is_a_fault() {
+    let d = loaded(parameters(json!([]), json!([1, 247])));
+    refused_for_its_message(&d, "/box/level", &[5]);
+    assert_eq!(sent(&d, "/box/param/get", &[1, 2, 0, 0]).len(), 1);
+}
+
+#[test]
+fn reading_a_parameter_with_an_empty_get_frame_sends_nothing_and_is_a_fault() {
+    let d = loaded(parameters(json!([2, {"arg":"val"}, 247]), json!([])));
+    refused_for_its_message(&d, "/box/param/get", &[1, 2, 0, 0]);
+    assert_eq!(sent(&d, "/box/level", &[5]).len(), 1);
+}
+
+/// The warning lines of `inspect` and those of the start of the bridge.
+fn load_warnings(document: &Value) -> [Vec<String>; 2] {
+    let start = osc_bridge::runtime::fault_lines(&loaded(document.clone()));
+    [warnings(document), start]
+}
+
+#[test]
+fn loading_a_sheet_warns_of_each_command_without_a_message() {
+    for header in [true, false] {
+        for lines in load_warnings(&incomplete(header)) {
+            for command in [
+                "/box/unframed:",
+                "/box/unframed_valued",
+                "/box/unframed_osc",
+                "/box/empty_valued",
+                "/box/empty_captured",
+            ] {
+                warns(&lines, command, "WARN");
+            }
+            assert_eq!(
+                lines.iter().any(|l| l.contains("/box/empty_bare")),
+                !header,
+                "header {header}: {lines:#?}"
+            );
+            for played in ["/box/whole", "/box/scripted"] {
+                assert!(!lines.iter().any(|l| l.contains(played)), "{lines:#?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn loading_a_sheet_warns_of_an_empty_set_frame_and_not_of_an_empty_get_frame() {
+    for lines in load_warnings(&parameters(json!([]), json!([1, 247]))) {
+        warns(&lines, "Box", "set_frame");
+    }
+    for lines in load_warnings(&parameters(json!([2, {"arg":"val"}, 247]), json!([]))) {
+        assert!(lines.is_empty(), "{lines:#?}");
+    }
+}
+
+/// The `mode` `list_routes` gives each command of `document`.
+fn modes(document: &Value) -> Vec<(String, String)> {
+    let r = answer(document, "list_routes");
+    r["commands"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{r}"))
+        .iter()
+        .map(|c| {
+            (
+                c["address"].as_str().unwrap().to_string(),
+                c["mode"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn list_routes_keeps_a_command_without_a_message_with_the_mode_none() {
+    for header in [true, false] {
+        let bare = if header { "frame (MIDI/SysEx)" } else { "none" };
+        let expected = [
+            ("/box/unframed", "none"),
+            ("/box/unframed_valued", "none"),
+            ("/box/unframed_osc", "none"),
+            ("/box/empty_valued", "none"),
+            ("/box/empty_captured/{n}", "none"),
+            ("/box/empty_bare", bare),
+            ("/box/whole", "frame (MIDI/SysEx)"),
+            ("/box/scripted", "frame (MIDI/SysEx)"),
+        ]
+        .map(|(a, m)| (a.to_string(), m.to_string()));
+        assert_eq!(modes(&incomplete(header)), expected, "header {header}");
+    }
+}
+
+#[test]
+fn list_routes_gives_the_mode_none_to_a_midi_command_that_only_writes_an_osc_forward() {
+    let d = json!({"$schema":crate::common::D05,
+        "device":{"name":"Box","vendor":"Acme","osc_prefix":"/box"},
+        "commands":[{"osc":"/play","forward":{"path":"/transport/play","args":[]}}]});
+    assert_eq!(modes(&d), [("/box/play".to_string(), "none".to_string())]);
+    refused_for_its_message(&loaded(d), "/box/play", &[]);
 }

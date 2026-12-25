@@ -23,20 +23,20 @@ fn driver(midi_out_channel: u8) -> osd::Device {
   "midi_out": {{ "default_channel": {midi_out_channel} }},
   "commands": [
     {{ "osc": "/level_s1", "_electra": {{ "parameter": {{ "type": "sysex", "number": 1 }} }},
-       "args": [ {{ "name": "v", "type": "int", "range": [0, 127], "default": 100 }} ], "frame": [] }},
+       "args": [ {{ "name": "v", "type": "int", "range": [0, 127], "default": 100 }} ], "frame": [240, 125, 247] }},
     {{ "osc": "/level_s2", "_electra": {{ "parameter": {{ "type": "sysex", "number": 2 }} }},
-       "args": [ {{ "name": "v", "type": "int", "range": [5, 127] }} ], "frame": [] }},
+       "args": [ {{ "name": "v", "type": "int", "range": [5, 127] }} ], "frame": [240, 125, 247] }},
     {{ "osc": "/level_s3", "_electra": {{ "parameter": {{ "type": "sysex", "number": 3 }} }},
-       "args": [ {{ "name": "v", "type": "int" }} ], "frame": [] }},
+       "args": [ {{ "name": "v", "type": "int" }} ], "frame": [240, 125, 247] }},
     {{ "osc": "/virt1", "_electra": {{ "parameter": {{ "type": "virtual", "number": 1 }} }},
-       "args": [ {{ "name": "v", "type": "int", "range": [0, 127], "default": 9 }} ], "frame": [] }},
+       "args": [ {{ "name": "v", "type": "int", "range": [0, 127], "default": 9 }} ], "frame": [240, 125, 247] }},
     {{ "osc": "/dev_id", "_electra": {{ "parameter": {{ "type": "virtual", "number": 405 }} }},
-       "args": [ {{ "name": "v", "type": "int", "range": [0, 31] }} ], "frame": [] }},
+       "args": [ {{ "name": "v", "type": "int", "range": [0, 31] }} ], "frame": [240, 125, 247] }},
     {{ "osc": "/tone", "_electra": {{ "parameter": {{ "type": "virtual", "number": 31 }} }},
-       "args": [ {{ "name": "v", "type": "int", "range": [0, 9] }} ], "frame": [] }},
+       "args": [ {{ "name": "v", "type": "int", "range": [0, 9] }} ], "frame": [240, 125, 247] }},
     {{ "osc": "/tempo", "_electra": {{ "parameter": {{ "type": "sysex", "number": 100 }} }},
-       "args": [ {{ "name": "v", "type": "int", "range": [0, 255] }} ], "frame": [] }},
-    {{ "osc": "/plain", "args": [ {{ "name": "v", "type": "int", "default": 77 }} ], "frame": [] }}
+       "args": [ {{ "name": "v", "type": "int", "range": [0, 255] }} ], "frame": [240, 125, 247] }},
+    {{ "osc": "/plain", "args": [ {{ "name": "v", "type": "int", "default": 77 }} ], "frame": [240, 125, 247] }}
   ]
 }}"#
     );

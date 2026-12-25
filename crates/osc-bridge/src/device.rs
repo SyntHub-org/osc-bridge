@@ -493,6 +493,33 @@ pub(crate) fn unplayed_step_keys(step: &osd::Step) -> Vec<&'static str> {
     .collect()
 }
 
+/// Whether `dev` is reached by MIDI.
+fn is_midi(dev: &Device) -> bool {
+    dev.device.transport.as_ref().map(|t| t.kind) != Some(osd::TransportKind::Osc)
+}
+
+/// Why the sheet gives `cmd` no MIDI message, if it gives none: no frame and no
+/// script, or an empty frame where the value asked (an argument, a capture of
+/// the address) would not leave, or with no header to send. Never for an OSC
+/// device, whose messages are its `forward` and `ways`.
+pub(crate) fn no_message(dev: &Device, cmd: &osd::Command) -> Option<&'static str> {
+    if !is_midi(dev) || cmd.script.is_some() {
+        return None;
+    }
+    let Some(frame) = &cmd.frame else {
+        return Some("no `frame` and no `script`");
+    };
+    if !frame.is_empty() {
+        return None;
+    }
+    if cmd.args.iter().flatten().next().is_some() || address_text(&cmd.osc).contains('{') {
+        return Some("an empty `frame` and a value to send");
+    }
+    crate::frame::sysex_header(dev)
+        .is_empty()
+        .then_some("an empty `frame` and no SysEx header")
+}
+
 /// What `dev` describes and the engine does not play, as `(place, what)`: the
 /// place is an OSC address or a resource. The driver loads; `lint`, `inspect`
 /// and the start of the bridge say it.
@@ -523,9 +550,22 @@ pub(crate) fn not_played(dev: &Device) -> Vec<(String, String)> {
             out.push(("params".into(), format!("a value of type `{ty}`")));
         }
     }
-    let midi = dev.device.transport.as_ref().map(|t| t.kind) != Some(osd::TransportKind::Osc);
+    let midi = is_midi(dev);
+    let empty_set_frame = dev
+        .params
+        .as_ref()
+        .is_some_and(|pt| pt.set_frame.as_ref().is_none_or(Vec::is_empty));
+    if midi && empty_set_frame {
+        out.push((
+            "params".into(),
+            "writing a parameter through an empty `set_frame`".into(),
+        ));
+    }
     for c in dev.commands.iter().flatten() {
         let address = full(&address_text(&c.osc));
+        if let Some(why) = no_message(dev, c) {
+            out.push((address.clone(), format!("a command with {why}")));
+        }
         for a in c.args.iter().flatten() {
             if midi && matches!(a.ty, osd::ArgType::S7 | osd::ArgType::S14) {
                 out.push((

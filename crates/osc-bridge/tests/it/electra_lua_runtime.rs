@@ -19,9 +19,17 @@ fn driver() -> osd::Device {
   "device": { "name": "Acme", "vendor": "Acme", "revision": "A1", "osc_prefix": "/acme" },
   "commands": [
     { "osc": "/level_s1", "_electra": { "parameter": { "type": "sysex", "number": 1 } },
-      "args": [ { "name": "v", "type": "u7", "range": [0, 127], "default": 100 } ], "frame": [] },
+      "args": [ { "name": "v", "type": "u7", "range": [0, 127], "default": 100 } ], "frame": [240, 125, 247] },
     { "osc": "/read", "args": [], "frame": [],
-      "script": "ctx = ...\nctx.payload = { parameterMap.get(1, PT_SYSEX, 1) }\nreturn ctx" }
+      "script": "ctx = ...\nctx.payload = { parameterMap.get(1, PT_SYSEX, 1) }\nreturn ctx" },
+    { "osc": "/unframed_s2", "_electra": { "parameter": { "type": "sysex", "number": 2 } },
+      "args": [ { "name": "v", "type": "u7", "range": [0, 127], "default": 100 } ] },
+    { "osc": "/empty_s3", "_electra": { "parameter": { "type": "sysex", "number": 3 } },
+      "args": [ { "name": "v", "type": "u7", "range": [0, 127], "default": 100 } ], "frame": [] },
+    { "osc": "/read_s2", "args": [], "frame": [],
+      "script": "ctx = ...\nctx.payload = { parameterMap.get(1, PT_SYSEX, 2) }\nreturn ctx" },
+    { "osc": "/read_s3", "args": [], "frame": [],
+      "script": "ctx = ...\nctx.payload = { parameterMap.get(1, PT_SYSEX, 3) }\nreturn ctx" }
   ],
   "replies": [
     { "match_frame": [240, 66, "{v}", 247], "emit_osc": "/acme/level_s1 {v}" }
@@ -68,4 +76,25 @@ fn c1_a_value_received_from_the_device_is_the_value_parameter_map_get_answers() 
     handle_midi_in(&[0xF0, 0x42, 77, 0xF7], &st.device, &out, &st.routes, &st.scripts);
     assert_eq!(seen.lock().unwrap().len(), 1, "the reply is decoded");
     assert_eq!(read(&st, &rx), vec![77]);
+}
+
+#[test]
+fn the_value_of_a_command_refused_for_lack_of_a_message_is_not_the_one_parameter_map_get_answers() {
+    let (st, rx) = state();
+    for (command, reader) in [
+        ("/acme/unframed_s2", "/acme/read_s2"),
+        ("/acme/empty_s3", "/acme/read_s3"),
+    ] {
+        let read = || {
+            while rx.try_recv().is_ok() {}
+            send(&st, reader, vec![]);
+            rx.try_iter()
+                .last()
+                .expect("the read command queued its payload")
+                .bytes
+        };
+        let before = read();
+        send(&st, command, vec![OscType::Int(64)]);
+        assert_eq!(read(), before, "{command}");
+    }
 }

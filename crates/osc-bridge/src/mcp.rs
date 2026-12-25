@@ -558,7 +558,7 @@ pub fn local_tool_schemas() -> Value {
                         "kind": { "type": "string" },
                         "commands": {
                             "type": "array",
-                            "description": "Declarative OSC paths the device accepts, with typed args and mode (forward/frame).",
+                            "description": "Declarative OSC paths the device accepts, with typed args and mode (forward, frame, or none when the sheet gives the command no message).",
                             "items": { "type": "object" }
                         },
                         "cc_params": {
@@ -2795,6 +2795,7 @@ fn list_routes_asked(index: &DeviceIndex, slug: &str, args: &Value) -> Result<Va
         .is_some_and(|t| t.kind == osd::TransportKind::Osc);
     for c in dev.commands.iter().flatten() {
         let mode = match crate::device::sent_message(c.forward.as_ref(), c.ways.as_deref()) {
+            _ if crate::device::no_message(&dev, c).is_some() => "none",
             Some(_) if osc_driver || c.forward.is_some() => "forward (OSC)",
             _ => "frame (MIDI/SysEx)",
         };
