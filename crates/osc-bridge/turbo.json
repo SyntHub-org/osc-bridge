@@ -12,7 +12,9 @@
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/Cargo.lock",
-        "$TURBO_ROOT$/Cargo.toml"
+        "$TURBO_ROOT$/Cargo.toml",
+        "!tests/**",
+        "!docs/**"
       ]
     },
     "test:unit": {

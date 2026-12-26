@@ -60,5 +60,7 @@
     "format:check": {
       "outputs": []
     }
-  }
+  },
+  "cacheMaxSize": "100GB",
+  "cacheMaxAge": "3d"
 }
