@@ -473,17 +473,6 @@ fn the_tools_that_may_replace_something_declare_confirm_overwrite_when_listed() 
         add["inputSchema"]["properties"]["confirm_overwrite"]["type"], "boolean",
         "{add}"
     );
-    let backup = reply["result"]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|t| t["name"] == "backup_presets")
-        .unwrap()
-        .clone();
-    assert_eq!(
-        backup["inputSchema"]["properties"]["confirm_overwrite"]["type"], "boolean",
-        "{backup}"
-    );
     assert_eq!(
         take["inputSchema"]["properties"]["confirm_overwrite"]["type"], "boolean",
         "{take}"
@@ -493,6 +482,42 @@ fn the_tools_that_may_replace_something_declare_confirm_overwrite_when_listed() 
         json!(false),
         "{take}"
     );
+}
+
+#[test]
+fn the_tools_that_write_a_file_declare_replace_file_when_listed() {
+    let opts = osc_bridge::mcp::McpOptions {
+        devices_dir: None,
+        default_target: "127.0.0.1:9".parse().unwrap(),
+        tier_order: osc_bridge::synthub::catalogue::tier_rank,
+        detect_mode: None,
+    };
+    let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+    let mut out = Vec::new();
+    osc_bridge::mcp::serve_with_midi(
+        opts,
+        format!("{list}\n").as_bytes(),
+        &mut out,
+        &refusing("agent_door_consent"),
+    )
+    .unwrap();
+    let reply: Value =
+        serde_json::from_str(String::from_utf8(out).unwrap().lines().next().unwrap()).unwrap();
+    let linked = osc_bridge::synthub::mcp::linked_tool_schemas();
+    let named = |list: &Value, name: &str| {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap()["inputSchema"]["properties"]
+            .clone()
+    };
+    let backup = named(&reply["result"]["tools"], "backup_presets");
+    assert_eq!(backup["replace_file"]["type"], "boolean", "{backup}");
+    assert!(backup.get("confirm_overwrite").is_none(), "{backup}");
+    let take = named(&linked["tools"], "take_sound");
+    assert_eq!(take["replace_file"]["type"], "boolean", "{take}");
+    assert_eq!(take["confirm_overwrite"]["type"], "boolean", "{take}");
 }
 
 // ---- the linked tools ----
@@ -666,6 +691,50 @@ fn load_preset_with_a_write_sysex_sends_nothing_without_the_agreement_whether_or
             hardware.sent_messages()
         );
     }
+}
+
+/// Whether a refusal of `load_preset` names both things its agreement covers: the requests sent
+/// to the synth and the replacement of the sound the device holds.
+fn names_both_effects(reply: &Value) -> bool {
+    let words = said(reply).to_lowercase();
+    ["confirm_overwrite", "request", "replac", "sound"]
+        .iter()
+        .all(|word| words.contains(word))
+}
+
+#[test]
+fn load_preset_refusing_the_patch_data_names_the_requests_and_the_replaced_sound() {
+    let dir = temp("agent-door-load");
+    let hub = preset_hub(dir.path(), json!({ "messages": [WRITE] }));
+    let hardware = FakeHardware::with_ports(&["Acme Box 20:0"]);
+    let reply = load(&hardware, &hub, dir.path(), None);
+    assert!(failed(&reply), "{reply}");
+    assert!(names_both_effects(&reply), "{reply}");
+}
+
+#[test]
+fn load_preset_refusing_the_recognition_requests_names_the_requests_and_the_replaced_sound() {
+    let dir = temp("agent-door-load");
+    let hub = preset_hub(dir.path(), json!({ "messages": ["B0 4A 40"] }));
+    *hub.tool_answer.lock().unwrap() = Some((
+        200,
+        json!({ "jsonrpc": "2.0", "id": 1, "result": {
+        "content": [{ "type": "text", "text": "got it" }],
+        "structuredContent": { "name": "Warm pad", "device": "acme/box", "librarian": "acme-box@1" } } }),
+    ));
+    hub.canned.lock().unwrap().insert(
+        "/v1/librarian".into(),
+        json!({ "synths": [{ "synth": "acme-box", "name": "Acme Box", "detect": [DUMP_REQUEST], "detect_wait_ms": 100 }] }),
+    );
+    let hardware = FakeHardware::with_ports(&["Acme Box 20:0"]);
+    let reply = load(&hardware, &hub, dir.path(), None);
+    assert!(failed(&reply), "{reply}");
+    assert!(names_both_effects(&reply), "{reply}");
+    assert!(
+        hardware.sent_messages().is_empty(),
+        "{:?}",
+        hardware.sent_messages()
+    );
 }
 
 #[test]

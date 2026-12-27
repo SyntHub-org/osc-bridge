@@ -10,7 +10,7 @@
 
 use anyhow::{anyhow, bail, Context, Result};
 use midir::{Ignore, MidiInput, MidiOutput};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// One piece of a MIDI byte stream, cut as the MIDI 1.0 specification does.
@@ -447,19 +447,55 @@ pub fn write_syx(path: &Path, messages: &[Vec<u8>]) -> Result<()> {
     std::fs::write(path, messages.concat()).with_context(|| format!("write {}", path.display()))
 }
 
-/// `write_syx` to a path where no file is: one that is there, however late it came, stays.
-pub(crate) fn write_new_syx(path: &Path, messages: &[Vec<u8>]) -> Result<()> {
-    use std::io::Write;
+/// Writes what a device sent to `path`, and returns the path written. A file there is replaced
+/// only when `replace` says so; otherwise, however late it came, it stays and what was received
+/// goes to a new `.syx` file of the system's temporary folder, kept since it is the person's sound.
+pub(crate) fn write_received(path: &Path, messages: &[Vec<u8>], replace: bool) -> Result<PathBuf> {
+    use std::io::{ErrorKind, Write};
+    if replace {
+        write_syx(path, messages)?;
+        return Ok(path.to_path_buf());
+    }
     make_folder(path)?;
-    std::fs::File::create_new(path)
-        .and_then(|mut file| file.write_all(&messages.concat()))
-        .with_context(|| format!("write {}", path.display()))
+    let wrote = match std::fs::File::create_new(path) {
+        Ok(mut file) => file
+            .write_all(&messages.concat())
+            .map(|()| path.to_path_buf()),
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+            let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+            let copy = new_temporary_syx(&format!("{stem}-"))?;
+            write_syx(&copy, messages)?;
+            Ok(copy)
+        }
+        Err(e) => Err(e),
+    };
+    wrote.with_context(|| format!("write {}", path.display()))
+}
+
+/// A new empty `.syx` file in the system's temporary folder, under a name of its own, kept.
+pub(crate) fn new_temporary_syx(prefix: &str) -> Result<PathBuf> {
+    let (_, path) = tempfile::Builder::new()
+        .prefix(prefix)
+        .suffix(".syx")
+        .tempfile()?
+        .keep()?;
+    Ok(path)
+}
+
+/// What a result says when `write_received` could not use the place asked for.
+pub(crate) fn kept_aside(wanted: &Path, copy: &Path) -> String {
+    format!(
+        " A file appeared at {} while this was received and is left as it is: what was received is in a temporary file, \
+         {}, which the system may purge. Move it where you want to keep it.",
+        wanted.display(),
+        copy.display()
+    )
 }
 
 /// The refusal of a file in the way, which says how to give the agreement.
 pub(crate) fn file_in_the_way(path: &Path) -> String {
     format!(
-        "{} already exists: nothing was asked of the device. Ask the user, then call again with confirm_overwrite: true, \
+        "{} already exists: nothing was asked of the device. Ask the user, then call again with replace_file: true, \
          or give another path",
         path.display()
     )

@@ -28,6 +28,8 @@ pub type Ask<'a> = &'a dyn Fn(&str, &Value) -> Result<Value, String>;
 pub struct Agreed<'a> {
     pub inner: &'a mut dyn Midi,
     pub confirmed: bool,
+    /// What the refusal adds: the other effects the same agreement covers for the caller.
+    pub also: &'static str,
 }
 
 /// The refusal that says how to give the agreement.
@@ -37,22 +39,36 @@ pub fn agreement_needed(what: &str) -> String {
 }
 
 impl Midi for Agreed<'_> {
-    fn outputs(&self) -> Vec<String> { self.inner.outputs() }
+    fn outputs(&self) -> Vec<String> {
+        self.inner.outputs()
+    }
     fn send(&mut self, port: &str, messages: &[Vec<u8>], why: &str) -> Result<(), String> {
-        if !self.confirmed && messages.iter().any(|m| super::relay_protocol::needs_confirmation(m)) {
-            return Err(agreement_needed(why));
+        if !self.confirmed
+            && messages
+                .iter()
+                .any(|m| super::relay_protocol::needs_confirmation(m))
+        {
+            return Err(format!("{}{}", agreement_needed(why), self.also));
         }
         self.inner.send(port, messages, why)
     }
-    fn received(&mut self, wait: Duration) -> Vec<(String, Vec<u8>)> { self.inner.received(wait) }
-    fn searches_everywhere(&self) -> bool { self.inner.searches_everywhere() }
+    fn received(&mut self, wait: Duration) -> Vec<(String, Vec<u8>)> {
+        self.inner.received(wait)
+    }
+    fn searches_everywhere(&self) -> bool {
+        self.inner.searches_everywhere()
+    }
 }
 
 /// The output ports `port` names (an index or a fragment of a name; every port without it).
 pub fn outputs_named(all: Vec<String>, port: Option<&str>) -> Vec<String> {
     match port.map(|p| (p, p.parse::<usize>())) {
         Some((_, Ok(i))) => all.get(i).cloned().into_iter().collect(),
-        Some((p, _)) => all.iter().filter(|o| o.to_lowercase().contains(&p.to_lowercase())).cloned().collect(),
+        Some((p, _)) => all
+            .iter()
+            .filter(|o| o.to_lowercase().contains(&p.to_lowercase()))
+            .cloned()
+            .collect(),
         None => all,
     }
 }
@@ -76,11 +92,17 @@ pub struct Taken {
 }
 
 pub fn hex(data: &[u8]) -> String {
-    data.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ")
+    data.iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn squash(s: &str) -> String {
-    s.to_lowercase().chars().filter(char::is_ascii_alphanumeric).collect()
+    s.to_lowercase()
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect()
 }
 
 /// Whether a port's name points at a synth: its model (the synth's name
@@ -90,16 +112,29 @@ fn named(synth_name: &str, port: &str) -> bool {
     let p = squash(port);
     let words: Vec<&str> = synth_name.split_whitespace().collect();
     let model = squash(&words.iter().skip(1).copied().collect::<Vec<_>>().join(""));
-    (model.len() >= 3 && p.contains(&model)) || words.iter().skip(1).map(|w| squash(w)).any(|w| w.len() >= 3 && p.contains(&w))
+    (model.len() >= 3 && p.contains(&model))
+        || words
+            .iter()
+            .skip(1)
+            .map(|w| squash(w))
+            .any(|w| w.len() >= 3 && p.contains(&w))
 }
 
 /// The firmware in a Universal Identity Reply, e.g. "1.0.2.0".
 fn firmware_of(m: &[u8]) -> Option<String> {
-    crate::recognition::parse_identity_reply(m).map(|id| id.version.iter().map(u8::to_string).collect::<Vec<_>>().join("."))
+    crate::recognition::parse_identity_reply(m).map(|id| {
+        id.version
+            .iter()
+            .map(u8::to_string)
+            .collect::<Vec<_>>()
+            .join(".")
+    })
 }
 
 fn messages_of(hexes: &str) -> Result<Vec<Vec<u8>>, String> {
-    crate::librarian::parse_hex(hexes).map(|b| crate::librarian::split_sysex(&b)).map_err(|e| e.to_string())
+    crate::librarian::parse_hex(hexes)
+        .map(|b| crate::librarian::split_sysex(&b))
+        .map_err(|e| e.to_string())
 }
 
 /// The longest wait for the replies to the detect messages, whatever the service asks for.
@@ -119,24 +154,43 @@ pub(crate) struct Search {
 pub(crate) type Judge<'a> = &'a dyn Fn(&[(String, Vec<u8>)]) -> HashSet<String>;
 
 /// The synths answering on `port` (every port if None), as `search` finds them.
-pub fn find(midi: &mut dyn Midi, lib: &Value, ask: Ask, port: Option<&str>) -> Result<Vec<Found>, String> {
+pub fn find(
+    midi: &mut dyn Midi,
+    lib: &Value,
+    ask: Ask,
+    port: Option<&str>,
+) -> Result<Vec<Found>, String> {
     search(midi, lib, ask, port).map(|s| s.found)
 }
 
 /// Search `port` (every port if None) for the synths the librarian lists (`lib`, as
 /// `GET /v1/librarian` gives it). A recognition that fails does not end the search; it is its
 /// error when no synth is found.
-pub(crate) fn search(midi: &mut dyn Midi, lib: &Value, ask: Ask, port: Option<&str>) -> Result<Search, String> {
+pub(crate) fn search(
+    midi: &mut dyn Midi,
+    lib: &Value,
+    ask: Ask,
+    port: Option<&str>,
+) -> Result<Search, String> {
     search_judged(midi, lib, ask, port, None)
 }
 
 /// `search`, each reply judged on the machine by `judge` before anything of it goes to the service.
-pub(crate) fn search_judged(midi: &mut dyn Midi, lib: &Value, ask: Ask, port: Option<&str>, judge: Option<Judge>) -> Result<Search, String> {
+pub(crate) fn search_judged(
+    midi: &mut dyn Midi,
+    lib: &Value,
+    ask: Ask,
+    port: Option<&str>,
+    judge: Option<Judge>,
+) -> Result<Search, String> {
     let all = midi.outputs();
     let outs = outputs_named(all, port);
     if outs.is_empty() {
         return Err(match port {
-            Some(p) => format!("no MIDI output named like {p:?}; outputs: {:?}", midi.outputs()),
+            Some(p) => format!(
+                "no MIDI output named like {p:?}; outputs: {:?}",
+                midi.outputs()
+            ),
             None => "no MIDI output: plug the synth in (USB or a MIDI interface)".into(),
         });
     }
@@ -159,18 +213,40 @@ pub(crate) fn search_judged(midi: &mut dyn Midi, lib: &Value, ask: Ask, port: Op
             let mut batch: Vec<Vec<u8>> = Vec::new();
             for s in &synths {
                 let is_named = named(s["name"].as_str().unwrap_or_default(), out);
-                if (round == 1 && !is_named) || (round == 2 && is_named) { continue; }
-                for d in s["detect"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-                    if round != 1 && !d.starts_with("F0") { continue; }
+                if (round == 1 && !is_named) || (round == 2 && is_named) {
+                    continue;
+                }
+                for d in s["detect"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                {
+                    if round != 1 && !d.starts_with("F0") {
+                        continue;
+                    }
                     for m in messages_of(d)? {
-                        if !batch.contains(&m) { batch.push(m); }
+                        if !batch.contains(&m) {
+                            batch.push(m);
+                        }
                     }
                 }
-                wait = wait.max(s["detect_wait_ms"].as_u64().unwrap_or(200).min(MAX_DETECT_WAIT_MS));
+                wait = wait.max(
+                    s["detect_wait_ms"]
+                        .as_u64()
+                        .unwrap_or(200)
+                        .min(MAX_DETECT_WAIT_MS),
+                );
             }
-            if round != 2 { batch.push(crate::recognition::IDENTITY_REQUEST.to_vec()); }
+            if round != 2 {
+                batch.push(crate::recognition::IDENTITY_REQUEST.to_vec());
+            }
             if !batch.is_empty() {
-                midi.send(out, &batch, &format!("find which synth is on {out} (asks it who it is; changes nothing)"))?;
+                midi.send(
+                    out,
+                    &batch,
+                    &format!("find which synth is on {out} (asks it who it is; changes nothing)"),
+                )?;
             }
         }
         let received = midi.received(Duration::from_millis(wait + 300));
@@ -179,14 +255,22 @@ pub(crate) fn search_judged(midi: &mut dyn Midi, lib: &Value, ask: Ask, port: Op
             kept = judge(&heard);
         }
         for (out, m) in received {
-            if kept.contains(&out) { continue; }
-            if let Some(fw) = firmware_of(&m) { firmware.insert(out.clone(), fw); }
+            if kept.contains(&out) {
+                continue;
+            }
+            if let Some(fw) = firmware_of(&m) {
+                firmware.insert(out.clone(), fw);
+            }
             let reply = hex(&m);
-            if !seen.insert(format!("{out}|{reply}")) || seen.len() > 40 { continue; }
+            if !seen.insert(format!("{out}|{reply}")) || seen.len() > 40 {
+                continue;
+            }
             let r = match ask("recognize", &json!({ "message": reply })) {
                 Ok(r) => r,
                 Err(e) => {
-                    if !unrecognised.iter().any(|(p, _)| *p == out) { unrecognised.push((out, e)); }
+                    if !unrecognised.iter().any(|(p, _)| *p == out) {
+                        unrecognised.push((out, e));
+                    }
                     continue;
                 }
             };
@@ -194,55 +278,111 @@ pub(crate) fn search_judged(midi: &mut dyn Midi, lib: &Value, ask: Ask, port: Op
                 let synth = f["synth"].as_str().unwrap_or_default().to_string();
                 // One unit answering on several of its ports sends the same
                 // reply on each: kept once, on the first.
-                if !seen.insert(format!("{synth}|{reply}")) { continue; }
+                if !seen.insert(format!("{synth}|{reply}")) {
+                    continue;
+                }
                 found.push(Found {
                     name: f["name"].as_str().unwrap_or(&synth).to_string(),
                     synth,
                     channel: f["channel"].as_i64().unwrap_or(0),
                     port: out.clone(),
-                    devices: f["devices"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect(),
+                    devices: f["devices"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect(),
                     firmware: None,
                 });
             }
         }
-        if !found.is_empty() { break; }
+        if !found.is_empty() {
+            break;
+        }
     }
-    for f in &mut found { f.firmware = firmware.get(&f.port).cloned(); }
+    for f in &mut found {
+        f.firmware = firmware.get(&f.port).cloned();
+    }
     let mut kept: Vec<String> = kept.into_iter().collect();
     kept.sort();
     match unrecognised.first() {
         Some((_, e)) if found.is_empty() && kept.is_empty() => Err(e.clone()),
-        _ => Ok(Search { found, unrecognised, kept }),
+        _ => Ok(Search {
+            found,
+            unrecognised,
+            kept,
+        }),
     }
 }
 
 /// Ask `f` for its sound: the one it is playing, or `program` (from 0).
 /// Waits up to `max` for the synth's answer.
-pub fn take(midi: &mut dyn Midi, ask: Ask, f: &Found, program: Option<u64>, max: Duration) -> Result<Taken, String> {
-    let r = ask("request", &json!({ "synth": f.synth, "channel": f.channel, "program": program }))?;
-    let what = match program { Some(p) => format!("its program {}", p + 1), None => "the sound it is playing".into() };
-    midi.send(&f.port, &messages_of(r["request"].as_str().unwrap_or_default())?,
-              &format!("ask {} for {what} (reads it; changes nothing)", f.name))?;
+pub fn take(
+    midi: &mut dyn Midi,
+    ask: Ask,
+    f: &Found,
+    program: Option<u64>,
+    max: Duration,
+) -> Result<Taken, String> {
+    let r = ask(
+        "request",
+        &json!({ "synth": f.synth, "channel": f.channel, "program": program }),
+    )?;
+    let what = match program {
+        Some(p) => format!("its program {}", p + 1),
+        None => "the sound it is playing".into(),
+    };
+    midi.send(
+        &f.port,
+        &messages_of(r["request"].as_str().unwrap_or_default())?,
+        &format!("ask {} for {what} (reads it; changes nothing)", f.name),
+    )?;
     let start = Instant::now();
     let mut so_far = String::new();
     while start.elapsed() < max {
         for (out, m) in midi.received(Duration::from_millis(100)) {
-            if out != f.port { continue; }
+            if out != f.port {
+                continue;
+            }
             let message = hex(&m);
-            let r = ask("receive", &json!({ "synth": f.synth, "channel": f.channel, "so_far": so_far, "message": message }))?;
-            if r["part"] != json!(true) { continue; }
-            so_far = if so_far.is_empty() { message } else { format!("{so_far} {message}") };
+            let r = ask(
+                "receive",
+                &json!({ "synth": f.synth, "channel": f.channel, "so_far": so_far, "message": message }),
+            )?;
+            if r["part"] != json!(true) {
+                continue;
+            }
+            so_far = if so_far.is_empty() {
+                message
+            } else {
+                format!("{so_far} {message}")
+            };
             let answer = messages_of(r["answer"].as_str().unwrap_or_default())?;
             if !answer.is_empty() {
-                midi.send(&f.port, &answer, &format!("answer {} while it sends its sound (it asks for each part)", f.name))?;
+                midi.send(
+                    &f.port,
+                    &answer,
+                    &format!(
+                        "answer {} while it sends its sound (it asks for each part)",
+                        f.name
+                    ),
+                )?;
             }
             if r["complete"] == json!(true) {
                 let messages = messages_of(r["keep"].as_str().unwrap_or_default())?;
-                return Ok(Taken { name: r["name"].as_str().unwrap_or_default().to_string(), messages });
+                return Ok(Taken {
+                    name: r["name"].as_str().unwrap_or_default().to_string(),
+                    messages,
+                });
             }
         }
     }
-    Err(format!("{} did not send its sound within {} s: check that SysEx is allowed in its MIDI settings", f.name, max.as_secs()))
+    Err(format!(
+        "{} did not send its sound within {} s: check that SysEx is allowed in its MIDI settings",
+        f.name,
+        max.as_secs()
+    ))
 }
 
 #[cfg(test)]
@@ -252,33 +392,53 @@ mod tests {
 
     /// The test synth on two ports (one unit, answering on both), and a
     /// silent port.
-    struct Bench { synth: TestSynth, waiting: Vec<(String, Vec<u8>)>, sent: Vec<(String, Vec<u8>)>, whys: Vec<String> }
+    struct Bench {
+        synth: TestSynth,
+        waiting: Vec<(String, Vec<u8>)>,
+        sent: Vec<(String, Vec<u8>)>,
+        whys: Vec<String>,
+    }
     impl Midi for Bench {
-        fn outputs(&self) -> Vec<String> { vec!["Test Synth A".into(), "Test Synth B".into(), "Midi Through".into()] }
+        fn outputs(&self) -> Vec<String> {
+            vec![
+                "Test Synth A".into(),
+                "Test Synth B".into(),
+                "Midi Through".into(),
+            ]
+        }
         fn send(&mut self, port: &str, messages: &[Vec<u8>], why: &str) -> Result<(), String> {
             self.whys.push(why.into());
             for data in messages {
                 self.sent.push((port.into(), data.clone()));
                 if port.starts_with("Test Synth") {
-                    if let Some(r) = self.synth.answer(data) { self.waiting.push((port.into(), r)); }
+                    if let Some(r) = self.synth.answer(data) {
+                        self.waiting.push((port.into(), r));
+                    }
                 }
             }
             Ok(())
         }
-        fn received(&mut self, _: Duration) -> Vec<(String, Vec<u8>)> { std::mem::take(&mut self.waiting) }
+        fn received(&mut self, _: Duration) -> Vec<(String, Vec<u8>)> {
+            std::mem::take(&mut self.waiting)
+        }
     }
 
     /// The server's librarian for the test synth, as the Test_Synth
     /// adaptation in SyntHub's tests answers.
     fn server(op: &str, body: &Value) -> Result<Value, String> {
-        let msg = crate::librarian::parse_hex(body["message"].as_str().unwrap_or_default()).unwrap_or_default();
+        let msg = crate::librarian::parse_hex(body["message"].as_str().unwrap_or_default())
+            .unwrap_or_default();
         Ok(match op {
-            "recognize" if msg == TestSynth::IDENTITY_REPLY => json!({ "found": [{ "synth": "Test_Synth", "name": "Test Synth",
-                "channel": 3, "devices": ["examples/test_synth"] }] }),
+            "recognize" if msg == TestSynth::IDENTITY_REPLY => {
+                json!({ "found": [{ "synth": "Test_Synth", "name": "Test Synth",
+                "channel": 3, "devices": ["examples/test_synth"] }] })
+            }
             "recognize" => json!({ "found": [] }),
             "request" => json!({ "request": hex(&TestSynth::DUMP_REQUEST) }),
-            "receive" if msg.starts_with(&TestSynth::PATCH) => json!({ "part": true, "complete": true, "keep": hex(&msg),
-                "name": "Init" }),
+            "receive" if msg.starts_with(&TestSynth::PATCH) => {
+                json!({ "part": true, "complete": true, "keep": hex(&msg),
+                "name": "Init" })
+            }
             "receive" => json!({ "part": false }),
             _ => return Err(format!("no op {op}")),
         })
@@ -291,39 +451,100 @@ mod tests {
 
     #[test]
     fn a_synth_on_two_ports_is_found_once_with_its_firmware_then_its_sound_taken() {
-        let mut bench = Bench { synth: TestSynth::default(), waiting: vec![], sent: vec![], whys: vec![] };
+        let mut bench = Bench {
+            synth: TestSynth::default(),
+            waiting: vec![],
+            sent: vec![],
+            whys: vec![],
+        };
         let found = find(&mut bench, &lib(), &server, None).unwrap();
-        assert_eq!(found, vec![Found { synth: "Test_Synth".into(), name: "Test Synth".into(), channel: 3,
-            port: "Test Synth A".into(), devices: vec!["examples/test_synth".into()], firmware: Some("1.0.0.0".into()) }]);
+        assert_eq!(
+            found,
+            vec![Found {
+                synth: "Test_Synth".into(),
+                name: "Test Synth".into(),
+                channel: 3,
+                port: "Test Synth A".into(),
+                devices: vec!["examples/test_synth".into()],
+                firmware: Some("1.0.0.0".into())
+            }]
+        );
         let taken = take(&mut bench, &server, &found[0], None, Duration::from_secs(1)).unwrap();
-        assert_eq!(taken, Taken { name: "Init".into(), messages: vec![[&TestSynth::PATCH[..], &[64, 0, 0, 40, 0, 0xF7]].concat()] });
-        assert!(bench.sent.iter().any(|(p, m)| p == "Test Synth A" && m == &TestSynth::DUMP_REQUEST));
-        assert_eq!(bench.whys.last().unwrap(), "ask Test Synth for the sound it is playing (reads it; changes nothing)");
-        assert_eq!(bench.whys.iter().filter(|w| w.starts_with("find which synth is on")).count(), 3, "one batch per port");
+        assert_eq!(
+            taken,
+            Taken {
+                name: "Init".into(),
+                messages: vec![[&TestSynth::PATCH[..], &[64, 0, 0, 40, 0, 0xF7]].concat()]
+            }
+        );
+        assert!(bench
+            .sent
+            .iter()
+            .any(|(p, m)| p == "Test Synth A" && m == &TestSynth::DUMP_REQUEST));
+        assert_eq!(
+            bench.whys.last().unwrap(),
+            "ask Test Synth for the sound it is playing (reads it; changes nothing)"
+        );
+        assert_eq!(
+            bench
+                .whys
+                .iter()
+                .filter(|w| w.starts_with("find which synth is on"))
+                .count(),
+            3,
+            "one batch per port"
+        );
     }
 
     #[test]
     fn a_port_given_is_the_only_one_asked() {
-        let mut bench = Bench { synth: TestSynth::default(), waiting: vec![], sent: vec![], whys: vec![] };
+        let mut bench = Bench {
+            synth: TestSynth::default(),
+            waiting: vec![],
+            sent: vec![],
+            whys: vec![],
+        };
         let found = find(&mut bench, &lib(), &server, Some("synth b")).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].port, "Test Synth B");
         assert!(bench.sent.iter().all(|(p, _)| p == "Test Synth B"));
-        assert_eq!(find(&mut bench, &lib(), &server, Some("0")).unwrap()[0].port, "Test Synth A", "a port by its index");
-        assert!(find(&mut bench, &lib(), &server, Some("nope")).unwrap_err().contains("no MIDI output named like"));
+        assert_eq!(
+            find(&mut bench, &lib(), &server, Some("0")).unwrap()[0].port,
+            "Test Synth A",
+            "a port by its index"
+        );
+        assert!(find(&mut bench, &lib(), &server, Some("nope"))
+            .unwrap_err()
+            .contains("no MIDI output named like"));
     }
 
     #[test]
     fn a_silent_synth_says_so() {
         struct Silent;
         impl Midi for Silent {
-            fn outputs(&self) -> Vec<String> { vec!["Test Synth".into()] }
-            fn send(&mut self, _: &str, _: &[Vec<u8>], _: &str) -> Result<(), String> { Ok(()) }
-            fn received(&mut self, _: Duration) -> Vec<(String, Vec<u8>)> { vec![] }
+            fn outputs(&self) -> Vec<String> {
+                vec!["Test Synth".into()]
+            }
+            fn send(&mut self, _: &str, _: &[Vec<u8>], _: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn received(&mut self, _: Duration) -> Vec<(String, Vec<u8>)> {
+                vec![]
+            }
         }
-        let f = Found { synth: "Test_Synth".into(), name: "Test Synth".into(), channel: 3, port: "Test Synth".into(),
-            devices: vec![], firmware: None };
-        assert!(take(&mut Silent, &server, &f, None, Duration::from_millis(200)).unwrap_err().contains("did not send its sound"));
+        let f = Found {
+            synth: "Test_Synth".into(),
+            name: "Test Synth".into(),
+            channel: 3,
+            port: "Test Synth".into(),
+            devices: vec![],
+            firmware: None,
+        };
+        assert!(
+            take(&mut Silent, &server, &f, None, Duration::from_millis(200))
+                .unwrap_err()
+                .contains("did not send its sound")
+        );
     }
 
     #[test]

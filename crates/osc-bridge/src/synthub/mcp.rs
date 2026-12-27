@@ -1442,7 +1442,7 @@ fn take_sound(
     if let Some(file) = args["file"]
         .as_str()
         .map(Path::new)
-        .filter(|f| !confirmed(args) && f.symlink_metadata().is_ok())
+        .filter(|f| !replace_file(args) && f.symlink_metadata().is_ok())
     {
         return Err(crate::librarian::file_in_the_way(file));
     }
@@ -1455,6 +1455,7 @@ fn take_sound(
     let mut midi = Agreed {
         inner: hardware.as_mut(),
         confirmed: confirmed(args),
+        also: "",
     };
     let judge = |heard: &[(String, Vec<u8>)]| link.kept_ports(heard);
     let searched = search_judged(
@@ -1475,37 +1476,35 @@ fn take_sound(
     let program = args["program"].as_u64().map(|p| p.saturating_sub(1));
     let taken = take(&mut midi, &ask, f, program, Duration::from_secs(10))?;
     drop(hardware);
-    let file = match args["file"].as_str() {
-        Some(p) => PathBuf::from(p),
+    let (file, aside) = match args["file"].as_str().map(Path::new) {
+        Some(wanted) => {
+            let written =
+                crate::librarian::write_received(wanted, &taken.messages, replace_file(args))
+                    .map_err(|e| format!("{e:#}"))?;
+            let aside = if written == wanted {
+                String::new()
+            } else {
+                crate::librarian::kept_aside(wanted, &written)
+            };
+            (written, aside)
+        }
         // In the temporary folder, under a name of its own: kept, since it is the user's sound.
         None => {
-            tempfile::Builder::new()
-                .prefix(&format!(
-                    "{}-{}-",
-                    crate::mcp::slugify(&f.name, '-'),
-                    crate::mcp::slugify(
-                        if taken.name.is_empty() {
-                            "sound"
-                        } else {
-                            &taken.name
-                        },
-                        '-'
-                    )
-                ))
-                .suffix(".syx")
-                .tempfile()
-                .and_then(|t| t.keep().map_err(|e| e.error))
-                .map_err(|e| e.to_string())?
-                .1
+            let name = if taken.name.is_empty() {
+                "sound"
+            } else {
+                &taken.name
+            };
+            let file = crate::librarian::new_temporary_syx(&format!(
+                "{}-{}-",
+                crate::mcp::slugify(&f.name, '-'),
+                crate::mcp::slugify(name, '-')
+            ))
+            .map_err(|e| format!("{e:#}"))?;
+            crate::librarian::write_syx(&file, &taken.messages).map_err(|e| format!("{e:#}"))?;
+            (file, String::new())
         }
     };
-    // The default file is the one just made for it.
-    let write = if args["file"].is_string() && !confirmed(args) {
-        crate::librarian::write_new_syx
-    } else {
-        crate::librarian::write_syx
-    };
-    write(&file, &taken.messages).map_err(|e| format!("{e:#}"))?;
     let synth = lib["synths"]
         .as_array()
         .into_iter()
@@ -1525,7 +1524,7 @@ fn take_sound(
         .iter()
         .map(|(port, error)| format!(" The synth on {port:?}, if any, was not recognised: {error}"))
         .collect();
-    Ok(content_structured(&format!("Took {:?} from {} on {} ({} message(s), {bytes} bytes), saved to {}. {share}{}{unrecognised}",
+    Ok(content_structured(&format!("Took {:?} from {} on {} ({} message(s), {bytes} bytes), saved to {}.{aside} {share}{}{unrecognised}",
         taken.name, f.name, f.port, taken.messages.len(), file.display(),
         note.as_ref().and_then(Value::as_str).map(|n| format!(" Note: {n}")).unwrap_or_default()), structured))
 }
@@ -1533,6 +1532,11 @@ fn take_sound(
 /// Whether the person agreed (`confirm_overwrite: true`).
 fn confirmed(args: &Value) -> bool {
     args.get("confirm_overwrite").and_then(Value::as_bool) == Some(true)
+}
+
+/// Whether the person agreed to replace a file of this machine (`replace_file: true`).
+fn replace_file(args: &Value) -> bool {
+    args.get("replace_file").and_then(Value::as_bool) == Some(true)
 }
 
 /// Fetch a shared preset's messages from the server and play them into a
@@ -1575,6 +1579,7 @@ fn load_preset(
             let mut midi = super::take::Agreed {
                 inner: hardware.as_mut(),
                 confirmed: confirmed(args),
+                also: ", which agrees both to these requests and to replacing the sound the device holds",
             };
             let judge = |heard: &[(String, Vec<u8>)]| link.kept_ports(heard);
             let searched = super::take::search_judged(
@@ -1617,7 +1622,8 @@ fn load_preset(
     {
         return Err(format!(
             "{id} carries patch data, which replaces the sound the device holds: ask the user, \
-            then pass confirm_overwrite: true"
+            then pass confirm_overwrite: true, which agrees both to the SysEx requests that recognise the synth \
+            and to replacing that sound"
         ));
     }
     let mut hardware = open().map_err(|e| e.to_string())?;
@@ -1677,7 +1683,8 @@ fn local_link_tools() -> [Value; 2] {
                     "port": { "type": "string", "description": "MIDI port of the synth: index or name fragment (detect_hardware). Default: every port." },
                     "program": { "type": "integer", "minimum": 1, "description": "A stored program (from 1) instead of the sound being played." },
                     "file": { "type": "string", "description": "Where to save the .syx file (default: the system's temporary folder)." },
-                    "confirm_overwrite": { "type": "boolean", "description": "True once the user agreed to the SysEx messages sent to the synth (the requests that read its sound), and to replace the file when it exists; without it only the Identity Request is sent and no file is replaced." }
+                    "confirm_overwrite": { "type": "boolean", "description": "True once the user agreed to the SysEx messages sent to the synth (the requests that read its sound); without it only the Identity Request is sent. It replaces no file." },
+                    "replace_file": { "type": "boolean", "description": "True once the user agreed to replace the file when it exists; without it an existing file is left as it is and nothing is asked of the synth." }
                 },
                 "additionalProperties": false
             },
@@ -1701,14 +1708,14 @@ fn local_link_tools() -> [Value; 2] {
         }),
         json!({
             "name": "load_preset",
-            "description": "Load a shared preset (find_presets, get_preset) into a device plugged into this computer: its settings are sent by driver address, its patch data as SysEx. Patch data replaces the sound in the device's edit buffer or memory: ask the user, then pass confirm_overwrite: true. Afterwards, tell SyntHub how it went with report_preset.",
+            "description": "Load a shared preset (find_presets, get_preset) into a device plugged into this computer: its settings are sent by driver address, its patch data as SysEx. Patch data replaces the sound in the device's edit buffer or memory: ask the user, then pass confirm_overwrite: true, which agrees both to the SysEx requests that recognise the synth and to replacing the sound the device holds. Afterwards, tell SyntHub how it went with report_preset.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "id": { "type": "string" },
                     "out_port": { "type": "string", "description": "MIDI OUT port of the device: index or name fragment (detect_hardware)." },
                     "gap_ms": { "type": "integer", "description": "Pause between messages, 0-2000 ms (default 50)." },
-                    "confirm_overwrite": { "type": "boolean", "description": "True once the user agreed; needed when the preset carries patch data." }
+                    "confirm_overwrite": { "type": "boolean", "description": "True once the user agreed to the SysEx requests sent to recognise the synth and to replacing the sound the device holds; needed for those requests and when the preset carries patch data." }
                 },
                 "required": ["id", "out_port"],
                 "additionalProperties": false

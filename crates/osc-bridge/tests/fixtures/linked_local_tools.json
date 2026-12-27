@@ -22,7 +22,11 @@
           },
           "confirm_overwrite": {
             "type": "boolean",
-            "description": "True once the user agreed to the SysEx messages sent to the synth (the requests that read its sound), and to replace the file when it exists; without it only the Identity Request is sent and no file is replaced."
+            "description": "True once the user agreed to the SysEx messages sent to the synth (the requests that read its sound); without it only the Identity Request is sent. It replaces no file."
+          },
+          "replace_file": {
+            "type": "boolean",
+            "description": "True once the user agreed to replace the file when it exists; without it an existing file is left as it is and nothing is asked of the synth."
           }
         },
         "additionalProperties": false
@@ -92,7 +96,7 @@
     },
     {
       "name": "load_preset",
-      "description": "Load a shared preset (find_presets, get_preset) into a device plugged into this computer: its settings are sent by driver address, its patch data as SysEx. Patch data replaces the sound in the device's edit buffer or memory: ask the user, then pass confirm_overwrite: true. Afterwards, tell SyntHub how it went with report_preset.",
+      "description": "Load a shared preset (find_presets, get_preset) into a device plugged into this computer: its settings are sent by driver address, its patch data as SysEx. Patch data replaces the sound in the device's edit buffer or memory: ask the user, then pass confirm_overwrite: true, which agrees both to the SysEx requests that recognise the synth and to replacing the sound the device holds. Afterwards, tell SyntHub how it went with report_preset.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -109,7 +113,7 @@
           },
           "confirm_overwrite": {
             "type": "boolean",
-            "description": "True once the user agreed; needed when the preset carries patch data."
+            "description": "True once the user agreed to the SysEx requests sent to recognise the synth and to replacing the sound the device holds; needed for those requests and when the preset carries patch data."
           }
         },
         "required": [

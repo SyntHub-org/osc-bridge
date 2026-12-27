@@ -435,7 +435,7 @@
       "description": "Back up a hardware device's presets as a .syx file. The device is named (device: a catalogue id or OSC prefix, see list_devices): its driver says which messages are its sounds, on any channel or device number, and how to ask for them. Listens on the device's MIDI input and records those messages (a 'bulk dump'), stopping 3 s after the last one. Either the user starts the dump from the device's menu during the call, or pass out_port and the driver's dump request is sent. Use detect_hardware first to find the ports.",
       "inputSchema": {
         "properties": {
-          "confirm_overwrite": {
+          "replace_file": {
             "description": "True once the user agreed to replace the file when it exists; without it an existing file is left as it is and nothing is asked of the device.",
             "type": "boolean"
           },

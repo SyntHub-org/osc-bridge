@@ -953,7 +953,7 @@ pub fn local_tool_schemas() -> Value {
                         "file": { "type": "string", "description": "Path of the .syx file to write." },
                         "out_port": { "type": "string", "description": "MIDI OUT port: the driver's dump request is sent on it first (index or name fragment)." },
                         "max_seconds": { "type": "integer", "description": "Give up after this long, 1-600 (default 60)." },
-                        "confirm_overwrite": { "type": "boolean", "description": "True once the user agreed to replace the file when it exists; without it an existing file is left as it is and nothing is asked of the device." }
+                        "replace_file": { "type": "boolean", "description": "True once the user agreed to replace the file when it exists; without it an existing file is left as it is and nothing is asked of the device." }
                     },
                     "required": ["device", "in_port", "file"]
                 },
@@ -1178,12 +1178,12 @@ pub fn call_local(
             let file = args.get("file").and_then(Value::as_str).ok_or("missing file")?;
             let out_port = args.get("out_port").and_then(Value::as_str);
             let max = args.get("max_seconds").and_then(Value::as_u64).unwrap_or(60).clamp(1, 600);
-            let agreed = args.get("confirm_overwrite").and_then(Value::as_bool) == Some(true);
+            let replace = args.get("replace_file").and_then(Value::as_bool) == Some(true);
             let dev = preset_device(index, wanted)?;
-            if !agreed && Path::new(file).symlink_metadata().is_ok() {
+            if !replace && Path::new(file).symlink_metadata().is_ok() {
                 return Err(crate::librarian::file_in_the_way(Path::new(file)));
             }
-            backup_presets(&dev, in_port, Path::new(file), out_port, max, agreed)
+            backup_presets(&dev, in_port, Path::new(file), out_port, max, replace)
         }
         "restore_presets" => {
             let wanted = device_arg(args)?;
@@ -2275,7 +2275,7 @@ fn backup_presets(
     max_secs: u64,
     replace: bool,
 ) -> Result<Value, String> {
-    use crate::librarian::{backup_from_device, write_new_syx, write_syx};
+    use crate::librarian::{backup_from_device, kept_aside, write_received};
     let cap = backup_from_device(
         dev,
         in_port,
@@ -2287,15 +2287,19 @@ fn backup_presets(
     if cap.messages.is_empty() {
         return Err(format!("no sound of {} received within {max_secs} s — start the dump from the device's menu, or pass out_port to send the driver's request", dev.device.name));
     }
-    let write = if replace { write_syx } else { write_new_syx };
-    write(file, &cap.messages).map_err(|e| format!("{e:#}"))?;
-    let structured = json!({ "file": file.display().to_string(), "messages": cap.messages.len(), "bytes": cap.bytes });
+    let written = write_received(file, &cap.messages, replace).map_err(|e| format!("{e:#}"))?;
+    let aside = if written == file {
+        String::new()
+    } else {
+        format!(".{}", kept_aside(file, &written))
+    };
+    let structured = json!({ "file": written.display().to_string(), "messages": cap.messages.len(), "bytes": cap.bytes });
     Ok(content_structured(
         &format!(
-            "Saved {} SysEx message(s), {} bytes, to {}",
+            "Saved {} SysEx message(s), {} bytes, to {}{aside}",
             cap.messages.len(),
             cap.bytes,
-            file.display()
+            written.display()
         ),
         structured,
     ))
