@@ -537,7 +537,7 @@
   },
   {
     "name": "submit_fix",
-    "description": "Propose a correction, published once 3 signed-in people validate it, credited to you, under the sheet's licence.",
+    "description": "Propose a correction, published once 3 signed-in people validate it, credited to you, under its licence (list_fixes).",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -617,7 +617,7 @@
   },
   {
     "name": "share_preset",
-    "description": "Share the user's own sound (never factory, bought or downloaded) under CC BY-SA 4.0: SysEx, settings, MIDI file or capture code. On database_locked, retry.",
+    "description": "Share the user's own sound (never factory, bought or downloaded) under CC BY-SA 4.0: SysEx, settings, MIDI file or capture code, 1 MiB at most. On database_locked, retry.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -752,7 +752,7 @@
   },
   {
     "name": "update_preset",
-    "description": "New version of your preset: given content replaces it.",
+    "description": "New version of your preset: given content replaces it, 1 MiB at most.",
     "inputSchema": {
       "type": "object",
       "properties": {

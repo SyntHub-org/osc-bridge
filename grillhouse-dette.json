@@ -97,16 +97,6 @@
         "count": 1
       }
     },
-    "crates/osc-bridge/src/capture.rs": {
-      "rustfmt": {
-        "count": 1
-      }
-    },
-    "crates/osc-bridge/src/detect.rs": {
-      "rustfmt": {
-        "count": 1
-      }
-    },
     "crates/osc-bridge/src/detect/tests.rs": {
       "rustfmt": {
         "count": 1
@@ -162,22 +152,12 @@
         "count": 1
       }
     },
-    "crates/osc-bridge/src/mcp.rs": {
-      "rustfmt": {
-        "count": 1
-      }
-    },
     "crates/osc-bridge/src/mcp/tests.rs": {
       "rustfmt": {
         "count": 1
       }
     },
     "crates/osc-bridge/src/midi_codec.rs": {
-      "rustfmt": {
-        "count": 1
-      }
-    },
-    "crates/osc-bridge/src/midi_port.rs": {
       "rustfmt": {
         "count": 1
       }
@@ -267,37 +247,12 @@
         "count": 1
       }
     },
-    "crates/osc-bridge/src/synthub/connect.rs": {
-      "rustfmt": {
-        "count": 1
-      }
-    },
     "crates/osc-bridge/src/synthub/connect/private.rs": {
       "rustfmt": {
         "count": 1
       }
     },
-    "crates/osc-bridge/src/synthub/connect/tests.rs": {
-      "rustfmt": {
-        "count": 1
-      }
-    },
-    "crates/osc-bridge/src/synthub/learn.rs": {
-      "rustfmt": {
-        "count": 1
-      }
-    },
     "crates/osc-bridge/src/synthub/learn/tests.rs": {
-      "rustfmt": {
-        "count": 1
-      }
-    },
-    "crates/osc-bridge/src/synthub/mcp.rs": {
-      "rustfmt": {
-        "count": 1
-      }
-    },
-    "crates/osc-bridge/src/synthub/mcp/dialogue.rs": {
       "rustfmt": {
         "count": 1
       }
@@ -313,11 +268,6 @@
       }
     },
     "crates/osc-bridge/src/synthub/online/tests.rs": {
-      "rustfmt": {
-        "count": 1
-      }
-    },
-    "crates/osc-bridge/src/synthub/relay_protocol.rs": {
       "rustfmt": {
         "count": 1
       }
@@ -778,11 +728,6 @@
       }
     },
     "crates/osc-bridge/tests/it/relay_account.rs": {
-      "rustfmt": {
-        "count": 1
-      }
-    },
-    "crates/osc-bridge/tests/it/relay_frames.rs": {
       "rustfmt": {
         "count": 1
       }
