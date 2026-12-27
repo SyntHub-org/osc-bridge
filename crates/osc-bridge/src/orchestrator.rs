@@ -58,8 +58,8 @@ use crate::device::sent_message;
 use crate::runtime::{
     answer_query, bridge_query_replies, bridge_status_replies, build_forward_msg,
     dispatch_osc_to_device, dispatch_to_device, each_message_then_sync, handle_midi_in,
-    match_osc_path, run_osc_reply_loop, send_osc_to_target, udp_reply_to, ws_reply_to,
-    DeviceDispatch, OscDeviceHandle, ReplyTo, SendOsc,
+    match_osc_path, may_overwrite, run_osc_reply_loop, send_osc_to_target, udp_reply_to,
+    unconfirmed, ws_reply_to, DeviceDispatch, OscDeviceHandle, ReplyTo, SendOsc,
 };
 use osd::Device;
 
@@ -126,12 +126,7 @@ fn dispatch_into_owner(
     reply_to: &ReplyTo,
     from: SocketAddr,
 ) -> bool {
-    let owner = prefix_map
-        .iter()
-        .filter(|(p, _)| crate::device::under_prefix(&msg.addr, p).is_some())
-        .max_by_key(|(p, _)| p.len())
-        .map(|(_, i)| *i);
-    match owner {
+    match owner_of(&msg.addr, prefix_map) {
         Some(idx) => {
             match &devices[idx] {
                 LoadedDevice::Midi(m) => {
@@ -520,7 +515,7 @@ impl Orchestrator {
                 cfg.routes.len()
             );
         }
-        let links = Arc::new(Links::new(&cfg.routes, &devices));
+        let links = Links::new(&cfg.routes, &devices);
         if !cfg.routes.is_empty() {
             eprintln!("Routes: {} declared", cfg.routes.len());
             for r in &cfg.routes {
@@ -538,8 +533,11 @@ impl Orchestrator {
 
         // Share device state + routing tables across the main loop, the
         // MIDI-IN callbacks, and the OSC reply listeners.
-        let devices = Arc::new(devices);
-        let prefix_map = Arc::new(prefix_map);
+        let hosted = Arc::new(Hosted {
+            devices,
+            prefix_map,
+            links,
+        });
 
         // Route-aware send_osc: broadcasts to clients, then re-injects matching
         // messages through the routing layer. Self-referential (replies from a
@@ -547,9 +545,7 @@ impl Orchestrator {
         let routed_holder: Arc<OnceLock<SendOsc>> = Arc::new(OnceLock::new());
         let routed_send: SendOsc = {
             let raw = raw_send.clone();
-            let devices = devices.clone();
-            let prefix_map = prefix_map.clone();
-            let links = links.clone();
+            let hosted = hosted.clone();
             let holder = routed_holder.clone();
             // Links re-inject with no real sender: a fault is broadcast, nothing is answered.
             let nobody: ReplyTo = Arc::new(|_, _| {});
@@ -558,9 +554,9 @@ impl Orchestrator {
                 if let Some(self_send) = holder.get() {
                     apply_routes(
                         &msg,
-                        &links.table.snapshot(),
-                        &devices,
-                        &prefix_map,
+                        &hosted.links.table.snapshot(),
+                        &hosted.devices,
+                        &hosted.prefix_map,
                         self_send,
                         &nobody,
                     );
@@ -576,13 +572,12 @@ impl Orchestrator {
         let mut ws_local = None;
         if let (Some(bind), Some(wsc)) = (&cfg.osc.ws_bind, &ws_clients) {
             let dispatch_cb: crate::ws::WsDispatch = {
-                let devices = devices.clone();
-                let prefix_map = prefix_map.clone();
-                let links = links.clone();
+                let hosted = hosted.clone();
                 let send = routed_send.clone();
+                let raw = raw_send.clone();
                 let reply_to = ws_reply.clone();
                 Arc::new(move |pkt, from| {
-                    orch_dispatch(pkt, &devices, &prefix_map, &links, &send, &reply_to, from);
+                    orch_dispatch(pkt, &hosted, &send, &raw, &reply_to, from);
                 })
             };
             let local = crate::ws::serve(
@@ -608,7 +603,7 @@ impl Orchestrator {
                 .clone();
             // Reuse the device's own dispatch state (Arc<Device> + scripts +
             // dynamic routes) so MIDI-IN decoding matches the single-device path.
-            let (dev_cb, routes_cb, scripts_cb) = match &devices[p.device_idx] {
+            let (dev_cb, routes_cb, scripts_cb) = match &hosted.devices[p.device_idx] {
                 LoadedDevice::Midi(m) => (
                     m.dispatch.device.clone(),
                     m.dispatch.routes.clone(),
@@ -635,14 +630,14 @@ impl Orchestrator {
             let bind = format!("0.0.0.0:{}", p.reply_port);
             let reply_sock =
                 UdpSocket::bind(&bind).with_context(|| format!("bind OSC reply socket {bind}"))?;
-            let dev_cb = devices[p.device_idx].device().clone();
+            let dev_cb = hosted.devices[p.device_idx].device().clone();
             let dev_cb = Arc::new(dev_cb);
             let send_cb = routed_send.clone();
             eprintln!("  OSC REPLY {bind} ({})", dev_cb.device.osc_prefix);
             std::thread::spawn(move || run_osc_reply_loop(reply_sock, dev_cb, send_cb));
         }
 
-        for d in devices.iter() {
+        for d in hosted.devices.iter() {
             for line in crate::device::not_played_lines(d.device()) {
                 eprintln!("{line}");
             }
@@ -650,7 +645,7 @@ impl Orchestrator {
 
         // --- Fire startup subscriptions for software devices ---
         let empty: HashMap<String, rosc::OscType> = HashMap::new();
-        for d in devices.iter() {
+        for d in hosted.devices.iter() {
             if let LoadedDevice::Osc(h) = d {
                 for sub in h.device.subscriptions.iter().flatten() {
                     if sub.on.is_some_and(|on| on != osd::SubscriptionOn::Startup) {
@@ -670,11 +665,11 @@ impl Orchestrator {
         let sock =
             UdpSocket::bind(&cfg.osc.bind).with_context(|| format!("bind {}", cfg.osc.bind))?;
         let udp_reply: ReplyTo = udp_reply_to(sock.try_clone()?, client_addrs.clone());
-        let served: Vec<Device> = devices.iter().map(|d| d.device().clone()).collect();
+        let served: Vec<Device> = hosted.devices.iter().map(|d| d.device().clone()).collect();
         crate::runtime::serve_oscquery(&cfg.osc.oscquery_bind, &served, &sock, ws_local)?;
         eprintln!(
             "Orchestrator ready. {} device(s) on {}",
-            devices.len(),
+            hosted.devices.len(),
             cfg.osc.bind
         );
         for c in &client_addrs {
@@ -696,7 +691,7 @@ impl Orchestrator {
                     // straight back to a caller that is not a configured client, and to every
                     // client and WebSocket peer through the broadcast.
                     if let OscPacket::Message(m) = &pkt {
-                        if let Some(replies) = links.control(m) {
+                        if let Some(replies) = hosted.links.control(m) {
                             for r in replies {
                                 if !client_addrs.contains(&from) {
                                     if let Ok(bytes) =
@@ -712,18 +707,10 @@ impl Orchestrator {
                     }
                     if matches!(&pkt, OscPacket::Message(m) if m.addr.starts_with("/bridge/")) {
                         let devs: Vec<Device> =
-                            devices.iter().map(|d| d.device().clone()).collect();
+                            hosted.devices.iter().map(|d| d.device().clone()).collect();
                         answer_query(&sock, &pkt, from, &devs, &client_addrs);
                     }
-                    orch_dispatch(
-                        pkt,
-                        &devices,
-                        &prefix_map,
-                        &links,
-                        &routed_send,
-                        &udp_reply,
-                        from,
-                    )
+                    orch_dispatch(pkt, &hosted, &routed_send, &raw_send, &udp_reply, from)
                 }
                 Err(e) => eprintln!("OSC decode err: {e}"),
             }
@@ -734,27 +721,94 @@ impl Orchestrator {
 /// One packet: each message in order, then the `/bridge/done` of each `/bridge/sync` it carried.
 fn orch_dispatch(
     pkt: OscPacket,
-    devices: &[LoadedDevice],
-    prefix_map: &HashMap<String, usize>,
-    links: &Links,
+    hosted: &Arc<Hosted>,
     send_osc: &SendOsc,
+    raw: &SendOsc,
     reply_to: &ReplyTo,
     from: SocketAddr,
 ) {
     each_message_then_sync(pkt, reply_to, from, |m| {
-        orch_handle(m, devices, prefix_map, links, send_osc, reply_to, from)
+        orch_handle(m, hosted, send_osc, raw, reply_to, from)
     });
 }
 
+/// What a message is handled against: the loaded devices and the table of links.
+struct Hosted {
+    devices: Vec<LoadedDevice>,
+    prefix_map: HashMap<String, usize>,
+    links: Links,
+}
+
+impl Hosted {
+    /// Whether playing `addr` may change what a device keeps in memory. An OSC device is a
+    /// program the person configured; an address nobody owns plays nothing.
+    fn may_overwrite(&self, addr: &str) -> bool {
+        match owner_of(addr, &self.prefix_map).map(|i| &self.devices[i]) {
+            Some(LoadedDevice::Midi(m)) => may_overwrite(&m.dispatch, addr),
+            _ => false,
+        }
+    }
+}
+
+/// The sender of a held message: what it emits waits, the links it follows play now (into the
+/// same hold), so that every frame the message would send is judged.
+fn held_sender(hosted: Arc<Hosted>, send: SendOsc) -> SendOsc {
+    Arc::new(move |msg: OscMessage| {
+        send(msg.clone());
+        let again = held_sender(hosted.clone(), send.clone());
+        let nobody: ReplyTo = Arc::new(|_, _| {});
+        apply_routes(
+            &msg,
+            &hosted.links.table.snapshot(),
+            &hosted.devices,
+            &hosted.prefix_map,
+            &again,
+            &nobody,
+        );
+    })
+}
+
+fn owner_of(addr: &str, prefix_map: &HashMap<String, usize>) -> Option<usize> {
+    prefix_map
+        .iter()
+        .filter(|(p, _)| crate::device::under_prefix(addr, p).is_some())
+        .max_by_key(|(p, _)| p.len())
+        .map(|(_, i)| *i)
+}
+
+/// One message. `send_osc` follows the links with what it is given; `raw` only tells the clients.
 fn orch_handle(
     msg: OscMessage,
-    devices: &[LoadedDevice],
-    prefix_map: &HashMap<String, usize>,
-    links: &Links,
+    hosted: &Arc<Hosted>,
     send_osc: &SendOsc,
+    raw: &SendOsc,
     reply_to: &ReplyTo,
     from: SocketAddr,
 ) {
+    if msg.addr == unconfirmed::UNCONFIRMED {
+        let told = unconfirmed::deferring(raw);
+        let held = held_sender(hosted.clone(), told.clone());
+        return unconfirmed::run(msg, send_osc, reply_to, from, |inner| {
+            if inner.addr != "/bridge/link/add" {
+                return orch_handle(inner, hosted, &held, &told, reply_to, from);
+            }
+            let ask = |a: &str| hosted.may_overwrite(a);
+            match hosted.links.add(&inner, Some(&ask)) {
+                Ok(replies) => {
+                    for r in replies {
+                        if !from.ip().is_unspecified() {
+                            reply_to(from, r.clone());
+                        }
+                        told(r);
+                    }
+                }
+                Err(why) => {
+                    crate::runtime::Answer::new(raw, reply_to, from).fault(&inner.addr, why)
+                }
+            }
+        });
+    }
+    let (devices, prefix_map, links) = (&hosted.devices, &hosted.prefix_map, &hosted.links);
     // Global: /bridge/link/* → change or list the links, answer through the clients.
     if let Some(replies) = links.control(&msg) {
         for reply in replies {
@@ -812,9 +866,7 @@ fn orch_handle(
 /// Not a published interface.
 #[doc(hidden)]
 pub struct BenchPath {
-    devices: Vec<LoadedDevice>,
-    prefix_map: HashMap<String, usize>,
-    links: Links,
+    hosted: Arc<Hosted>,
 }
 
 impl BenchPath {
@@ -839,9 +891,11 @@ impl BenchPath {
             .collect();
         let links = Links::new(links, &devices);
         Self {
-            devices,
-            prefix_map,
-            links,
+            hosted: Arc::new(Hosted {
+                devices,
+                prefix_map,
+                links,
+            }),
         }
     }
 
@@ -849,9 +903,8 @@ impl BenchPath {
     pub fn dispatch(&self, msg: OscMessage, send_osc: &SendOsc, reply_to: &ReplyTo) {
         orch_handle(
             msg,
-            &self.devices,
-            &self.prefix_map,
-            &self.links,
+            &self.hosted,
+            send_osc,
             send_osc,
             reply_to,
             internal_from(),

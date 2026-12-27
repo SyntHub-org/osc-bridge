@@ -520,3 +520,50 @@ fn an_undeclared_udp_reader_hears_the_midi_out_fault_once() {
     );
     assert_eq!(heard, [1, 1, 1]);
 }
+
+// ---- a bridge for one OSC device, and a message sent without the person's agreement ----
+
+#[test]
+fn an_osc_driver_bridge_handles_an_unconfirmed_message_and_answers_done() {
+    let program = udp_socket();
+    program
+        .set_read_timeout(Some(std::time::Duration::from_secs(30)))
+        .unwrap();
+    let target = program.local_addr().unwrap();
+    let dev = Arc::new(device(
+        r#","commands":[{"osc":"/cutoff","args":[{"name":"v","type":"int"}],
+            "forward":{"path":"/program/cutoff","args":[{"arg":"v"}]}}]"#,
+    ));
+    let cmds = build_command_map(&dev);
+    let target_sock = Arc::new(udp_socket());
+    let said: Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+    let (to_clients, to_sender) = (said.clone(), said.clone());
+    let send_osc: SendOsc = Arc::new(move |m| to_clients.lock().unwrap().push(m.addr));
+    let reply_to: ReplyTo = Arc::new(move |_, m| to_sender.lock().unwrap().push(m.addr));
+
+    dispatch_osc(
+        OscPacket::Message(OscMessage {
+            addr: unconfirmed::UNCONFIRMED.into(),
+            args: vec![OscType::String("/n/cutoff".into()), OscType::Int(64)],
+        }),
+        &dev,
+        &cmds,
+        (&target_sock, target),
+        &send_osc,
+        &reply_to,
+        "127.0.0.1:9999".parse().unwrap(),
+    );
+
+    let mut buf = [0u8; 65536];
+    let (n, _) = program
+        .recv_from(&mut buf)
+        .expect("the program hears the command");
+    let OscPacket::Message(m) = rosc::decoder::decode_udp(&buf[..n]).unwrap().1 else {
+        panic!("expected a message");
+    };
+    assert_eq!(
+        (m.addr, m.args),
+        ("/program/cutoff".into(), vec![OscType::Int(64)])
+    );
+    assert_eq!(*said.lock().unwrap(), [unconfirmed::DONE]);
+}

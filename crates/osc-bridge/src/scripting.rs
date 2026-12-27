@@ -161,7 +161,16 @@ impl ScriptEngine {
     /// Store the last value sent or received for the command at `osc`
     /// (its address as the driver writes it), for `parameterMap.get`.
     pub fn record_value(&self, osc: &str, value: i64) {
-        if let Ok(mut m) = self.values.lock() { m.insert(osc.to_string(), value); }
+        self.swap_value(osc, Some(value));
+    }
+
+    /// Set, or with None forget, the value of `osc`; the one it replaces.
+    pub(crate) fn swap_value(&self, osc: &str, value: Option<i64>) -> Option<i64> {
+        let mut m = self.values.lock().ok()?;
+        match value {
+            Some(v) => m.insert(osc.to_string(), v),
+            None => m.remove(osc),
+        }
     }
 
     fn new_inner(routes: Option<Arc<Mutex<DynamicRoutes>>>, dev: Option<&Device>) -> Result<Self> {

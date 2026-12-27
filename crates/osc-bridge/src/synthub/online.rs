@@ -345,7 +345,14 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 /// on the file before its text is written.
 fn write_whole(path: &Path, text: &str, rights: Option<std::fs::Permissions>) -> Result<()> {
     let tmp = with_suffix(path, ".tmp");
-    let written = std::fs::File::create(&tmp).and_then(|mut file| {
+    let mut open = std::fs::OpenOptions::new();
+    open.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    if let Some(rights) = &rights {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        open.mode(rights.mode());
+    }
+    let written = open.open(&tmp).and_then(|mut file| {
         if let Some(rights) = rights { file.set_permissions(rights)?; }
         file.write_all(text.as_bytes())
     }).and_then(|()| std::fs::rename(&tmp, path));
@@ -364,8 +371,40 @@ fn lock_beside(file: &Path) -> Result<std::fs::File> {
     Ok(lock)
 }
 
+/// The rights of a file holding an account: its owner reads and writes it, nobody else (on
+/// Windows the folder of the user holds them, as `file` says them).
+fn account_rights(file: &Path) -> Option<std::fs::Permissions> {
+    #[cfg(unix)]
+    {
+        let _ = file;
+        use std::os::unix::fs::PermissionsExt;
+        Some(std::fs::Permissions::from_mode(0o600))
+    }
+    #[cfg(not(unix))]
+    std::fs::metadata(file).ok().map(|m| m.permissions())
+}
+
+/// Narrow a file of accounts that others can reach to its owner. A failure does not stop the
+/// work and is said once on the standard error.
+fn owner_only(file: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        static SAID: std::sync::Once = std::sync::Once::new();
+        let open = std::fs::metadata(file).is_ok_and(|m| m.permissions().mode() & 0o077 != 0);
+        if let Some(rights) = account_rights(file).filter(|_| open) {
+            if let Err(e) = std::fs::set_permissions(file, rights) {
+                SAID.call_once(|| eprintln!("{}: its access rights could not be narrowed to its owner: {e}", file.display()));
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = file;
+}
+
 /// The account the file at `path` holds, when it holds one.
 pub(crate) fn read_account(path: &Path) -> Option<String> {
+    owner_only(path);
     std::fs::read_to_string(path).ok().map(|s| s.trim().to_ascii_lowercase()).filter(|id| is_user_id(id))
 }
 
@@ -375,16 +414,19 @@ fn previous_accounts_file(account: &Path) -> PathBuf {
 }
 
 /// Replace the account kept in `path` by `id`, under `lock_beside(path)`. The account the file
-/// holds, and `refused` when it is another, are noted in `previous_accounts_file` first, with
-/// the access rights of the account file. When a write fails the account file is left as it was.
+/// holds, and `refused` when it is another, are noted in `previous_accounts_file` first. Both
+/// files are its owner's alone. When a write fails the account file is left as it was.
 fn replace_account(path: &Path, id: &str, refused: Option<&str>) -> Result<()> {
-    let read = |file: &Path| match std::fs::read_to_string(file) {
-        Ok(text) => Ok(text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-        Err(e) => Err(e).with_context(|| format!("read {}", file.display())),
+    let read = |file: &Path| {
+        owner_only(file);
+        match std::fs::read_to_string(file) {
+            Ok(text) => Ok(text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+            Err(e) => Err(e).with_context(|| format!("read {}", file.display())),
+        }
     };
     let held = read(path)?.trim().to_ascii_lowercase();
-    let rights = std::fs::metadata(path).ok().map(|m| m.permissions());
+    let rights = account_rights(path);
     let old: Vec<&str> = [Some(held.as_str()).filter(|h| is_user_id(h)), refused].into_iter().flatten()
         .filter(|old| *old != id).collect();
     if !old.is_empty() {

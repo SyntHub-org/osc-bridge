@@ -22,7 +22,7 @@
           },
           "confirm_overwrite": {
             "type": "boolean",
-            "description": "True once the user agreed to the SysEx messages sent to the synth (the requests that read its sound); without it only the Identity Request is sent."
+            "description": "True once the user agreed to the SysEx messages sent to the synth (the requests that read its sound), and to replace the file when it exists; without it only the Identity Request is sent and no file is replaced."
           }
         },
         "additionalProperties": false

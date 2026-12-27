@@ -16,7 +16,7 @@ use rosc::OscMessage;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, RwLock};
 
-use super::{LoadedDevice, MapRule, RouteRule, ROUTE_MAX_DEPTH};
+use super::{interp_to_template, LoadedDevice, MapRule, RouteRule, ROUTE_MAX_DEPTH};
 use crate::device::under_prefix;
 use crate::runtime::{match_osc_path, parse_osc_tpl, Part};
 use osd::Device;
@@ -72,13 +72,21 @@ pub struct LinkTable {
 impl LinkTable {
     /// A table holding the links of the configuration file.
     pub fn new(file_links: &[RouteRule]) -> Self {
-        let all = file_links.iter().map(|r| Arc::new(CompiledRoute::new(r, Origin::File))).collect();
-        Self { current: RwLock::new(Arc::new(all)) }
+        let all = file_links
+            .iter()
+            .map(|r| Arc::new(CompiledRoute::new(r, Origin::File)))
+            .collect();
+        Self {
+            current: RwLock::new(Arc::new(all)),
+        }
     }
 
     /// The table as it is now; later changes do not alter it.
     pub(super) fn snapshot(&self) -> Arc<Vec<Arc<CompiledRoute>>> {
-        self.current.read().unwrap_or_else(|e| e.into_inner()).clone()
+        self.current
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Add a link made live.
@@ -105,8 +113,11 @@ impl LinkTable {
     /// Remove the link from `from` to `to`; false when there is none.
     pub fn remove(&self, from: &str, to: &str) -> bool {
         let mut cur = self.current.write().unwrap_or_else(|e| e.into_inner());
-        let next: Vec<Arc<CompiledRoute>> =
-            cur.iter().filter(|r| !(r.from == from && r.to_template == to)).cloned().collect();
+        let next: Vec<Arc<CompiledRoute>> = cur
+            .iter()
+            .filter(|r| !(r.from == from && r.to_template == to))
+            .cloned()
+            .collect();
         if next.len() == cur.len() {
             return false;
         }
@@ -116,7 +127,9 @@ impl LinkTable {
 }
 
 fn is_reachable_address(n: &serde_json::Value) -> bool {
-    n.get("ACCESS").and_then(serde_json::Value::as_i64).is_some_and(|a| a != 0)
+    n.get("ACCESS")
+        .and_then(serde_json::Value::as_i64)
+        .is_some_and(|a| a != 0)
 }
 
 /// What the devices' drivers have, to judge a link made live: the OSCQuery
@@ -141,7 +154,12 @@ impl KnownAddresses {
             unjudged: served.unserved_prefixes,
             passthrough: devs
                 .iter()
-                .filter(|d| d.device.transport.as_ref().is_some_and(|t| t.passthrough_prefix.is_some()))
+                .filter(|d| {
+                    d.device
+                        .transport
+                        .as_ref()
+                        .is_some_and(|t| t.passthrough_prefix.is_some())
+                })
                 .map(|d| d.device.osc_prefix.clone())
                 .collect(),
             prefixes: devs.iter().map(|d| d.device.osc_prefix.clone()).collect(),
@@ -149,11 +167,20 @@ impl KnownAddresses {
     }
 
     fn owner(&self, addr: &str) -> Option<&str> {
-        self.prefixes.iter().filter(|p| under_prefix(addr, p).is_some()).max_by_key(|p| p.len()).map(String::as_str)
+        self.prefixes
+            .iter()
+            .filter(|p| under_prefix(addr, p).is_some())
+            .max_by_key(|p| p.len())
+            .map(String::as_str)
     }
 
     fn has(&self, addr: &str) -> bool {
-        if self.passthrough.iter().chain(&self.unjudged).any(|p| under_prefix(addr, p).is_some()) {
+        if self
+            .passthrough
+            .iter()
+            .chain(&self.unjudged)
+            .any(|p| under_prefix(addr, p).is_some())
+        {
             return true;
         }
         let mut node = &self.namespace;
@@ -186,7 +213,9 @@ impl KnownAddresses {
     /// Refuse an address that no device owns, or that its driver does not have.
     fn check(&self, addr: &str, role: &str) -> Result<(), String> {
         if !addr.starts_with('/') {
-            return Err(format!("{role} {addr} is not an OSC address: it starts with '/'"));
+            return Err(format!(
+                "{role} {addr} is not an OSC address: it starts with '/'"
+            ));
         }
         let Some(owner) = self.owner(addr) else {
             return Err(format!("no device owns {addr} ({role} of the link)"));
@@ -194,12 +223,16 @@ impl KnownAddresses {
         if addr.contains('{') {
             // A pattern: a source must match some address; a target is filled in while a message runs.
             if role == "source" && !self.any_matches(&parse_osc_tpl(addr)) {
-                return Err(format!("{addr} matches no address of the drivers ({role} of the link)"));
+                return Err(format!(
+                    "{addr} matches no address of the drivers ({role} of the link)"
+                ));
             }
             return Ok(());
         }
         if !self.has(addr) {
-            return Err(format!("{addr} is not an address the driver of {owner} has ({role} of the link)"));
+            return Err(format!(
+                "{addr} is not an address the driver of {owner} has ({role} of the link)"
+            ));
         }
         Ok(())
     }
@@ -216,9 +249,18 @@ type Graph<'a> = HashMap<&'a str, Vec<&'a str>>;
 fn chain_through(table: &[Arc<CompiledRoute>], from: &str, to: &str) -> (Vec<String>, bool) {
     let owned = |chain: Vec<&str>| chain.into_iter().map(str::to_string).collect::<Vec<_>>();
     let (mut after, mut before) = (Graph::new(), Graph::new());
-    for r in table.iter().filter(|r| !r.from.contains('{') && !r.to_template.contains('{')) {
-        after.entry(r.from.as_str()).or_default().push(r.to_template.as_str());
-        before.entry(r.to_template.as_str()).or_default().push(r.from.as_str());
+    for r in table
+        .iter()
+        .filter(|r| !r.from.contains('{') && !r.to_template.contains('{'))
+    {
+        after
+            .entry(r.from.as_str())
+            .or_default()
+            .push(r.to_template.as_str());
+        before
+            .entry(r.to_template.as_str())
+            .or_default()
+            .push(r.from.as_str());
     }
     if from == to {
         return (owned(vec![from, to]), true);
@@ -301,12 +343,17 @@ fn number(a: &rosc::OscType) -> Option<f64> {
 }
 
 fn link_error(text: String) -> Vec<OscMessage> {
-    vec![OscMessage { addr: "/bridge/link/error".into(), args: vec![rosc::OscType::String(text)] }]
+    vec![OscMessage {
+        addr: "/bridge/link/error".into(),
+        args: vec![rosc::OscType::String(text)],
+    }]
 }
 
 fn two_texts(msg: &OscMessage) -> Option<(String, String)> {
     match (msg.args.first(), msg.args.get(1)) {
-        (Some(rosc::OscType::String(a)), Some(rosc::OscType::String(b))) => Some((a.clone(), b.clone())),
+        (Some(rosc::OscType::String(a)), Some(rosc::OscType::String(b))) => {
+            Some((a.clone(), b.clone()))
+        }
         _ => None,
     }
 }
@@ -315,33 +362,113 @@ const SCALING_HELP: &str = "the scaling is four numbers: input lo hi, output lo 
 
 impl Links {
     pub(super) fn new(file_links: &[RouteRule], devices: &[LoadedDevice]) -> Self {
-        Self { table: LinkTable::new(file_links), known: KnownAddresses::new(devices) }
+        Self {
+            table: LinkTable::new(file_links),
+            known: KnownAddresses::new(devices),
+        }
+    }
+
+    /// Answer `/bridge/link/add`. `ask` says whether playing an address may change what a device
+    /// keeps: the link of a held message that leads there, at once or through the table, is refused
+    /// with the reason, and not made.
+    pub(super) fn add(
+        &self,
+        msg: &OscMessage,
+        ask: Option<&dyn Fn(&str) -> bool>,
+    ) -> Result<Vec<OscMessage>, String> {
+        use rosc::OscType::String as Str;
+        let Some((from, to)) = two_texts(msg) else {
+            return Ok(link_error(
+                "add needs the source and the target addresses".into(),
+            ));
+        };
+        let map = match &msg.args[2..] {
+            [] => None,
+            [a, b, c, d] => match (number(a), number(b), number(c), number(d)) {
+                (Some(a), Some(b), Some(c), Some(d)) => Some(MapRule {
+                    from: [a, b],
+                    to: [c, d],
+                }),
+                _ => return Ok(link_error(SCALING_HELP.into())),
+            },
+            _ => return Ok(link_error(SCALING_HELP.into())),
+        };
+        // A pattern's addresses are known only when it plays: asked for whatever else it says.
+        if ask.is_some() && to.contains('{') {
+            return Err(format!(
+                "{to} is a pattern, which may overwrite what the device holds: the link was not made. \
+                 Ask the user, then add it with confirm_overwrite: true"
+            ));
+        }
+        let rule = RouteRule {
+            from: from.clone(),
+            to: to.clone(),
+            map,
+        };
+        let mut refusal = None;
+        let done = self
+            .known
+            .check(&from, "source")
+            .and_then(|()| self.known.check(&to, "target"))
+            .and_then(|()| {
+                self.table.insert_checked(rule, |table| {
+                    refuse_chain(table, &from, &to)?;
+                    refusal = ask.and_then(|ask| consent_refusal(table, &from, &to, ask));
+                    refusal.clone().map_or(Ok(()), Err)
+                })
+            });
+        if let Some(why) = refusal {
+            return Err(why);
+        }
+        Ok(match done {
+            Ok(()) => vec![OscMessage {
+                addr: "/bridge/link/added".into(),
+                args: vec![Str(from), Str(to)],
+            }],
+            Err(e) => link_error(e),
+        })
     }
 
     /// Answer `/bridge/link/add|remove|list`; None for any other address.
     pub(super) fn control(&self, msg: &OscMessage) -> Option<Vec<OscMessage>> {
         use rosc::OscType::{Float, Int, String as Str};
-        let reply = |addr: &str, args: Vec<rosc::OscType>| vec![OscMessage { addr: addr.into(), args }];
+        let reply = |addr: &str, args: Vec<rosc::OscType>| {
+            vec![OscMessage {
+                addr: addr.into(),
+                args,
+            }]
+        };
         match msg.addr.as_str() {
             "/bridge/link/list" => {
                 let snap = self.table.snapshot();
                 let mut out: Vec<OscMessage> = snap
                     .iter()
                     .map(|r| {
-                        let mut args =
-                            vec![Str(r.from.clone()), Str(r.to_template.clone()), Str(r.origin.as_str().into())];
+                        let mut args = vec![
+                            Str(r.from.clone()),
+                            Str(r.to_template.clone()),
+                            Str(r.origin.as_str().into()),
+                        ];
                         if let Some(m) = &r.map {
                             args.extend(m.from.iter().chain(m.to.iter()).map(|x| Float(*x as f32)));
                         }
-                        OscMessage { addr: "/bridge/link/list/item".into(), args }
+                        OscMessage {
+                            addr: "/bridge/link/list/item".into(),
+                            args,
+                        }
                     })
                     .collect();
-                out.push(OscMessage { addr: "/bridge/link/list/end".into(), args: vec![Int(snap.len() as i32)] });
+                out.push(OscMessage {
+                    addr: "/bridge/link/list/end".into(),
+                    args: vec![Int(snap.len() as i32)],
+                });
                 Some(out)
             }
             "/bridge/link/remove" => {
                 let Some((from, to)) = two_texts(msg) else {
-                    return Some(link_error("remove needs the source and the target addresses".into()));
+                    return Some(link_error(
+                        "remove needs the source and the target addresses".into(),
+                    ));
                 };
                 Some(if self.table.remove(&from, &to) {
                     reply("/bridge/link/removed", vec![Str(from), Str(to)])
@@ -349,32 +476,58 @@ impl Links {
                     link_error(format!("no link from {from} to {to}"))
                 })
             }
-            "/bridge/link/add" => {
-                let Some((from, to)) = two_texts(msg) else {
-                    return Some(link_error("add needs the source and the target addresses".into()));
-                };
-                let map = match &msg.args[2..] {
-                    [] => None,
-                    [a, b, c, d] => match (number(a), number(b), number(c), number(d)) {
-                        (Some(a), Some(b), Some(c), Some(d)) => Some(MapRule { from: [a, b], to: [c, d] }),
-                        _ => return Some(link_error(SCALING_HELP.into())),
-                    },
-                    _ => return Some(link_error(SCALING_HELP.into())),
-                };
-                let rule = RouteRule { from: from.clone(), to: to.clone(), map };
-                let done = self
-                    .known
-                    .check(&from, "source")
-                    .and_then(|()| self.known.check(&to, "target"))
-                    .and_then(|()| self.table.insert_checked(rule, |table| refuse_chain(table, &from, &to)));
-                Some(match done {
-                    Ok(()) => reply("/bridge/link/added", vec![Str(from), Str(to)]),
-                    Err(e) => link_error(e),
-                })
-            }
+            "/bridge/link/add" => self.add(msg, None).ok(),
             _ => None,
         }
     }
+}
+
+/// The reason a link of a held message is refused: from `to`, the table leads in any number of hops
+/// to an address that may change what a device keeps (`ask`), or a pattern whose addresses are
+/// unknown. The reason names every source the table already leads to `from`.
+fn consent_refusal(
+    table: &[Arc<CompiledRoute>],
+    from: &str,
+    to: &str,
+    ask: &dyn Fn(&str) -> bool,
+) -> Option<String> {
+    let mut reached = vec![to.to_string()];
+    let mut next = 0;
+    let target = loop {
+        let at = reached.get(next)?.clone();
+        next += 1;
+        if at.contains('{') || ask(&at) {
+            break at;
+        }
+        for r in table {
+            if let Some(caps) = match_osc_path(&r.from_parts, &at) {
+                let led = interp_to_template(&r.to_template, &caps);
+                if !reached.contains(&led) {
+                    reached.push(led);
+                }
+            }
+        }
+    };
+    let mut sources = vec![from.to_string()];
+    let mut next = 0;
+    while let Some(at) = sources.get(next).cloned() {
+        next += 1;
+        for r in table {
+            if match_osc_path(&parse_osc_tpl(&r.to_template), &at).is_some()
+                && !sources.contains(&r.from)
+            {
+                sources.push(r.from.clone());
+            }
+        }
+    }
+    let also = match &sources[1..] {
+        [] => String::new(),
+        more => format!(", and so would {}", more.join(", ")),
+    };
+    Some(format!(
+        "{from} would play {target}, which may overwrite what the device holds{also}: the link was not made. \
+         Ask the user, then add it with confirm_overwrite: true"
+    ))
 }
 
 /// Refuse a link already there, one more than the table holds, one that closes
@@ -394,7 +547,9 @@ fn refuse_chain(table: &[Arc<CompiledRoute>], from: &str, to: &str) -> Result<()
     }
     let hops = chain.len() - 1;
     if hops > ROUTE_MAX_DEPTH as usize {
-        return Err(format!("the link would make a chain of {hops} hops, over {ROUTE_MAX_DEPTH}: {shown}"));
+        return Err(format!(
+            "the link would make a chain of {hops} hops, over {ROUTE_MAX_DEPTH}: {shown}"
+        ));
     }
     Ok(())
 }

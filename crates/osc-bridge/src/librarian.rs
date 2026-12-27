@@ -122,7 +122,10 @@ pub fn split_sysex(bytes: &[u8]) -> Vec<Vec<u8>> {
 pub fn parse_hex(s: &str) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     for tok in s.split_whitespace() {
-        let digits = tok.strip_prefix("0x").or_else(|| tok.strip_prefix("0X")).unwrap_or(tok);
+        let digits = tok
+            .strip_prefix("0x")
+            .or_else(|| tok.strip_prefix("0X"))
+            .unwrap_or(tok);
         if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_hexdigit()) {
             bail!("{tok:?} is not a hex byte");
         }
@@ -130,7 +133,9 @@ pub fn parse_hex(s: &str) -> Result<Vec<u8>> {
             bail!("{tok:?} has an odd number of hex digits");
         }
         for i in (0..digits.len()).step_by(2) {
-            out.push(u8::from_str_radix(&digits[i..i + 2], 16).map_err(|e| anyhow!("{tok:?}: {e}"))?);
+            out.push(
+                u8::from_str_radix(&digits[i..i + 2], 16).map_err(|e| anyhow!("{tok:?}: {e}"))?,
+            );
         }
     }
     let mut in_sysex = false;
@@ -167,16 +172,25 @@ pub fn parse_one_sysex(s: &str) -> Result<Vec<u8>> {
 /// (`"minilab"`, case-insensitive).
 fn resolve_port<T>(ports: &[T], names: &[String], wanted: &str) -> Result<usize> {
     if let Ok(i) = wanted.parse::<usize>() {
-        if i < ports.len() { return Ok(i); }
+        if i < ports.len() {
+            return Ok(i);
+        }
         bail!("no MIDI port at index {i} ({} available)", ports.len());
     }
     let w = wanted.to_lowercase();
-    let hits: Vec<usize> = names.iter().enumerate()
-        .filter(|(_, n)| n.to_lowercase().contains(&w)).map(|(i, _)| i).collect();
+    let hits: Vec<usize> = names
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.to_lowercase().contains(&w))
+        .map(|(i, _)| i)
+        .collect();
     match hits.as_slice() {
         [i] => Ok(*i),
         [] => bail!("no MIDI port named like {wanted:?}; ports: {names:?}"),
-        _ => bail!("{wanted:?} matches several ports: {:?}", hits.iter().map(|&i| &names[i]).collect::<Vec<_>>()),
+        _ => bail!(
+            "{wanted:?} matches several ports: {:?}",
+            hits.iter().map(|&i| &names[i]).collect::<Vec<_>>()
+        ),
     }
 }
 
@@ -213,7 +227,12 @@ pub fn collect(source: &mut impl Source, window: Window) -> Result<Vec<Vec<u8>>,
     let mut messages = Vec::new();
     match source.next(window.first_reply) {
         Some(m) => messages.push(m),
-        None => return Err(format!("no reply from the device within the driver's reply timeout ({} ms)", window.first_reply.as_millis())),
+        None => {
+            return Err(format!(
+                "no reply from the device within the driver's reply timeout ({} ms)",
+                window.first_reply.as_millis()
+            ))
+        }
     }
     loop {
         let left = window.max.saturating_sub(source.elapsed());
@@ -250,18 +269,31 @@ pub fn capture(in_port: &str, request: Option<(&str, &[u8])>, window: Window) ->
     let mut input = MidiInput::new("osc-bridge-librarian-in")?;
     input.ignore(Ignore::None);
     let ports = input.ports();
-    let names: Vec<String> = ports.iter().map(|p| input.port_name(p).unwrap_or_default()).collect();
+    let names: Vec<String> = ports
+        .iter()
+        .map(|p| input.port_name(p).unwrap_or_default())
+        .collect();
     let idx = resolve_port(&ports, &names, in_port)?;
     let (tx, received) = std::sync::mpsc::channel();
-    let _conn = input.connect(&ports[idx], "osc-bridge-librarian-in", move |_, msg, _| {
-        if msg.first() == Some(&0xF0) {
-            for m in split_sysex(msg) {
-                let _ = tx.send(m);
-            }
-        }
-    }, ()).map_err(|e| anyhow!("open MIDI in {:?}: {e}", names[idx]))?;
+    let _conn = input
+        .connect(
+            &ports[idx],
+            "osc-bridge-librarian-in",
+            move |_, msg, _| {
+                if msg.first() == Some(&0xF0) {
+                    for m in split_sysex(msg) {
+                        let _ = tx.send(m);
+                    }
+                }
+            },
+            (),
+        )
+        .map_err(|e| anyhow!("open MIDI in {:?}: {e}", names[idx]))?;
 
-    let mut source = MidiSource { received, start: Instant::now() };
+    let mut source = MidiSource {
+        received,
+        start: Instant::now(),
+    };
     if let Some((out_port, bytes)) = request {
         send_messages(out_port, &split_sysex(bytes), Duration::ZERO)?;
     }
@@ -296,12 +328,17 @@ pub fn needs_confirmation(frame: &[u8]) -> bool {
 pub fn send_messages(out_port: &str, messages: &[Vec<u8>], gap: Duration) -> Result<()> {
     let output = MidiOutput::new("osc-bridge-librarian-out")?;
     let ports = output.ports();
-    let names: Vec<String> = ports.iter().map(|p| output.port_name(p).unwrap_or_default()).collect();
+    let names: Vec<String> = ports
+        .iter()
+        .map(|p| output.port_name(p).unwrap_or_default())
+        .collect();
     let idx = resolve_port(&ports, &names, out_port)?;
-    let mut conn = output.connect(&ports[idx], "osc-bridge-librarian-out")
+    let mut conn = output
+        .connect(&ports[idx], "osc-bridge-librarian-out")
         .map_err(|e| anyhow!("open MIDI out {:?}: {e}", names[idx]))?;
     for (i, m) in messages.iter().enumerate() {
-        conn.send(m).map_err(|e| anyhow!("send message {}: {e}", i + 1))?;
+        conn.send(m)
+            .map_err(|e| anyhow!("send message {}: {e}", i + 1))?;
         if !gap.is_zero() && i + 1 < messages.len() {
             std::thread::sleep(gap);
         }
@@ -313,27 +350,60 @@ pub fn send_messages(out_port: &str, messages: &[Vec<u8>], gap: Duration) -> Res
 /// (`programs::restore`): `target` is a bank and number for a sound that
 /// carries no place. A bank the driver says cannot be written is refused
 /// before the port is opened. The number of messages sent.
-pub fn restore_to_device(dev: &osd::Device, out_port: &str, file: &Path, target: Option<(&str, i64)>) -> Result<usize> {
+pub fn restore_to_device(
+    dev: &osd::Device,
+    out_port: &str,
+    file: &Path,
+    target: Option<(&str, i64)>,
+) -> Result<usize> {
     let msgs = read_syx(file)?;
-    let channel = dev.midi_out.as_ref().and_then(|m| m.default_channel).unwrap_or(0) & 0x0F;
-    let number = dev.identity.as_ref().and_then(|i| crate::device::kept(&i.device_id)).and_then(|d| d.default).map(|d| d as u8);
+    let channel = dev
+        .midi_out
+        .as_ref()
+        .and_then(|m| m.default_channel)
+        .unwrap_or(0)
+        & 0x0F;
+    let number = dev
+        .identity
+        .as_ref()
+        .and_then(|i| crate::device::kept(&i.device_id))
+        .and_then(|d| d.default)
+        .map(|d| d as u8);
     if let Some((bank, n)) = target {
         crate::programs::store(dev, bank, n, Some(channel)).map_err(|e| anyhow!(e))?;
     }
     let output = MidiOutput::new("osc-bridge-librarian-out")?;
     let ports = output.ports();
-    let names: Vec<String> = ports.iter().map(|p| output.port_name(p).unwrap_or_default()).collect();
+    let names: Vec<String> = ports
+        .iter()
+        .map(|p| output.port_name(p).unwrap_or_default())
+        .collect();
     let idx = resolve_port(&ports, &names, out_port)?;
-    let mut conn = output.connect(&ports[idx], "osc-bridge-librarian-out")
+    let mut conn = output
+        .connect(&ports[idx], "osc-bridge-librarian-out")
         .map_err(|e| anyhow!("open MIDI out {:?}: {e}", names[idx]))?;
-    crate::programs::restore(dev, &msgs, target, channel, number, &mut crate::programs::SystemClock,
-        &mut |m: &[u8]| conn.send(m).map_err(|e| e.to_string())).map_err(|e| anyhow!(e))
+    crate::programs::restore(
+        dev,
+        &msgs,
+        target,
+        channel,
+        number,
+        &mut crate::programs::SystemClock,
+        &mut |m: &[u8]| conn.send(m).map_err(|e| e.to_string()),
+    )
+    .map_err(|e| anyhow!(e))
 }
 
 /// Records the sounds `dev` sends on `in_port`, taking every message its
 /// driver's sound transfers recognise whatever the channel. With `out_port`,
 /// the driver's request is sent first (`programs.dump`).
-pub fn backup_from_device(dev: &osd::Device, in_port: &str, out_port: Option<&str>, idle: Duration, max: Duration) -> Result<Capture> {
+pub fn backup_from_device(
+    dev: &osd::Device,
+    in_port: &str,
+    out_port: Option<&str>,
+    idle: Duration,
+    max: Duration,
+) -> Result<Capture> {
     /// Records the wait the driver asks instead of sleeping: it becomes the first-reply bound of `capture`.
     struct Asked(Duration);
     impl crate::programs::Clock for Asked {
@@ -343,23 +413,63 @@ pub fn backup_from_device(dev: &osd::Device, in_port: &str, out_port: Option<&st
     }
     let mut asked = Asked(Duration::ZERO);
     let request = match out_port {
-        Some(port) => Some((port, crate::programs::dump_paced(dev, None, None, &mut asked).map_err(|e| anyhow!(e))?.concat())),
+        Some(port) => Some((
+            port,
+            crate::programs::dump_paced(dev, None, None, &mut asked)
+                .map_err(|e| anyhow!(e))?
+                .concat(),
+        )),
         None => None,
     };
     // The reply timeout the description states bounds the wait for the first message only; without one,
     // or with no request sent, the first message has as long as the capture.
-    let first_reply = if asked.0.is_zero() || request.is_none() { max } else { asked.0 };
-    let cap = capture(in_port, request.as_ref().map(|(p, b)| (*p, b.as_slice())), Window { first_reply, idle, max })?;
+    let first_reply = if asked.0.is_zero() || request.is_none() {
+        max
+    } else {
+        asked.0
+    };
+    let cap = capture(
+        in_port,
+        request.as_ref().map(|(p, b)| (*p, b.as_slice())),
+        Window {
+            first_reply,
+            idle,
+            max,
+        },
+    )?;
     let messages = crate::programs::backup_filter(dev, &cap.messages);
     let bytes = messages.iter().map(Vec::len).sum();
     Ok(Capture { messages, bytes })
 }
 
 pub fn write_syx(path: &Path, messages: &[Vec<u8>]) -> Result<()> {
+    make_folder(path)?;
+    std::fs::write(path, messages.concat()).with_context(|| format!("write {}", path.display()))
+}
+
+/// `write_syx` to a path where no file is: one that is there, however late it came, stays.
+pub(crate) fn write_new_syx(path: &Path, messages: &[Vec<u8>]) -> Result<()> {
+    use std::io::Write;
+    make_folder(path)?;
+    std::fs::File::create_new(path)
+        .and_then(|mut file| file.write_all(&messages.concat()))
+        .with_context(|| format!("write {}", path.display()))
+}
+
+/// The refusal of a file in the way, which says how to give the agreement.
+pub(crate) fn file_in_the_way(path: &Path) -> String {
+    format!(
+        "{} already exists: nothing was asked of the device. Ask the user, then call again with confirm_overwrite: true, \
+         or give another path",
+        path.display()
+    )
+}
+
+fn make_folder(path: &Path) -> Result<()> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     }
-    std::fs::write(path, messages.concat()).with_context(|| format!("write {}", path.display()))
+    Ok(())
 }
 
 pub fn read_syx(path: &Path) -> Result<Vec<Vec<u8>>> {

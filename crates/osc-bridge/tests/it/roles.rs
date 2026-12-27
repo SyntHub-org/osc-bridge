@@ -23,11 +23,13 @@ const D05: &str = crate::common::D05;
 type Seen = Arc<Mutex<Vec<(String, Vec<OscType>)>>>;
 
 /// A bridge on a free local port: records every message but its own `/bridge/*` ones, answers
-/// `/bridge/done <id>` to a `/bridge/sync <id>`, and, for an address it was told to answer,
+/// `/bridge/done <id>` to a `/bridge/sync <id>`, handles the message of a `/bridge/unconfirmed` and
+/// answers `/bridge/unconfirmed/done`, and, for an address it was told to answer,
 /// then sends back one message (a device's reply) to whoever asked.
 pub(crate) struct FakeBridge {
     pub(crate) addr: SocketAddr,
     seen: Seen,
+    packets: Seen,
     stop: Arc<AtomicBool>,
 }
 
@@ -44,6 +46,8 @@ impl FakeBridge {
             .iter()
             .map(|(q, a, v)| (q.to_string(), (a.to_string(), *v)))
             .collect();
+        let packets = Seen::default();
+        let packets2 = packets.clone();
         let (seen2, stop2) = (seen.clone(), stop.clone());
         std::thread::spawn(move || {
             let mut buf = [0u8; 65536];
@@ -58,7 +62,28 @@ impl FakeBridge {
                 flatten(pkt, &mut msgs);
                 let mut sync = None;
                 let mut reply = None;
-                for m in msgs {
+                let mut unconfirmed = false;
+                for m in &msgs {
+                    if m.addr != "/bridge/sync" {
+                        packets2
+                            .lock()
+                            .unwrap()
+                            .push((m.addr.clone(), m.args.clone()));
+                    }
+                }
+                for mut m in msgs {
+                    // The bridge handles the message it was asked to judge, then says it did.
+                    if m.addr == "/bridge/unconfirmed" {
+                        unconfirmed = true;
+                        let mut args = m.args.into_iter();
+                        let Some(OscType::String(addr)) = args.next() else {
+                            continue;
+                        };
+                        m = OscMessage {
+                            addr,
+                            args: args.collect(),
+                        };
+                    }
                     if m.addr == "/bridge/sync" {
                         sync = m.args.first().cloned();
                     } else if !m.addr.starts_with("/bridge/") {
@@ -72,6 +97,12 @@ impl FakeBridge {
                     let bytes = encoder::encode(&OscPacket::Message(m)).unwrap();
                     let _ = sock.send_to(&bytes, from);
                 };
+                if unconfirmed {
+                    send(OscMessage {
+                        addr: "/bridge/unconfirmed/done".into(),
+                        args: vec![],
+                    });
+                }
                 if let Some(id) = sync {
                     send(OscMessage {
                         addr: "/bridge/done".into(),
@@ -87,7 +118,18 @@ impl FakeBridge {
                 }
             }
         });
-        FakeBridge { addr, seen, stop }
+        FakeBridge {
+            addr,
+            seen,
+            packets,
+            stop,
+        }
+    }
+
+    /// Each message as it arrived, `/bridge/unconfirmed` and the other `/bridge/*` ones included
+    /// (`/bridge/sync` apart).
+    pub(crate) fn received_packets(&self) -> Vec<(String, Vec<OscType>)> {
+        self.packets.lock().unwrap().clone()
     }
 
     pub(crate) fn received(&self) -> Vec<(String, Vec<OscType>)> {
@@ -305,10 +347,7 @@ fn a_driver_loads_with_each_controls_role_default_range_steps_and_priority_as_os
     let dev = osc_bridge::device::load(root.path().join("zeta/synth.json")).unwrap();
     let res = &dev.cc_params.as_ref().unwrap().entries[1];
     assert_eq!(res.default, Some(50));
-    assert_eq!(
-        res.reference_scale(),
-        Some([0, 100])
-    );
+    assert_eq!(res.reference_scale(), Some([0, 100]));
     assert_eq!(res.step_count, Some(5));
     assert_eq!(res.priority, Some(2));
     assert_eq!(res.role.as_ref().unwrap().setting, "resonance");

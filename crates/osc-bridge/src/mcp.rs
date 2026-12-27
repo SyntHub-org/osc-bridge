@@ -875,7 +875,7 @@ pub fn local_tool_schemas() -> Value {
             },
             {
                 "name": "add_link",
-                "description": "Link two addresses of a running orchestrator, live: the next message at `from` also goes to `to`, with no restart. Optionally scale the first argument from an input range to an output range. Refused, with an error that names the address or the chain, when a device or an address is unknown to its driver, or when the chain of links would loop or pass four hops; nothing changes then.",
+                "description": "Link two addresses of a running orchestrator, live: the next message at `from` also goes to `to`, with no restart. Optionally scale the first argument from an input range to an output range. Refused, with an error that names the address or the chain, when a device or an address is unknown to its driver, or when the chain of links would loop or pass four hops; nothing changes then. A link whose target can overwrite a device's memory (anything but channel messages or a software device), directly or through the other links, also needs confirm_overwrite: true: it will play with nobody to ask.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -890,7 +890,8 @@ pub fn local_tool_schemas() -> Value {
                             },
                             "required": ["from", "to"]
                         },
-                        "target": { "type": "string", "description": "host:port of the orchestrator, defaults to --default-target" }
+                        "target": { "type": "string", "description": "host:port of the orchestrator, defaults to --default-target" },
+                        "confirm_overwrite": { "type": "boolean", "description": "True once the user agreed that the link may overwrite a device's memory when it plays." }
                     },
                     "required": ["from", "to"]
                 },
@@ -951,7 +952,8 @@ pub fn local_tool_schemas() -> Value {
                         "in_port": { "type": "string", "description": "MIDI IN port of the device: index or name fragment (e.g. 'minilab')." },
                         "file": { "type": "string", "description": "Path of the .syx file to write." },
                         "out_port": { "type": "string", "description": "MIDI OUT port: the driver's dump request is sent on it first (index or name fragment)." },
-                        "max_seconds": { "type": "integer", "description": "Give up after this long, 1-600 (default 60)." }
+                        "max_seconds": { "type": "integer", "description": "Give up after this long, 1-600 (default 60)." },
+                        "confirm_overwrite": { "type": "boolean", "description": "True once the user agreed to replace the file when it exists; without it an existing file is left as it is and nothing is asked of the device." }
                     },
                     "required": ["device", "in_port", "file"]
                 },
@@ -967,7 +969,7 @@ pub fn local_tool_schemas() -> Value {
                 "annotations": {
                     "title": "Back up device presets",
                     "readOnlyHint": false,
-                    "destructiveHint": false,
+                    "destructiveHint": true,
                     "idempotentHint": false,
                     "openWorldHint": true
                 }
@@ -1144,11 +1146,8 @@ pub fn call_local(
                 Some(s) => s.parse::<SocketAddr>().map_err(|e| format!("invalid target: {e}"))?,
                 None => opts.default_target,
             };
-            if args.get("confirm_overwrite").and_then(Value::as_bool) != Some(true) && send_writes_sysex(addr, &osc_args, index) {
-                return Err(format!("{addr} sends SysEx that may overwrite what the device holds: nothing was sent. \
-                    Ask the user, then call send again with confirm_overwrite: true"));
-            }
-            send_osc_message(addr, &osc_args, target)
+            let agreed = args.get("confirm_overwrite").and_then(Value::as_bool) == Some(true);
+            send_osc_message(addr, &osc_args, target, agreed)
         }
         "list_controls" => roles::list_controls(index, args),
         "list_roles" => roles::list_roles(index, args),
@@ -1179,8 +1178,12 @@ pub fn call_local(
             let file = args.get("file").and_then(Value::as_str).ok_or("missing file")?;
             let out_port = args.get("out_port").and_then(Value::as_str);
             let max = args.get("max_seconds").and_then(Value::as_u64).unwrap_or(60).clamp(1, 600);
+            let agreed = args.get("confirm_overwrite").and_then(Value::as_bool) == Some(true);
             let dev = preset_device(index, wanted)?;
-            backup_presets(&dev, in_port, Path::new(file), out_port, max)
+            if !agreed && Path::new(file).symlink_metadata().is_ok() {
+                return Err(crate::librarian::file_in_the_way(Path::new(file)));
+            }
+            backup_presets(&dev, in_port, Path::new(file), out_port, max, agreed)
         }
         "restore_presets" => {
             let wanted = device_arg(args)?;
@@ -2270,8 +2273,9 @@ fn backup_presets(
     file: &Path,
     out_port: Option<&str>,
     max_secs: u64,
+    replace: bool,
 ) -> Result<Value, String> {
-    use crate::librarian::{backup_from_device, write_syx};
+    use crate::librarian::{backup_from_device, write_new_syx, write_syx};
     let cap = backup_from_device(
         dev,
         in_port,
@@ -2283,7 +2287,8 @@ fn backup_presets(
     if cap.messages.is_empty() {
         return Err(format!("no sound of {} received within {max_secs} s — start the dump from the device's menu, or pass out_port to send the driver's request", dev.device.name));
     }
-    write_syx(file, &cap.messages).map_err(|e| e.to_string())?;
+    let write = if replace { write_syx } else { write_new_syx };
+    write(file, &cap.messages).map_err(|e| format!("{e:#}"))?;
     let structured = json!({ "file": file.display().to_string(), "messages": cap.messages.len(), "bytes": cap.bytes });
     Ok(content_structured(
         &format!(
@@ -3005,53 +3010,44 @@ fn list_routes_asked(index: &DeviceIndex, slug: &str, args: &Value) -> Result<Va
 /// bridge that is not there, never the time of a message.
 const SEND_ANSWER_GUARD: Duration = Duration::from_secs(3);
 
-/// Whether the OSC message `addr` `args` makes a SysEx other than the Identity Request leave, judged
-/// on the bytes (`needs_confirmation`, as the relay does): the text of `/raw/syx`, or the frames the
-/// driver of the address builds for a parameter or a command.
-fn send_writes_sysex(addr: &str, args: &Value, index: &DeviceIndex) -> bool {
-    use crate::librarian::needs_confirmation;
-    let osc_args: Vec<rosc::OscType> = args
-        .as_array()
-        .map(|a| a.iter().map(json_to_osc).collect())
-        .unwrap_or_default();
-    if addr.ends_with("/raw/syx") {
-        if let Some(rosc::OscType::String(s)) = osc_args.first() {
-            let bytes: Vec<u8> = s
-                .split_ascii_whitespace()
-                .filter_map(|t| u8::from_str_radix(t.trim_start_matches("0x"), 16).ok())
-                .collect();
-            return needs_confirmation(&bytes);
-        }
-        return false;
-    }
-    let Some(slug) = addr.trim_start_matches('/').split('/').next() else {
-        return false;
-    };
-    let Ok(entry) = index.driver(slug, String::new) else {
-        return false;
-    };
-    let Ok(dev) = crate::device::load(&entry.path) else {
-        return false;
-    };
-    crate::runtime::encode(
-        dev,
-        rosc::OscMessage {
-            addr: addr.to_string(),
-            args: osc_args,
-        },
+/// The bridge's address that sends nothing of a message that needs the person's consent.
+const UNCONFIRMED: &str = crate::runtime::unconfirmed::UNCONFIRMED;
+
+/// What a bridge that does not know `UNCONFIRMED` is answered with.
+fn too_old(target: SocketAddr) -> String {
+    format!(
+        "the osc-bridge at {target} did not take the request: it does not answer or is older than this server. \
+         Update osc-bridge and restart it, then try again."
     )
-    .iter()
-    .any(|f| needs_confirmation(f))
 }
 
 /// Send one message in a packet with a `/bridge/sync <id>` and hand back at the first answer:
 /// `/bridge/fault <address> <reason>` is an error result, `/bridge/done <id>` is `sent: true`.
-fn send_osc_message(addr: &str, args: &Value, target: SocketAddr) -> Result<Value, String> {
+/// Without the person's agreement the message goes by `/bridge/unconfirmed`, which the bridge
+/// acknowledges too: a bridge that does not is too old to be asked.
+fn send_osc_message(
+    addr: &str,
+    args: &Value,
+    target: SocketAddr,
+    agreed: bool,
+) -> Result<Value, String> {
     use rosc::{encoder, OscBundle, OscMessage, OscPacket, OscTime, OscType};
     let osc_args: Vec<OscType> = args
         .as_array()
         .map(|a| a.iter().map(json_to_osc).collect())
         .unwrap_or_default();
+    let message = if agreed {
+        OscMessage {
+            addr: addr.to_string(),
+            args: osc_args,
+        }
+    } else {
+        let carried = std::iter::once(OscType::String(addr.to_string())).chain(osc_args);
+        OscMessage {
+            addr: UNCONFIRMED.into(),
+            args: carried.collect(),
+        }
+    };
     let id = format!(
         "send-{}",
         std::time::SystemTime::now()
@@ -3064,10 +3060,7 @@ fn send_osc_message(addr: &str, args: &Value, target: SocketAddr) -> Result<Valu
             fractional: 1,
         },
         content: vec![
-            OscPacket::Message(OscMessage {
-                addr: addr.to_string(),
-                args: osc_args,
-            }),
+            OscPacket::Message(message),
             OscPacket::Message(OscMessage {
                 addr: "/bridge/sync".into(),
                 args: vec![OscType::String(id.clone())],
@@ -3079,6 +3072,7 @@ fn send_osc_message(addr: &str, args: &Value, target: SocketAddr) -> Result<Valu
     sock.send_to(&bytes, target).map_err(|e| e.to_string())?;
     let deadline = std::time::Instant::now() + SEND_ANSWER_GUARD;
     let mut buf = [0u8; 65536];
+    let mut judged = agreed;
     loop {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
         let silent = || {
@@ -3107,7 +3101,11 @@ fn send_osc_message(addr: &str, args: &Value, target: SocketAddr) -> Result<Valu
                     _ => None,
                 })
                 .collect();
+            judged |= m.addr == crate::runtime::unconfirmed::DONE;
             if m.addr == "/bridge/fault" && strings.len() == 2 {
+                if !agreed && strings[0] == UNCONFIRMED {
+                    return Err(too_old(target));
+                }
                 let structured = json!({
                     "sent": false,
                     "address": strings[0],
@@ -3123,6 +3121,9 @@ fn send_osc_message(addr: &str, args: &Value, target: SocketAddr) -> Result<Valu
                 return Ok(res);
             }
             if m.addr == "/bridge/done" && m.args.first() == Some(&OscType::String(id.clone())) {
+                if !judged {
+                    return Err(too_old(target));
+                }
                 let structured = json!({
                     "sent": true,
                     "address": addr,
@@ -3188,7 +3189,11 @@ fn link_tool(name: &str, args: &Value, target: SocketAddr) -> Result<Value, Stri
                 let (from, to) = (range("from")?, range("to")?);
                 osc_args.extend(from.iter().chain(to.iter()).map(|x| OscType::Float(*x)));
             }
-            ask_orchestrator("/bridge/link/add", osc_args, target)
+            if args.get("confirm_overwrite").and_then(Value::as_bool) == Some(true) {
+                ask_orchestrator("/bridge/link/add", osc_args, target)
+            } else {
+                add_unconfirmed_link(osc_args, target)
+            }
         }
     }
 }
@@ -3203,6 +3208,37 @@ fn ask_orchestrator(
     osc_args: Vec<rosc::OscType>,
     target: SocketAddr,
 ) -> Result<Value, String> {
+    Ok(replies_result(target, replies_of(addr, osc_args, target)?))
+}
+
+/// `/bridge/link/add` by `/bridge/unconfirmed`: the running orchestrator judges the link.
+fn add_unconfirmed_link(osc_args: Vec<rosc::OscType>, target: SocketAddr) -> Result<Value, String> {
+    let add = rosc::OscType::String("/bridge/link/add".into());
+    let mut replies = replies_of(
+        UNCONFIRMED,
+        std::iter::once(add).chain(osc_args).collect(),
+        target,
+    )?;
+    let refused = replies
+        .iter()
+        .any(|r| r["addr"] == "/bridge/fault" && r["args"][0] != UNCONFIRMED);
+    let done = crate::runtime::unconfirmed::DONE;
+    if !refused && !replies.iter().any(|r| r["addr"] == done) {
+        return Err(too_old(target));
+    }
+    replies.retain(|r| r["addr"] != done);
+    let mut result = replies_result(target, replies);
+    if refused {
+        result["isError"] = json!(true);
+    }
+    Ok(result)
+}
+
+fn replies_of(
+    addr: &str,
+    osc_args: Vec<rosc::OscType>,
+    target: SocketAddr,
+) -> Result<Vec<Value>, String> {
     use rosc::{encoder, OscMessage, OscPacket};
     let sock = UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
     let pkt = OscPacket::Message(OscMessage {
@@ -3227,6 +3263,10 @@ fn ask_orchestrator(
             collect_messages(pkt, &mut replies);
         }
     }
+    Ok(replies)
+}
+
+fn replies_result(target: SocketAddr, replies: Vec<Value>) -> Value {
     let replied = !replies.is_empty();
     let text = if replied {
         serde_json::to_string_pretty(&replies).unwrap_or_default()
@@ -3238,7 +3278,7 @@ fn ask_orchestrator(
     };
     let structured =
         json!({ "target": target.to_string(), "replied": replied, "replies": replies });
-    Ok(content_structured(&text, structured))
+    content_structured(&text, structured)
 }
 
 fn collect_messages(pkt: rosc::OscPacket, out: &mut Vec<Value>) {

@@ -340,6 +340,7 @@ pub(super) fn set_by_role(
         &c.address,
         &json!([scale(range, c.step_count, value)]),
         target,
+        false,
     )
 }
 

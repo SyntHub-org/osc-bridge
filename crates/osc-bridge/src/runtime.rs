@@ -256,6 +256,8 @@ impl Runtime {
     }
 }
 
+pub(crate) mod unconfirmed;
+
 pub type ScriptCell = Arc<OnceLock<Mutex<ScriptEngine>>>;
 
 /// One start-up line per fault the loaded driver carries: the driver, the field, the cause.
@@ -703,7 +705,16 @@ fn record_sent_value(cell: &ScriptCell, cmd: &Command, args: &[OscType]) {
         _ => None,
     });
     if let (Some(v), Ok(e)) = (v, m.lock()) {
-        e.record_value(&address_text(&cmd.osc), v);
+        let osc = address_text(&cmd.osc);
+        let before = e.swap_value(&osc, Some(v));
+        if unconfirmed::holding() {
+            let cell = cell.clone();
+            unconfirmed::on_refusal(move || {
+                if let Some(Ok(e)) = cell.get().map(|m| m.lock()) {
+                    e.swap_value(&osc, before);
+                }
+            });
+        }
     }
 }
 
@@ -1025,7 +1036,12 @@ fn note_read(send_osc: &SendOsc, reply_to: &ReplyTo, from: SocketAddr) {
     if from.ip().is_unspecified() {
         return;
     }
-    let bridge = bridge_key(send_osc);
+    let bridge = unconfirmed::held_bridge().unwrap_or_else(|| bridge_key(send_osc));
+    let reply_to = reply_to.clone();
+    unconfirmed::defer(move || keep_read(bridge, reply_to, from));
+}
+
+fn keep_read(bridge: usize, reply_to: ReplyTo, from: SocketAddr) {
     let Ok(mut reads) = READS.lock() else { return };
     let now = Instant::now();
     reads.retain(|r| {
@@ -1050,7 +1066,7 @@ fn note_read(send_osc: &SendOsc, reply_to: &ReplyTo, from: SocketAddr) {
     reads.push(PendingRead {
         bridge,
         from,
-        reply_to: reply_to.clone(),
+        reply_to,
         at: now,
     });
 }
@@ -1642,7 +1658,14 @@ pub fn dispatch_packet_to_device(
     from: SocketAddr,
 ) {
     each_message_then_sync(pkt, reply_to, from, |m| {
-        handle_message(m, state, send_osc, reply_to, from)
+        if m.addr == unconfirmed::UNCONFIRMED {
+            let held = unconfirmed::deferring(send_osc);
+            unconfirmed::run(m, send_osc, reply_to, from, |m| {
+                handle_message(m, state, &held, reply_to, from)
+            });
+        } else {
+            handle_message(m, state, send_osc, reply_to, from);
+        }
     });
 }
 
@@ -1934,6 +1957,76 @@ fn handle_message(
     }
 
     ans.fault(&msg.addr, "unknown address");
+}
+
+/// Whether playing `addr` on this device may change what it keeps in memory: anything but channel
+/// messages (note, controller, NRPN, RPN, program, bend, pressure). Judged on the way the address
+/// takes in `handle_message`, before any byte exists; what it cannot tell, it counts as writing.
+pub(crate) fn may_overwrite(state: &DeviceDispatch, addr: &str) -> bool {
+    let dev = state.device.as_ref();
+    let is = |osc: &str| full_osc_path(dev, osc) == addr;
+    if dev.custom_commands.iter().flatten().any(|c| is(&c.osc)) {
+        return true;
+    }
+    if state
+        .routes
+        .lock()
+        .is_ok_and(|r| r.lookup_osc(addr).is_some())
+    {
+        return false;
+    }
+    if is(crate::programs::IDENTITY) {
+        return false;
+    }
+    if let Some(p) = &dev.programs {
+        if is(crate::programs::RECALL) {
+            let channel_only = |frames: &[Vec<osd::FrameToken>]| {
+                frames.iter().all(|f| {
+                    matches!(f.first(), Some(osd::FrameToken::Byte(b)) if *b < 0xF0)
+                        && !f.iter().any(|t| matches!(t, osd::FrameToken::Byte(0xF0)))
+                })
+            };
+            return crate::device::kept(&p.recall_script).is_some()
+                || !channel_only(crate::device::kept_list(&p.before))
+                || !channel_only(crate::device::kept_list(&p.after));
+        }
+    }
+    let performance = dev.midi_out.is_some()
+        && !writes_in_full(dev, addr)
+        && under_prefix(addr, &dev.device.osc_prefix).is_some_and(|rel| {
+            rel.starts_with("/cc/") || PERFORMANCE_ROUTES.iter().any(|r| r.path == rel)
+        });
+    if performance
+        || dev
+            .triggers
+            .iter()
+            .flat_map(|t| &t.entries)
+            .any(|t| is(&t.osc))
+        || state.cc_params.contains_key(addr)
+    {
+        return false;
+    }
+    if state.params.contains_key(addr) {
+        return true;
+    }
+    state
+        .cmds
+        .iter()
+        .find(|h| match_osc_path(&h.pattern_parts, addr).is_some())
+        .is_none_or(|h| {
+            h.cmd.script.is_some()
+                || frame::sysex_header(dev).contains(&0xF0)
+                || h.cmd
+                    .frame
+                    .iter()
+                    .flatten()
+                    .any(|t| matches!(t, osd::FrameToken::Byte(0xF0)))
+                || h.cmd
+                    .args
+                    .iter()
+                    .flatten()
+                    .any(|a| a.ty == osd::ArgType::String)
+        })
 }
 
 /// The message of a parameter, from the frame `name` of `params`; an empty one
@@ -2303,6 +2396,23 @@ pub fn midi_label(bytes: &[u8]) -> &'static str {
 }
 
 fn enqueue_paced(tx: &Sender<Paced>, frm: Paced, addr: &str, ans: &Answer) {
+    if !unconfirmed::holding() {
+        return send_frame(tx, frm, addr, ans);
+    }
+    unconfirmed::judge(&frm.bytes);
+    let (tx, addr) = (tx.clone(), addr.to_string());
+    let (send_osc, reply_to, from) = (ans.send_osc.clone(), ans.reply_to.cloned(), ans.from);
+    unconfirmed::defer(move || {
+        let ans = Answer {
+            send_osc: &send_osc,
+            reply_to: reply_to.as_ref(),
+            from,
+        };
+        send_frame(&tx, frm, &addr, &ans);
+    });
+}
+
+fn send_frame(tx: &Sender<Paced>, frm: Paced, addr: &str, ans: &Answer) {
     let len = frm.bytes.len();
     let sent = frm.bytes.clone();
     if let Err(e) = tx.try_send(frm) {
@@ -2500,7 +2610,14 @@ fn dispatch_osc(
     from: SocketAddr,
 ) {
     each_message_then_sync(pkt, reply_to, from, |m| {
-        handle_osc_message(m, dev, cmds, target, send_osc, reply_to, from)
+        if m.addr == unconfirmed::UNCONFIRMED {
+            let held = unconfirmed::deferring(send_osc);
+            unconfirmed::run(m, send_osc, reply_to, from, |m| {
+                handle_osc_message(m, dev, cmds, target, &held, reply_to, from)
+            });
+        } else {
+            handle_osc_message(m, dev, cmds, target, send_osc, reply_to, from);
+        }
     });
 }
 
@@ -2815,6 +2932,16 @@ fn match_arg_type(word: &str) -> Option<osd::ArgType> {
 }
 
 pub fn send_osc_to_target(sock: &UdpSocket, target: SocketAddr, msg: &OscMessage) {
+    if unconfirmed::holding() {
+        match sock.try_clone() {
+            Ok(sock) => {
+                let msg = msg.clone();
+                unconfirmed::defer(move || send_osc_to_target(&sock, target, &msg));
+            }
+            Err(e) => eprintln!("OSC send to {target}: {e}"),
+        }
+        return;
+    }
     match rosc::encoder::encode(&OscPacket::Message(msg.clone())) {
         Ok(bytes) => {
             let _ = sock.send_to(&bytes, target);

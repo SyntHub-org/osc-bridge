@@ -1439,6 +1439,13 @@ fn take_sound(
     agreed: bool,
 ) -> Result<Value, String> {
     use super::take::{search_judged, take, Agreed};
+    if let Some(file) = args["file"]
+        .as_str()
+        .map(Path::new)
+        .filter(|f| !confirmed(args) && f.symlink_metadata().is_ok())
+    {
+        return Err(crate::librarian::file_in_the_way(file));
+    }
     let lib = link
         .client
         .librarian_synths()
@@ -1492,7 +1499,13 @@ fn take_sound(
                 .1
         }
     };
-    crate::librarian::write_syx(&file, &taken.messages).map_err(|e| e.to_string())?;
+    // The default file is the one just made for it.
+    let write = if args["file"].is_string() && !confirmed(args) {
+        crate::librarian::write_new_syx
+    } else {
+        crate::librarian::write_syx
+    };
+    write(&file, &taken.messages).map_err(|e| format!("{e:#}"))?;
     let synth = lib["synths"]
         .as_array()
         .into_iter()
@@ -1664,7 +1677,7 @@ fn local_link_tools() -> [Value; 2] {
                     "port": { "type": "string", "description": "MIDI port of the synth: index or name fragment (detect_hardware). Default: every port." },
                     "program": { "type": "integer", "minimum": 1, "description": "A stored program (from 1) instead of the sound being played." },
                     "file": { "type": "string", "description": "Where to save the .syx file (default: the system's temporary folder)." },
-                    "confirm_overwrite": { "type": "boolean", "description": "True once the user agreed to the SysEx messages sent to the synth (the requests that read its sound); without it only the Identity Request is sent." }
+                    "confirm_overwrite": { "type": "boolean", "description": "True once the user agreed to the SysEx messages sent to the synth (the requests that read its sound), and to replace the file when it exists; without it only the Identity Request is sent and no file is replaced." }
                 },
                 "additionalProperties": false
             },
