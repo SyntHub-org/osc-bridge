@@ -432,9 +432,13 @@
     },
     {
       "name": "backup_presets",
-      "description": "Back up a hardware device's presets as a .syx file. The device is named (device: a catalogue id or OSC prefix, see list_devices): its driver says which messages are its sounds, on any channel or device number, and how to ask for them. Listens on the device's MIDI input and records those messages (a 'bulk dump'), stopping 3 s after the last one. Either the user starts the dump from the device's menu during the call, or pass out_port and the driver's dump request is sent. Use detect_hardware first to find the ports.",
+      "description": "Back up a hardware device's presets as a .syx file. The device is named (device: a catalogue id or OSC prefix, see list_devices): its driver says which messages are its sounds, on any channel or device number, and how to ask for them. Listens on the device's MIDI input and records those messages (a 'bulk dump'), stopping 3 s after the last one. Either the user starts the dump from the device's menu during the call (nothing is sent, so no agreement is asked for the sending), or pass out_port and the driver's dump request is sent. A request that is a SysEx other than the Identity Request needs confirm_overwrite: true: its bytes come from the driver and osc-bridge cannot prove they change nothing on the device; without it no port is opened and nothing is sent. It replaces no file (replace_file does). Use detect_hardware first to find the ports.",
       "inputSchema": {
         "properties": {
+          "confirm_overwrite": {
+            "description": "True once the user agreed to the driver's dump request being sent to the device; needed with out_port when that request is a SysEx other than the Identity Request. It replaces no file.",
+            "type": "boolean"
+          },
           "replace_file": {
             "description": "True once the user agreed to replace the file when it exists; without it an existing file is left as it is and nothing is asked of the device.",
             "type": "boolean"

@@ -944,7 +944,7 @@ pub fn local_tool_schemas() -> Value {
             },
             {
                 "name": "backup_presets",
-                "description": "Back up a hardware device's presets as a .syx file. The device is named (device: a catalogue id or OSC prefix, see list_devices): its driver says which messages are its sounds, on any channel or device number, and how to ask for them. Listens on the device's MIDI input and records those messages (a 'bulk dump'), stopping 3 s after the last one. Either the user starts the dump from the device's menu during the call, or pass out_port and the driver's dump request is sent. Use detect_hardware first to find the ports.",
+                "description": "Back up a hardware device's presets as a .syx file. The device is named (device: a catalogue id or OSC prefix, see list_devices): its driver says which messages are its sounds, on any channel or device number, and how to ask for them. Listens on the device's MIDI input and records those messages (a 'bulk dump'), stopping 3 s after the last one. Either the user starts the dump from the device's menu during the call (nothing is sent, so no agreement is asked for the sending), or pass out_port and the driver's dump request is sent. A request that is a SysEx other than the Identity Request needs confirm_overwrite: true: its bytes come from the driver and osc-bridge cannot prove they change nothing on the device; without it no port is opened and nothing is sent. It replaces no file (replace_file does). Use detect_hardware first to find the ports.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -953,6 +953,7 @@ pub fn local_tool_schemas() -> Value {
                         "file": { "type": "string", "description": "Path of the .syx file to write." },
                         "out_port": { "type": "string", "description": "MIDI OUT port: the driver's dump request is sent on it first (index or name fragment)." },
                         "max_seconds": { "type": "integer", "description": "Give up after this long, 1-600 (default 60)." },
+                        "confirm_overwrite": { "type": "boolean", "description": "True once the user agreed to the driver's dump request being sent to the device; needed with out_port when that request is a SysEx other than the Identity Request. It replaces no file." },
                         "replace_file": { "type": "boolean", "description": "True once the user agreed to replace the file when it exists; without it an existing file is left as it is and nothing is asked of the device." }
                     },
                     "required": ["device", "in_port", "file"]
@@ -1182,6 +1183,18 @@ pub fn call_local(
             let dev = preset_device(index, wanted)?;
             if !replace && Path::new(file).symlink_metadata().is_ok() {
                 return Err(crate::librarian::file_in_the_way(Path::new(file)));
+            }
+            // The request is read from the sheet, and judged on its bytes before any port is opened.
+            if out_port.is_some() && args.get("confirm_overwrite").and_then(Value::as_bool) != Some(true) {
+                let request = crate::programs::dump(&dev, None, None)?.concat();
+                if crate::librarian::needs_confirmation(&request) {
+                    return Err(format!(
+                        "the dump request of {} is a SysEx read from its driver, and osc-bridge cannot prove it changes \
+                         nothing on the device: nothing was sent. Ask the user, then call again with confirm_overwrite: \
+                         true, or leave out out_port and start the dump from the device's menu",
+                        dev.device.name
+                    ));
+                }
             }
             backup_presets(&dev, in_port, Path::new(file), out_port, max, replace)
         }

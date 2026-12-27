@@ -1,6 +1,7 @@
 //! The agent's door asks the person before any SysEx other than the Identity Request leaves for a
 //! device, judged message by message on the bytes really sent (`needs_confirmation`, the judgement
-//! of the relay): the MCP tools `send`, `set_by_role`, `add_link`, `take_sound` and `load_preset`.
+//! of the relay): the MCP tools `send`, `set_by_role`, `add_link`, `take_sound`, `load_preset` and
+//! `backup_presets` with `out_port`.
 //! `send`, `set_by_role` and `add_link` ask the running bridge, which alone knows the bytes. The OSC port is the person's own
 //! door and asks nothing. With the agreement (`confirm_overwrite: true`) each send leaves as before.
 
@@ -514,7 +515,6 @@ fn the_tools_that_write_a_file_declare_replace_file_when_listed() {
     };
     let backup = named(&reply["result"]["tools"], "backup_presets");
     assert_eq!(backup["replace_file"]["type"], "boolean", "{backup}");
-    assert!(backup.get("confirm_overwrite").is_none(), "{backup}");
     let take = named(&linked["tools"], "take_sound");
     assert_eq!(take["replace_file"]["type"], "boolean", "{take}");
     assert_eq!(take["confirm_overwrite"]["type"], "boolean", "{take}");
@@ -780,4 +780,215 @@ fn load_preset_opens_no_hardware_port_of_the_machine_when_the_opener_refuses() {
     );
     let reply = replies.into_iter().find(|r| r["id"] == 1).unwrap();
     assert!(said(&reply).contains("no sequencer here"), "{reply}");
+}
+
+// ---- backup_presets ----
+
+/// The person's own file, at the place a backup would write.
+const KEPT: &[u8] = b"the person's own file";
+
+/// Whether the call got as far as this machine's MIDI: the port it names is not there, or the
+/// machine gives no MIDI at all. Both are said only once a port is being opened.
+fn reached_the_ports(reply: &Value) -> bool {
+    let words = said(reply);
+    words.contains("no MIDI port") || words.contains("MIDI support could not be initialized")
+}
+
+/// `backup_presets` of an Acme Box whose driver holds `programs`, between ports this machine does
+/// not have: a call that goes past the agreement answers with the error of the port.
+fn backup(root: &std::path::Path, programs: &Value, args: Value) -> Value {
+    let driver = json!({
+        "$schema": "https://w3id.org/osd/0.7/device.schema.json",
+        "device": { "name": "Box", "vendor": "Acme", "osc_prefix": "/box" },
+        "midi_out": { "default_channel": 0 },
+        "programs": programs,
+    });
+    crate::common::files(root, &[("acme/box.json", &driver.to_string())]);
+    let opts = osc_bridge::mcp::McpOptions {
+        devices_dir: Some(root.to_path_buf()),
+        default_target: "127.0.0.1:9".parse().unwrap(),
+        tier_order: osc_bridge::synthub::catalogue::tier_rank,
+        detect_mode: None,
+    };
+    let mut args = args;
+    args["device"] = json!("acme/box");
+    args["in_port"] = json!("no-such-port");
+    let call = tool_call(1, "backup_presets", args);
+    let mut out = Vec::new();
+    osc_bridge::mcp::serve_with_midi(
+        opts,
+        format!("{call}\n").as_bytes(),
+        &mut out,
+        &refusing("agent_door_consent"),
+    )
+    .unwrap();
+    serde_json::from_str(String::from_utf8(out).unwrap().lines().next().unwrap()).unwrap()
+}
+
+/// A driver's programs whose dump request is `request`.
+fn dump_asking(request: &str) -> Value {
+    json!({
+        "banks": [{ "name": "User", "msb": 0, "size": 8, "writable": true }],
+        "dump": { "kind": "request", "request": bytes(request) },
+    })
+}
+
+/// SysEx requests other than the Identity Request, alone or beside it.
+const SYSEX_REQUESTS: [&str; 3] = [DUMP_REQUEST, WRITE, "F0 7E 7F 06 01 F7 F0 43 10 F7"];
+
+#[test]
+fn backup_presets_refuses_a_sysex_request_without_the_agreement_before_any_port_or_file() {
+    for request in SYSEX_REQUESTS {
+        for agreements in [json!({}), json!({ "confirm_overwrite": false })] {
+            let dir = temp("agent-door-backup");
+            let file = dir.path().join("bank.syx");
+            let mut args = agreements.clone();
+            args["out_port"] = json!("no-such-port");
+            args["file"] = json!(file);
+            let reply = backup(dir.path(), &dump_asking(request), args);
+            let case = format!("{request} {agreements}: {reply}");
+            assert_eq!(reply["result"]["isError"], json!(true), "{case}");
+            assert!(said(&reply).contains("confirm_overwrite"), "{case}");
+            assert!(!reached_the_ports(&reply), "{case}");
+            assert!(!file.exists(), "{case}");
+        }
+    }
+}
+
+#[test]
+fn backup_presets_with_the_agreement_goes_on_to_the_ports_with_its_request() {
+    for request in SYSEX_REQUESTS {
+        let dir = temp("agent-door-backup");
+        let reply = backup(
+            dir.path(),
+            &dump_asking(request),
+            json!({ "out_port": "no-such-port", "file": dir.path().join("bank.syx"),
+                "confirm_overwrite": true }),
+        );
+        assert!(reached_the_ports(&reply), "{request}: {reply}");
+        assert!(
+            !said(&reply).contains("confirm_overwrite"),
+            "{request}: {reply}"
+        );
+    }
+}
+
+#[test]
+fn backup_presets_without_out_port_asks_for_no_agreement() {
+    let dir = temp("agent-door-backup");
+    let reply = backup(
+        dir.path(),
+        &dump_asking(DUMP_REQUEST),
+        json!({ "file": dir.path().join("bank.syx") }),
+    );
+    assert!(reached_the_ports(&reply), "{reply}");
+    assert!(!said(&reply).contains("confirm_overwrite"), "{reply}");
+}
+
+#[test]
+fn backup_presets_whose_request_writes_no_sysex_needs_no_agreement() {
+    for request in ["F0 7E 7F 06 01 F7", "B0 20 00", "B0 20 00 C0 05"] {
+        let dir = temp("agent-door-backup");
+        let reply = backup(
+            dir.path(),
+            &dump_asking(request),
+            json!({ "out_port": "no-such-port", "file": dir.path().join("bank.syx") }),
+        );
+        assert!(reached_the_ports(&reply), "{request}: {reply}");
+        assert!(
+            !said(&reply).contains("confirm_overwrite"),
+            "{request}: {reply}"
+        );
+    }
+}
+
+#[test]
+fn backup_presets_refuses_an_existing_file_before_it_asks_for_the_request_agreement() {
+    for agreements in [json!({}), json!({ "confirm_overwrite": true })] {
+        let dir = temp("agent-door-backup");
+        let file = dir.path().join("bank.syx");
+        std::fs::write(&file, KEPT).unwrap();
+        let mut args = agreements.clone();
+        args["out_port"] = json!("no-such-port");
+        args["file"] = json!(file);
+        let reply = backup(dir.path(), &dump_asking(DUMP_REQUEST), args);
+        assert!(failed(&reply), "{agreements}: {reply}");
+        assert!(
+            said(&reply).contains("replace_file"),
+            "{agreements}: {reply}"
+        );
+        assert!(
+            !said(&reply).contains("confirm_overwrite"),
+            "{agreements}: {reply}"
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), KEPT, "{agreements}");
+    }
+}
+
+#[test]
+fn backup_presets_with_replace_file_alone_sends_no_request() {
+    let dir = temp("agent-door-backup");
+    let file = dir.path().join("bank.syx");
+    std::fs::write(&file, KEPT).unwrap();
+    let reply = backup(
+        dir.path(),
+        &dump_asking(DUMP_REQUEST),
+        json!({ "out_port": "no-such-port", "file": file, "replace_file": true }),
+    );
+    assert!(failed(&reply), "{reply}");
+    assert!(said(&reply).contains("confirm_overwrite"), "{reply}");
+    assert!(!reached_the_ports(&reply), "{reply}");
+    assert_eq!(std::fs::read(&file).unwrap(), KEPT);
+}
+
+#[test]
+fn backup_presets_of_a_driver_without_a_dump_request_says_so_rather_than_asking_to_agree() {
+    let dir = temp("agent-door-backup");
+    let reply = backup(
+        dir.path(),
+        &json!({ "banks": [{ "name": "User", "msb": 0, "size": 8, "writable": true }] }),
+        json!({ "out_port": "no-such-port", "file": dir.path().join("bank.syx") }),
+    );
+    assert!(failed(&reply), "{reply}");
+    assert!(!said(&reply).contains("confirm_overwrite"), "{reply}");
+    assert!(!reached_the_ports(&reply), "{reply}");
+}
+
+#[test]
+fn backup_presets_lists_confirm_overwrite_as_an_optional_boolean() {
+    let opts = osc_bridge::mcp::McpOptions {
+        devices_dir: None,
+        default_target: "127.0.0.1:9".parse().unwrap(),
+        tier_order: osc_bridge::synthub::catalogue::tier_rank,
+        detect_mode: None,
+    };
+    let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+    let mut out = Vec::new();
+    osc_bridge::mcp::serve_with_midi(
+        opts,
+        format!("{list}\n").as_bytes(),
+        &mut out,
+        &refusing("agent_door_consent"),
+    )
+    .unwrap();
+    let reply: Value =
+        serde_json::from_str(String::from_utf8(out).unwrap().lines().next().unwrap()).unwrap();
+    let tool = reply["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "backup_presets")
+        .unwrap();
+    let schema = &tool["inputSchema"];
+    assert_eq!(
+        schema["properties"]["confirm_overwrite"]["type"], "boolean",
+        "{tool}"
+    );
+    assert!(
+        !schema["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("confirm_overwrite")),
+        "{tool}"
+    );
 }
