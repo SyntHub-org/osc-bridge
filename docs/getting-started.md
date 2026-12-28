@@ -30,11 +30,22 @@ cd osc-bridge && cargo build --release      # binary in target/release/
 osc-bridge detect
 ```
 
-It lists MIDI ports, asks each device who it is (the standard MIDI Identity
-Request, then the makers' own requests the drivers name — they change nothing
-on the device) and prints the matching driver, the firmware it read, and a
-ready-to-run line. Search the [catalogue](https://synthub.org/catalogue/) if your device does
-not answer.
+It lists MIDI ports, asks each device who it is and prints the matching driver,
+the firmware it read, and a ready-to-run line. On its own it sends only the
+standard MIDI Identity Request. The requests specific to a maker are held back
+until you agree, port by port: `detect` names the ports where it held some
+back.
+
+Some devices do not answer the Identity Request and stay unrecognised for that
+reason. If you agree to have a device asked its maker's requests, give its port
+— a part of its name, or its out port index:
+
+```bash
+osc-bridge detect --consent <PORT>    # repeat --consent for each port
+```
+
+Search the [catalogue](https://synthub.org/catalogue/) if your device is still
+not recognised.
 
 ## 3. Start the bridge
 
