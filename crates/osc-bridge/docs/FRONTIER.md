@@ -194,7 +194,7 @@ Each of questions 1 to 3 has its options (sections above), what each costs, a re
 4. **What the private service builds on once the program is out.** **Decided 2026-11-23: (a)**: the library of the bridge and a library of the repository `synthub` (the contract `synthub-protocol` and the common logic such as taking a sound); the service never touches the program's commands.
 5. **How the bridge alone installs.** **Decided 2026-11-23: (a)**: binaries on the GitHub releases and `cargo install`; neither npm nor the MCP registry. The deprecation message of the old npm package names both paths (`RENAME-SYNTHUB.md` § 3, D6).
 6. **The licence of the repository `synthub`.** **Decided 2026-11-23: (a)**: AGPL-3.0-or-later and the same CLA.
-7. **The first version of `synthub`.** **Decided 2026-11-23: (a)**: it continues at 0.25.0.
+7. **The first version of `synthub`.** **Decided 2026-11-23: (a)**: it continues the version line of the program. **Amended 2026-11-25**: that number went to osc-bridge; the owner sets the first version of `synthub` when the program is born.
 8. **Whether the invisible preparation starts before the signal.** **Decided 2026-11-23**: yes, as soon as possible: the internal split of osc-bridge, the documents and the birth of the repository; nothing is published.
 
 Questions 1 to 3 depend on each other in the order given: the folder's contract fixes what `locate` may read; the published interface fixes what stays; the sides and the crates follow.

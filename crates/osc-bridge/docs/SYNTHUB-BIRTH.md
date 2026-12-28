@@ -5,7 +5,7 @@ Since the date of this statement, `release.yml` and `platforms.yml` have been re
 Statement of 2026-11-23 for ticket OB-ud1.29 (exploration: no repository is created, nothing is moved, renamed or
 published). It reads the copy at commit `046fb005`. It carries out `RENAME-SYNTHUB.md` § 4 (row R2) and `FRONTIER.md`
 § 9, whose decisions it does not reopen: the program is SyntHub, command `synthub`, in `roomi-fields/synthub`,
-depending on osc-bridge as a library; AGPL-3.0-or-later with the same CLA; first version 0.25.0; nothing is published
+depending on osc-bridge as a library; AGPL-3.0-or-later with the same CLA; first version set by the owner when the program is born; nothing is published
 before the breaking version.
 
 Instruments: file:line are read in the copy; the lists of items were made by reading every `crate::`/`super::` path and
@@ -172,7 +172,7 @@ Skeleton:
   (`ci.yml`, `machine-vierge.yml`, `nuit.yml`) plus the platforms and release workflows copied (§ 1.4). The CI machine needs
   `libasound2-dev` as `scripts/ci_preparer.sh:8-11` does.
 - Licence and CLA: `LICENSE` (AGPL-3.0-or-later) and `CLA.md` and `cla.yml` copied, their address changed (`cla.yml:32 :37`).
-- First version: `0.25.0` in `[workspace.package]` (decision 2026-11-23, FRONTIER § 9 Q7).
+- First version: the owner sets it when the program is born, in `[workspace.package]` (FRONTIER § 9 Q7).
 - History: the new repository starts from the program's code; the history up to the split stays in `osc-bridge` (D1). The first
   commit of the new repository says in its message the commit of `osc-bridge` the module was copied from (`git log -1` of
   the bridge at the time of step 2; today `046fb005`). No `git filter-repo`: the module was born in the bridge's history, which is
@@ -262,7 +262,7 @@ Each is a single delivery. Components: the supplier first.
 | B1b | (if O3 (b)) The library holds the bodies of the six commands that name a device | `crates/osc-bridge` | full circuit, comportement-inchangé tests |
 | T1 | Writing of `synthub`: architecture row, `CADRE.md`, `INTERFACE.md`, the library, the moved documents of `synthub-protocol` | `synthub` documents | direct, supervisor and owner |
 | T2 | Creation of the repository and its frame (private, O2) | `synthub` | direct, owner and supervisor |
-| T3 | The program born: the copy of the module and its tests, the program's `main`, the pin, version 0.25.0, CLA | `synthub` (library, program) | full circuit in the new repository |
+| T3 | The program born: the copy of the module and its tests, the program's `main`, the pin, the first version the owner sets at birth, CLA | `synthub` (library, program) | full circuit in the new repository |
 | R0 | The bridge removes the link: module, commands, tools, tests of § 1.3, npm and registry files, inscribed list, the sentence of § 3.2; stand-in order for the tests of kind 2 | `crates/osc-bridge`, documents | full circuit |
 | T4 | The pin of `synthub` advances to the commit of R0 | `synthub` | circuit, as soon as R0 is on main |
 | R3–R6 | already listed in `RENAME-SYNTHUB.md` § 4, after T4 | | |
