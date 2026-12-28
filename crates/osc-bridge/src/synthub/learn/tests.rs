@@ -577,6 +577,16 @@ fn a_recognised_device_is_printed_with_its_name_id_state_and_probability() {
 }
 
 #[test]
+fn a_driver_that_others_match_equally_is_printed_with_each_of_them_under_it() {
+    let said = printed(
+        json!({ "driver": { "id": "maker/model", "state_label": "several firmwares answer alike, confirm yours",
+        "proofs": [{ "kind": "identity reply", "nature": "strong" }],
+        "equally_matching": ["maker/other", "maker/third"] } }),
+    );
+    assert_eq!(said, format!("{HEADER}  match: maker/model — several firmwares answer alike, confirm yours\n    because: identity reply (strong)\n    equally matching: maker/other, maker/third\n{HEARD}"));
+}
+
+#[test]
 fn a_device_without_a_card_is_printed_as_unlisted() {
     let said = printed(
         json!({ "unlisted": [{ "vendor": "Maker", "model": "Model", "state_label": "being confirmed" }],

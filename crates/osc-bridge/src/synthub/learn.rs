@@ -1172,8 +1172,8 @@ pub fn print_learning(
 fn devices_text(devices: &[Value]) -> String {
     let mut out = String::new();
     for d in devices {
-        let names = |k: &str| {
-            d[k].as_array()
+        let names = |list: &Value| {
+            list.as_array()
                 .map(|a| {
                     a.iter()
                         .filter_map(Value::as_str)
@@ -1187,11 +1187,19 @@ fn devices_text(devices: &[Value]) -> String {
             out,
             "{}  (out {}; in {})",
             d["port"].as_str().unwrap_or("?"),
-            names("outputs"),
-            names("inputs")
+            names(&d["outputs"]),
+            names(&d["inputs"])
         );
         if d["driver"].is_object() {
             write_match(&mut out, &d["driver"]);
+            // Here alone: `detect` lists each of them as a candidate of its own.
+            if d["driver"]["equally_matching"].is_array() {
+                let _ = writeln!(
+                    out,
+                    "    equally matching: {}",
+                    names(&d["driver"]["equally_matching"])
+                );
+            }
         }
         for u in d["unlisted"].as_array().into_iter().flatten() {
             write_unlisted(&mut out, u);

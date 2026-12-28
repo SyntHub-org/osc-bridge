@@ -337,17 +337,7 @@
         "count": 1
       }
     },
-    "crates/osc-bridge/tests/it/detect_service_devices.rs": {
-      "rustfmt": {
-        "count": 1
-      }
-    },
     "crates/osc-bridge/tests/it/detection_capture.rs": {
-      "rustfmt": {
-        "count": 1
-      }
-    },
-    "crates/osc-bridge/tests/it/detection_proofs.rs": {
       "rustfmt": {
         "count": 1
       }
@@ -508,11 +498,6 @@
       }
     },
     "crates/osc-bridge/tests/it/log_frame_label.rs": {
-      "rustfmt": {
-        "count": 1
-      }
-    },
-    "crates/osc-bridge/tests/it/message_faults.rs": {
       "rustfmt": {
         "count": 1
       }
