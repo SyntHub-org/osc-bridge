@@ -2335,6 +2335,77 @@ fn restore_presets(
     ))
 }
 
+/// The `match:` lines of a candidate, or of the driver of the learn mode.
+pub(crate) fn write_match(out: &mut String, c: &Value) {
+    use std::fmt::Write;
+    let state = c["state_label"]
+        .as_str()
+        .map(|l| format!(" — {l}"))
+        .unwrap_or_default();
+    let id = c["device"].as_str().or(c["id"].as_str()).unwrap_or("");
+    let name = c["name"]
+        .as_str()
+        .map(|n| format!("{n} — "))
+        .unwrap_or_default();
+    let file = c["file"]
+        .as_str()
+        .map(|f| format!(" — {f}"))
+        .unwrap_or_default();
+    // Only what the candidate carries: a card matched here has a score, a device of the
+    // service a probability.
+    let said: Vec<String> = [
+        c["source_tier"].as_str().map(str::to_string),
+        c["probability"]
+            .as_number()
+            .map(|p| format!("probability {p}")),
+        c["score"].as_number().map(|s| format!("score {s}")),
+        c["firmware"].as_str().map(|f| format!("firmware {f}")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let said = if said.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", said.join(", "))
+    };
+    let _ = writeln!(out, "  match: {name}{id}{file}{said}{state}");
+    let because: Vec<String> = c["proofs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| {
+            format!(
+                "{} ({})",
+                p["kind"].as_str().unwrap_or("?"),
+                p["nature"].as_str().unwrap_or("?")
+            )
+        })
+        .collect();
+    if !because.is_empty() {
+        let _ = writeln!(out, "    because: {}", because.join(", "));
+    }
+}
+
+/// The `unlisted:` line of a device without a card; nothing when it names no maker and no model.
+pub(crate) fn write_unlisted(out: &mut String, u: &Value) {
+    use std::fmt::Write;
+    let said = u["state_label"]
+        .as_str()
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            if u["disputed"] == true {
+                "disputed".into()
+            } else {
+                "named by the service".into()
+            }
+        });
+    if !(u["vendor"].is_string() || u["model"].is_string()) {
+        return;
+    }
+    let _ = writeln!(out, "  unlisted: {} — {said}", unlisted_text(u));
+}
+
 /// The text of a detection report: one block per port, `usb: vvvv:pppp`
 /// (as `lsusb` writes it) right under the port when its ids are known.
 pub fn format_detection(devices: &[Value], probe: bool) -> String {
@@ -2421,53 +2492,7 @@ pub(crate) fn format_looked_up(devices: &[Value], probe: bool, lookups: &[Lookup
             None => {}
         }
         for c in d["candidates"].as_array().into_iter().flatten() {
-            let state = c["state_label"]
-                .as_str()
-                .map(|l| format!(" — {l}"))
-                .unwrap_or_default();
-            let id = c["device"].as_str().or(c["id"].as_str()).unwrap_or("");
-            let name = c["name"]
-                .as_str()
-                .map(|n| format!("{n} — "))
-                .unwrap_or_default();
-            let file = c["file"]
-                .as_str()
-                .map(|f| format!(" — {f}"))
-                .unwrap_or_default();
-            // Only what the candidate carries: a card matched here has a score, a device of the
-            // service a probability.
-            let said: Vec<String> = [
-                c["source_tier"].as_str().map(str::to_string),
-                c["probability"]
-                    .as_number()
-                    .map(|p| format!("probability {p}")),
-                c["score"].as_number().map(|s| format!("score {s}")),
-                c["firmware"].as_str().map(|f| format!("firmware {f}")),
-            ]
-            .into_iter()
-            .flatten()
-            .collect();
-            let said = if said.is_empty() {
-                String::new()
-            } else {
-                format!(" ({})", said.join(", "))
-            };
-            let _ = writeln!(out, "  match: {name}{id}{file}{said}{state}");
-            let because: Vec<String> = c["proofs"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|p| {
-                    format!(
-                        "{} ({})",
-                        p["kind"].as_str().unwrap_or("?"),
-                        p["nature"].as_str().unwrap_or("?")
-                    )
-                })
-                .collect();
-            if !because.is_empty() {
-                let _ = writeln!(out, "    because: {}", because.join(", "));
-            }
+            write_match(&mut out, c);
         }
         if d["candidates"].as_array().is_none_or(|c| c.is_empty())
             && d["unlisted"].as_array().is_none_or(|u| u.is_empty())
@@ -2481,20 +2506,7 @@ pub(crate) fn format_looked_up(devices: &[Value], probe: bool, lookups: &[Lookup
             );
         }
         for u in d["unlisted"].as_array().into_iter().flatten() {
-            let said = u["state_label"]
-                .as_str()
-                .map(str::to_string)
-                .unwrap_or_else(|| {
-                    if u["disputed"] == true {
-                        "disputed".into()
-                    } else {
-                        "named by the service".into()
-                    }
-                });
-            if !(u["vendor"].is_string() || u["model"].is_string()) {
-                continue;
-            }
-            let _ = writeln!(out, "  unlisted: {} — {said}", unlisted_text(u));
+            write_unlisted(&mut out, u);
         }
         if let Some(cmd) = d["run_command"].as_str() {
             let _ = writeln!(out, "  run:   {cmd}");

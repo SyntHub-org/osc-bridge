@@ -142,11 +142,6 @@
         "count": 1
       }
     },
-    "crates/osc-bridge/src/midi_codec.rs": {
-      "rustfmt": {
-        "count": 1
-      }
-    },
     "crates/osc-bridge/src/midi_port/tests.rs": {
       "rustfmt": {
         "count": 1
@@ -422,11 +417,6 @@
         "count": 1
       }
     },
-    "crates/osc-bridge/tests/it/expression_order.rs": {
-      "rustfmt": {
-        "count": 1
-      }
-    },
     "crates/osc-bridge/tests/it/fingerprint_sharing.rs": {
       "rustfmt": {
         "count": 1
@@ -527,11 +517,6 @@
         "count": 1
       }
     },
-    "crates/osc-bridge/tests/it/midi_in_templates.rs": {
-      "rustfmt": {
-        "count": 1
-      }
-    },
     "crates/osc-bridge/tests/it/midi_opening.rs": {
       "rustfmt": {
         "count": 1
@@ -603,11 +588,6 @@
       }
     },
     "crates/osc-bridge/tests/it/possible_meanings.rs": {
-      "rustfmt": {
-        "count": 1
-      }
-    },
-    "crates/osc-bridge/tests/it/prefix_segments.rs": {
       "rustfmt": {
         "count": 1
       }

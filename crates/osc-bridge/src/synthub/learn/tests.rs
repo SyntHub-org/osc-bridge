@@ -553,3 +553,43 @@ mod failed_open {
         assert_eq!(learned[0].0.inputs, vec![SYNTH.to_string()]);
     }
 }
+
+// ---- what `detect --learn` prints of each device ----
+
+fn printed(named: Value) -> String {
+    let mut device = json!({ "port": "Box", "inputs": ["Box in"], "outputs": ["Box out"], "fingerprint": {}, "measured": {} });
+    for (k, v) in named.as_object().expect("fields") {
+        device[k] = v.clone();
+    }
+    devices_text(&[device])
+}
+
+const HEADER: &str = "Box  (out Box out; in Box in)\n";
+const HEARD: &str = "  fingerprint: {}\n  measured: {}\n";
+
+#[test]
+fn a_recognised_device_is_printed_with_its_name_id_state_and_probability() {
+    let said = printed(
+        json!({ "driver": { "id": "maker/model", "name": "Maker Model", "probability": 0.9,
+        "state_label": "recognised", "proofs": [{ "kind": "identity reply", "nature": "strong" }] } }),
+    );
+    assert_eq!(said, format!("{HEADER}  match: Maker Model — maker/model (probability 0.9) — recognised\n    because: identity reply (strong)\n{HEARD}"));
+}
+
+#[test]
+fn a_device_without_a_card_is_printed_as_unlisted() {
+    let said = printed(
+        json!({ "unlisted": [{ "vendor": "Maker", "model": "Model", "state_label": "being confirmed" }],
+        "next_step": "ask the person to confirm" }),
+    );
+    assert_eq!(said, format!("{HEADER}  unlisted: Maker Model — being confirmed\n{HEARD}  next step: ask the person to confirm\n"));
+}
+
+#[test]
+fn a_device_nobody_recognises_is_printed_with_its_next_step_alone() {
+    let said = printed(json!({ "next_step": "ask the person" }));
+    assert_eq!(
+        said,
+        format!("{HEADER}{HEARD}  next step: ask the person\n")
+    );
+}

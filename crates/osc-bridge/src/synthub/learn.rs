@@ -4,6 +4,7 @@
 
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
+use std::fmt::Write;
 use std::time::Duration;
 
 use super::connect::{kept_said, why_kept, Why};
@@ -16,7 +17,8 @@ use crate::detect::{
 };
 use crate::mcp::{
     content_structured, hardware_candidates, has_strong, is_possible, local_candidates, say_tied,
-    slugify, software_cards_only, state_label, unlisted_text, DeviceIndex, McpOptions, TIED_STATE,
+    slugify, software_cards_only, state_label, unlisted_text, write_match, write_unlisted,
+    DeviceIndex, McpOptions, TIED_STATE,
 };
 pub use crate::midi_port::{Heard, Unit, Wire};
 use crate::midi_port::{PortId, PortState};
@@ -1162,6 +1164,13 @@ pub fn print_learning(
     if devices.is_empty() {
         println!("No MIDI port found.");
     }
+    print!("{}", devices_text(&devices));
+    Ok(())
+}
+
+/// The devices of a learn report, printed for the terminal.
+fn devices_text(devices: &[Value]) -> String {
+    let mut out = String::new();
     for d in devices {
         let names = |k: &str| {
             d[k].as_array()
@@ -1174,27 +1183,35 @@ pub fn print_learning(
                 .filter(|s| !s.is_empty())
                 .unwrap_or("-".into())
         };
-        println!(
+        let _ = writeln!(
+            out,
             "{}  (out {}; in {})",
             d["port"].as_str().unwrap_or("?"),
             names("outputs"),
             names("inputs")
         );
-        println!(
+        if d["driver"].is_object() {
+            write_match(&mut out, &d["driver"]);
+        }
+        for u in d["unlisted"].as_array().into_iter().flatten() {
+            write_unlisted(&mut out, u);
+        }
+        let _ = writeln!(
+            out,
             "  fingerprint: {}",
             serde_json::to_string_pretty(&d["fingerprint"])
                 .unwrap_or_default()
                 .replace('\n', "\n  ")
         );
-        println!("  measured: {}", d["measured"]);
+        let _ = writeln!(out, "  measured: {}", d["measured"]);
         if let Some(why) = d["kept_private"].as_str() {
-            println!("  kept private: {why}");
+            let _ = writeln!(out, "  kept private: {why}");
         }
         if let Some(step) = d["next_step"].as_str() {
-            println!("  next step: {step}");
+            let _ = writeln!(out, "  next step: {step}");
         }
     }
-    Ok(())
+    out
 }
 
 #[cfg(test)]
