@@ -293,8 +293,9 @@ pub fn checksum_problems(tokens: &[FrameToken], base: usize) -> Vec<String> {
 }
 
 /// `tokens` with the identity elements (`{"identity": "family"}`, `member`,
-/// with their `index`) written out as the model's bytes. An `index` outside
-/// the model's list is refused.
+/// with their `index`) written out as the model's bytes. A list the model
+/// does not give, or gives empty, and an `index` outside the list are refused:
+/// no pattern is shortened.
 pub fn expand_identity(identity: &osd::Identity, tokens: &[FrameToken]) -> Result<Vec<FrameToken>> {
     let mut out = Vec::with_capacity(tokens.len());
     for t in tokens {
@@ -307,6 +308,10 @@ pub fn expand_identity(identity: &osd::Identity, tokens: &[FrameToken]) -> Resul
             IdentityPart::Member => crate::device::kept_list(&identity.member),
         };
         match index {
+            None if bytes.is_empty() => bail!(
+                "identity {}: the model lists no bytes",
+                format!("{part:?}").to_lowercase()
+            ),
             Some(i) => {
                 let byte = bytes.get(*i as usize).ok_or_else(|| {
                     anyhow!(

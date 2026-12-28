@@ -12,13 +12,16 @@ use std::sync::{Arc, Mutex};
 use crate::common::{device_of, no_reply};
 use crossbeam_channel::{bounded, Receiver, Sender};
 use osc_bridge::orchestrator::BenchPath;
-use osc_bridge::runtime::{dispatch_packet_to_device, dispatch_to_device, DeviceDispatch, ReplyTo, SendOsc};
+use osc_bridge::runtime::{
+    dispatch_packet_to_device, dispatch_to_device, DeviceDispatch, ReplyTo, SendOsc,
+};
 use rosc::{OscBundle, OscMessage, OscPacket, OscTime, OscType};
 
 const CUTOFF: &str = "/test_synth/filter/cutoff";
 
 fn driver() -> osd::Device {
-    device_of(r#"{
+    device_of(
+        r#"{
   "device": { "name": "Acme", "vendor": "Acme", "revision": "A1", "osc_prefix": "/acme" },
   "commands": [
     { "osc": "/set", "args": [ { "name": "v", "type": "u7", "range": [0, 127] } ], "frame": [240, 125, 247] },
@@ -29,7 +32,8 @@ fn driver() -> osd::Device {
     { "osc": "/cemit", "script": "ob.emit_sysex({240, 1, 2, 3, 247}, false) ob.emit_sysex({240, 4, 247}, false) error('late failure')" },
     { "osc": "/cemit_ok", "script": "ob.emit_sysex({240, 1, 2, 3, 247}, false)" }
   ]
-}"#)
+}"#,
+    )
 }
 
 fn synth() -> osd::Device {
@@ -54,8 +58,12 @@ impl Said {
         let sink = self.broadcast.clone();
         Arc::new(move |m| sink.lock().unwrap().push(m))
     }
-    fn to_sender(&self) -> Vec<(SocketAddr, OscMessage)> { self.to_sender.lock().unwrap().clone() }
-    fn broadcast(&self) -> Vec<OscMessage> { self.broadcast.lock().unwrap().clone() }
+    fn to_sender(&self) -> Vec<(SocketAddr, OscMessage)> {
+        self.to_sender.lock().unwrap().clone()
+    }
+    fn broadcast(&self) -> Vec<OscMessage> {
+        self.broadcast.lock().unwrap().clone()
+    }
 }
 
 fn state(device: osd::Device, room: usize) -> (DeviceDispatch, Receiver<Paced>, Sender<Paced>) {
@@ -63,14 +71,31 @@ fn state(device: osd::Device, room: usize) -> (DeviceDispatch, Receiver<Paced>, 
     (DeviceDispatch::build(device, tx.clone()), rx, tx)
 }
 
-fn client() -> SocketAddr { "127.0.0.1:9000".parse().unwrap() }
-fn nobody() -> SocketAddr { "0.0.0.0:0".parse().unwrap() }
+fn client() -> SocketAddr {
+    "127.0.0.1:9000".parse().unwrap()
+}
+fn nobody() -> SocketAddr {
+    "0.0.0.0:0".parse().unwrap()
+}
 
-fn msg(addr: &str, args: Vec<OscType>) -> OscMessage { OscMessage { addr: addr.into(), args } }
-fn s(t: &str) -> OscType { OscType::String(t.into()) }
+fn msg(addr: &str, args: Vec<OscType>) -> OscMessage {
+    OscMessage {
+        addr: addr.into(),
+        args,
+    }
+}
+fn s(t: &str) -> OscType {
+    OscType::String(t.into())
+}
 
 fn strings(m: &OscMessage) -> Vec<String> {
-    m.args.iter().map(|a| match a { OscType::String(t) => t.clone(), o => panic!("not a string: {o:?}") }).collect()
+    m.args
+        .iter()
+        .map(|a| match a {
+            OscType::String(t) => t.clone(),
+            o => panic!("not a string: {o:?}"),
+        })
+        .collect()
 }
 
 /// The one fault `said` holds for the sender: its address and its reason.
@@ -96,7 +121,10 @@ fn a_command_that_cannot_be_built_is_a_fault_with_the_address_and_the_reason_to_
     let (addr, reason) = the_fault(&said);
     assert_eq!(addr, "/acme/set");
     assert!(reason.contains("missing arg v"), "{reason}");
-    assert!(said.broadcast().is_empty(), "a fault with a sender goes to the sender alone");
+    assert!(
+        said.broadcast().is_empty(),
+        "a fault with a sender goes to the sender alone"
+    );
     assert!(rx.try_recv().is_err(), "nothing was queued");
 }
 
@@ -115,7 +143,12 @@ fn a_cc_argument_that_is_not_a_number_is_a_fault_to_its_sender() {
 fn an_address_nobody_handles_is_a_fault_to_its_sender() {
     let (st, _rx, _tx) = state(synth(), 8);
     let said = Said::default();
-    send(&st, &said, msg("/test_synth/no/such/thing", vec![OscType::Int(1)]), client());
+    send(
+        &st,
+        &said,
+        msg("/test_synth/no/such/thing", vec![OscType::Int(1)]),
+        client(),
+    );
     let (addr, reason) = the_fault(&said);
     assert_eq!(addr, "/test_synth/no/such/thing");
     assert!(!reason.is_empty());
@@ -131,7 +164,11 @@ fn a_full_emission_queue_is_a_fault_to_its_sender() {
     let (addr, reason) = the_fault(&said);
     assert_eq!(addr, CUTOFF);
     assert!(!reason.is_empty());
-    assert_eq!(rx.try_iter().count(), 1, "only the first frame is in the queue");
+    assert_eq!(
+        rx.try_iter().count(),
+        1,
+        "only the first frame is in the queue"
+    );
 }
 
 #[test]
@@ -155,14 +192,19 @@ fn a_custom_command_script_that_fails_is_a_fault_carrying_the_script_error() {
 }
 
 #[test]
-fn a_custom_command_script_that_fails_after_emitting_sysex_sends_none_of_them_and_the_sender_gets_the_fault() {
+fn a_custom_command_script_that_fails_after_emitting_sysex_sends_none_of_them_and_the_sender_gets_the_fault(
+) {
     let (st, rx, _tx) = state(driver(), 8);
     let said = Said::default();
     send(&st, &said, msg("/acme/cemit", vec![]), client());
     let (addr, reason) = the_fault(&said);
     assert_eq!(addr, "/acme/cemit");
     assert!(reason.contains("late failure"), "{reason}");
-    assert_eq!(rx.try_iter().map(|p| p.bytes).collect::<Vec<_>>(), Vec::<Vec<u8>>::new(), "a failed script sends nothing");
+    assert_eq!(
+        rx.try_iter().map(|p| p.bytes).collect::<Vec<_>>(),
+        Vec::<Vec<u8>>::new(),
+        "a failed script sends nothing"
+    );
 }
 
 #[test]
@@ -171,7 +213,10 @@ fn a_custom_command_script_that_succeeds_sends_the_sysex_it_emitted_with_no_faul
     let said = Said::default();
     send(&st, &said, msg("/acme/cemit_ok", vec![]), client());
     assert!(said.to_sender().is_empty() && said.broadcast().is_empty());
-    assert_eq!(rx.try_iter().map(|p| p.bytes).collect::<Vec<_>>(), vec![vec![0xF0, 1, 2, 3, 0xF7]]);
+    assert_eq!(
+        rx.try_iter().map(|p| p.bytes).collect::<Vec<_>>(),
+        vec![vec![0xF0, 1, 2, 3, 0xF7]]
+    );
 }
 
 #[test]
@@ -193,7 +238,11 @@ fn a_message_the_orchestrator_re_injects_has_its_fault_broadcast() {
     let (tx, _rx) = bounded::<Paced>(8);
     let path = BenchPath::new(vec![(synth(), tx)], &[]);
     let said = Said::default();
-    path.dispatch(msg(CUTOFF, vec![s("loud")]), &said.send_osc(), &said.reply_to());
+    path.dispatch(
+        msg(CUTOFF, vec![s("loud")]),
+        &said.send_osc(),
+        &said.reply_to(),
+    );
     assert!(said.to_sender().is_empty());
     let b = said.broadcast();
     assert_eq!(b.len(), 1, "{b:?}");
@@ -209,12 +258,18 @@ fn a_correct_message_answers_nothing() {
     send(&st, &said, msg(CUTOFF, vec![OscType::Int(65)]), nobody());
     assert!(said.to_sender().is_empty(), "{:?}", said.to_sender());
     assert!(said.broadcast().is_empty(), "{:?}", said.broadcast());
-    assert_eq!(rx.try_iter().map(|p| p.bytes).collect::<Vec<_>>(), vec![vec![0xB0, 74, 64], vec![0xB0, 74, 65]]);
+    assert_eq!(
+        rx.try_iter().map(|p| p.bytes).collect::<Vec<_>>(),
+        vec![vec![0xB0, 74, 64], vec![0xB0, 74, 65]]
+    );
 }
 
 fn packet(msgs: Vec<OscMessage>) -> OscPacket {
     OscPacket::Bundle(OscBundle {
-        timetag: OscTime { seconds: 0, fractional: 1 },
+        timetag: OscTime {
+            seconds: 0,
+            fractional: 1,
+        },
         content: msgs.into_iter().map(OscPacket::Message).collect(),
     })
 }
@@ -227,7 +282,15 @@ fn send_packet(st: &DeviceDispatch, said: &Said, pkt: OscPacket, from: SocketAdd
 fn a_sync_in_the_packet_is_answered_done_with_its_id_after_the_faults_of_what_precedes_it() {
     let (st, _rx, _tx) = state(driver(), 8);
     let said = Said::default();
-    send_packet(&st, &said, packet(vec![msg("/acme/set", vec![]), msg("/bridge/sync", vec![s("id-7")])]), client());
+    send_packet(
+        &st,
+        &said,
+        packet(vec![
+            msg("/acme/set", vec![]),
+            msg("/bridge/sync", vec![s("id-7")]),
+        ]),
+        client(),
+    );
     let got = said.to_sender();
     let order: Vec<&str> = got.iter().map(|(_, m)| m.addr.as_str()).collect();
     assert_eq!(order, ["/bridge/fault", "/bridge/done"], "{got:?}");
@@ -240,7 +303,15 @@ fn a_sync_in_the_packet_is_answered_done_with_its_id_after_the_faults_of_what_pr
 fn a_sync_after_a_correct_message_is_answered_done_alone() {
     let (st, rx, _tx) = state(synth(), 8);
     let said = Said::default();
-    send_packet(&st, &said, packet(vec![msg(CUTOFF, vec![OscType::Int(9)]), msg("/bridge/sync", vec![OscType::Int(3)])]), client());
+    send_packet(
+        &st,
+        &said,
+        packet(vec![
+            msg(CUTOFF, vec![OscType::Int(9)]),
+            msg("/bridge/sync", vec![OscType::Int(3)]),
+        ]),
+        client(),
+    );
     let got = said.to_sender();
     assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!(got[0].1.addr, "/bridge/done");
@@ -252,7 +323,15 @@ fn a_sync_after_a_correct_message_is_answered_done_alone() {
 fn a_packet_without_a_sync_gets_no_done() {
     let (st, _rx, _tx) = state(synth(), 8);
     let said = Said::default();
-    send_packet(&st, &said, packet(vec![msg(CUTOFF, vec![OscType::Int(9)]), msg(CUTOFF, vec![OscType::Int(10)])]), client());
+    send_packet(
+        &st,
+        &said,
+        packet(vec![
+            msg(CUTOFF, vec![OscType::Int(9)]),
+            msg(CUTOFF, vec![OscType::Int(10)]),
+        ]),
+        client(),
+    );
     assert!(said.to_sender().is_empty());
     assert!(said.broadcast().is_empty());
     let lone = OscPacket::Message(msg(CUTOFF, vec![OscType::Int(11)]));
@@ -264,7 +343,12 @@ fn a_packet_without_a_sync_gets_no_done() {
 fn the_sync_is_never_taken_for_a_fault_nor_sent_to_the_device() {
     let (st, rx, _tx) = state(synth(), 8);
     let said = Said::default();
-    send_packet(&st, &said, OscPacket::Message(msg("/bridge/sync", vec![s("only")])), client());
+    send_packet(
+        &st,
+        &said,
+        OscPacket::Message(msg("/bridge/sync", vec![s("only")])),
+        client(),
+    );
     let got = said.to_sender();
     assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!(got[0].1.addr, "/bridge/done");
@@ -275,14 +359,29 @@ fn the_sync_is_never_taken_for_a_fault_nor_sent_to_the_device() {
 fn a_message_sent_with_the_no_reply_route_still_builds_its_frame() {
     // The relay's `encode` and the tests that read only the queue pass a route that drops replies.
     let (st, rx, _tx) = state(synth(), 8);
-    dispatch_to_device(&st, msg(CUTOFF, vec![OscType::Int(5)]), &Said::default().send_osc(), &no_reply(), client());
-    assert_eq!(rx.try_iter().map(|p| p.bytes).collect::<Vec<_>>(), vec![vec![0xB0, 74, 5]]);
+    dispatch_to_device(
+        &st,
+        msg(CUTOFF, vec![OscType::Int(5)]),
+        &Said::default().send_osc(),
+        &no_reply(),
+        client(),
+    );
+    assert_eq!(
+        rx.try_iter().map(|p| p.bytes).collect::<Vec<_>>(),
+        vec![vec![0xB0, 74, 5]]
+    );
 }
 
-fn two_devices(links: &[osc_bridge::orchestrator::RouteRule]) -> (BenchPath, Receiver<Paced>, Receiver<Paced>) {
+fn two_devices(
+    links: &[osc_bridge::orchestrator::RouteRule],
+) -> (BenchPath, Receiver<Paced>, Receiver<Paced>) {
     let (tx_a, rx_a) = bounded::<Paced>(8);
     let (tx_b, rx_b) = bounded::<Paced>(8);
-    (BenchPath::new(vec![(synth(), tx_a), (driver(), tx_b)], links), rx_a, rx_b)
+    (
+        BenchPath::new(vec![(synth(), tx_a), (driver(), tx_b)], links),
+        rx_a,
+        rx_b,
+    )
 }
 
 #[test]
@@ -290,32 +389,61 @@ fn an_orchestrator_answers_an_address_no_device_owns_with_an_unknown_address_fau
     // The bench door carries no real sender, so the fault is broadcast, as for any fault there.
     let (path, rx_a, rx_b) = two_devices(&[]);
     let said = Said::default();
-    path.dispatch(msg("/nobody/home", vec![OscType::Int(1)]), &said.send_osc(), &said.reply_to());
+    path.dispatch(
+        msg("/nobody/home", vec![OscType::Int(1)]),
+        &said.send_osc(),
+        &said.reply_to(),
+    );
     let b = said.broadcast();
     assert_eq!(b.len(), 1, "{b:?}");
     assert_eq!(b[0].addr, "/bridge/fault");
-    assert_eq!(strings(&b[0]), vec!["/nobody/home".to_string(), "unknown address".to_string()]);
-    assert!(rx_a.try_recv().is_err() && rx_b.try_recv().is_err(), "no device receives a byte");
+    assert_eq!(
+        strings(&b[0]),
+        vec!["/nobody/home".to_string(), "unknown address".to_string()]
+    );
+    assert!(
+        rx_a.try_recv().is_err() && rx_b.try_recv().is_err(),
+        "no device receives a byte"
+    );
 }
 
 #[test]
 fn an_unowned_address_that_a_link_follows_reaches_the_link_target_without_a_fault() {
-    let link = osc_bridge::orchestrator::RouteRule { from: "/free/in".into(), to: CUTOFF.into(), map: None };
+    let link = osc_bridge::orchestrator::RouteRule {
+        from: "/free/in".into(),
+        to: CUTOFF.into(),
+        map: None,
+    };
     let (path, rx_a, rx_b) = two_devices(&[link]);
     let said = Said::default();
-    path.dispatch(msg("/free/in", vec![OscType::Int(64)]), &said.send_osc(), &said.reply_to());
+    path.dispatch(
+        msg("/free/in", vec![OscType::Int(64)]),
+        &said.send_osc(),
+        &said.reply_to(),
+    );
     assert!(said.to_sender().is_empty(), "{:?}", said.to_sender());
     assert!(said.broadcast().is_empty(), "{:?}", said.broadcast());
-    assert_eq!(rx_a.try_iter().map(|p| p.bytes).collect::<Vec<_>>(), vec![vec![0xB0, 74, 64]]);
+    assert_eq!(
+        rx_a.try_iter().map(|p| p.bytes).collect::<Vec<_>>(),
+        vec![vec![0xB0, 74, 64]]
+    );
     assert!(rx_b.try_recv().is_err());
 }
 
 #[test]
 fn an_unowned_address_that_a_link_follows_to_an_unowned_target_answers_no_fault() {
-    let link = osc_bridge::orchestrator::RouteRule { from: "/free/in".into(), to: "/free/out".into(), map: None };
+    let link = osc_bridge::orchestrator::RouteRule {
+        from: "/free/in".into(),
+        to: "/free/out".into(),
+        map: None,
+    };
     let (path, rx_a, rx_b) = two_devices(&[link]);
     let said = Said::default();
-    path.dispatch(msg("/free/in", vec![OscType::Int(64)]), &said.send_osc(), &said.reply_to());
+    path.dispatch(
+        msg("/free/in", vec![OscType::Int(64)]),
+        &said.send_osc(),
+        &said.reply_to(),
+    );
     assert!(said.to_sender().is_empty(), "{:?}", said.to_sender());
     assert!(said.broadcast().is_empty(), "{:?}", said.broadcast());
     assert!(rx_a.try_recv().is_err() && rx_b.try_recv().is_err());
@@ -327,8 +455,18 @@ fn an_address_under_bridge_that_the_orchestrator_handles_answers_no_unknown_addr
     for addr in ["/bridge/status", "/bridge/docs", "/bridge/link/list"] {
         let said = Said::default();
         path.dispatch(msg(addr, vec![]), &said.send_osc(), &said.reply_to());
-        assert!(said.to_sender().iter().all(|(_, m)| m.addr != "/bridge/fault"), "{addr}: {:?}", said.to_sender());
-        assert!(said.broadcast().iter().all(|m| m.addr != "/bridge/fault"), "{addr}: {:?}", said.broadcast());
+        assert!(
+            said.to_sender()
+                .iter()
+                .all(|(_, m)| m.addr != "/bridge/fault"),
+            "{addr}: {:?}",
+            said.to_sender()
+        );
+        assert!(
+            said.broadcast().iter().all(|m| m.addr != "/bridge/fault"),
+            "{addr}: {:?}",
+            said.broadcast()
+        );
     }
 }
 
@@ -336,7 +474,11 @@ fn an_address_under_bridge_that_the_orchestrator_handles_answers_no_unknown_addr
 fn a_message_the_owner_device_rejects_gets_one_fault_not_two() {
     let (path, _a, _b) = two_devices(&[]);
     let said = Said::default();
-    path.dispatch(msg(CUTOFF, vec![s("loud")]), &said.send_osc(), &said.reply_to());
+    path.dispatch(
+        msg(CUTOFF, vec![s("loud")]),
+        &said.send_osc(),
+        &said.reply_to(),
+    );
     let b = said.broadcast();
     assert_eq!(b.len(), 1, "{b:?}");
     let a = strings(&b[0]);
@@ -346,7 +488,8 @@ fn a_message_the_owner_device_rejects_gets_one_fault_not_two() {
 
 /// A driver whose frames take a value, a name or one of the model's bytes.
 fn framed() -> osd::Device {
-    device_of(r#"{
+    device_of(
+        r#"{
   "$schema": "https://w3id.org/osd/0.7/device.schema.json",
   "device": { "name": "Box", "vendor": "Acme", "osc_prefix": "/box" },
   "identity": { "device_id": { "default": 16 }, "family": [81, 1], "member": [2], "reply": [240, 126] },
@@ -356,7 +499,8 @@ fn framed() -> osd::Device {
     { "osc": "/ascii", "args": [ { "name": "v", "type": "string" } ], "frame": [240, { "arg": "v", "encoding": "ascii" }, 247] },
     { "osc": "/bytes", "args": [ { "name": "v", "type": "string" } ], "frame": [240, { "arg": "v", "encoding": "bytes" }, 247] }
   ]
-}"#)
+}"#,
+    )
 }
 
 /// What `device` queues for `m`, and the reasons of the faults its sender got.
@@ -364,25 +508,42 @@ fn outcome(device: osd::Device, m: OscMessage) -> (Vec<Vec<u8>>, Vec<String>) {
     let (st, rx, _tx) = state(device, 8);
     let said = Said::default();
     send(&st, &said, m, client());
-    let reasons = said.to_sender().iter().map(|(_, m)| strings(m)[1].clone()).collect();
+    let reasons = said
+        .to_sender()
+        .iter()
+        .map(|(_, m)| strings(m)[1].clone())
+        .collect();
     (rx.try_iter().map(|p| p.bytes).collect(), reasons)
 }
 
 #[test]
 fn a_frame_whose_element_does_not_hold_on_seven_bits_is_not_built_and_the_fault_says_it() {
-    for (address, fits, byte, too_wide) in [("/box/bare", 127, 127, 200), ("/box/added", 79, 127, 80)] {
-        assert_eq!(outcome(framed(), msg(address, vec![OscType::Int(fits)])), (vec![vec![240, byte, 247]], vec![]));
+    for (address, fits, byte, too_wide) in
+        [("/box/bare", 127, 127, 200), ("/box/added", 79, 127, 80)]
+    {
+        assert_eq!(
+            outcome(framed(), msg(address, vec![OscType::Int(fits)])),
+            (vec![vec![240, byte, 247]], vec![])
+        );
         let (frames, reasons) = outcome(framed(), msg(address, vec![OscType::Int(too_wide)]));
         assert!(frames.is_empty(), "{address}: {frames:?}");
         assert_eq!(reasons.len(), 1, "{address}: {reasons:?}");
-        assert!(reasons[0].contains("'v'") || reasons[0].contains("7 bits"), "{address}: {}", reasons[0]);
+        assert!(
+            reasons[0].contains("'v'") || reasons[0].contains("7 bits"),
+            "{address}: {}",
+            reasons[0]
+        );
     }
 }
 
 #[test]
-fn a_string_with_a_non_ascii_character_refuses_its_frame_instead_of_dropping_or_copying_its_bytes() {
+fn a_string_with_a_non_ascii_character_refuses_its_frame_instead_of_dropping_or_copying_its_bytes()
+{
     for address in ["/box/ascii", "/box/bytes"] {
-        assert_eq!(outcome(framed(), msg(address, vec![s("ab")])), (vec![vec![240, 97, 98, 247]], vec![]));
+        assert_eq!(
+            outcome(framed(), msg(address, vec![s("ab")])),
+            (vec![vec![240, 97, 98, 247]], vec![])
+        );
         for text in ["é", "pad é 1", "\u{80}"] {
             let (frames, reasons) = outcome(framed(), msg(address, vec![s(text)]));
             assert!(frames.is_empty(), "{address} {text:?}: {frames:?}");
@@ -391,21 +552,54 @@ fn a_string_with_a_non_ascii_character_refuses_its_frame_instead_of_dropping_or_
     }
 }
 
+#[test]
+fn a_frame_that_names_an_identity_list_the_model_leaves_empty_is_not_built_and_the_error_says_it() {
+    for part in ["family", "member"] {
+        for list in [String::new(), format!(r#""{part}": [], "#)] {
+            let device = device_of(&format!(
+                r#"{{
+  "$schema": "https://w3id.org/osd/0.7/device.schema.json",
+  "device": {{ "name": "Box", "vendor": "Acme", "osc_prefix": "/box" }},
+  "identity": {{ {list}"reply": [240, 126] }},
+  "programs": {{ "dump": {{ "kind": "edit_buffer", "request": [240, {{ "identity": "{part}" }}, 247] }} }}
+}}"#
+            ));
+            let (frames, reasons) = outcome(device, msg("/box/program/dump", vec![]));
+            assert!(frames.is_empty(), "{part} {list}: {frames:?}");
+            assert_eq!(reasons.len(), 1, "{part} {list}: {reasons:?}");
+            assert!(
+                reasons[0].contains(&format!("{part}: the model lists no bytes")),
+                "{}",
+                reasons[0]
+            );
+        }
+    }
+}
+
 /// A driver whose dump request takes the `part` byte at `index` of its model.
 fn dumping(part: &str, index: u8) -> osd::Device {
-    device_of(&format!(r#"{{
+    device_of(&format!(
+        r#"{{
   "$schema": "https://w3id.org/osd/0.7/device.schema.json",
   "device": {{ "name": "Box", "vendor": "Acme", "osc_prefix": "/box" }},
   "identity": {{ "family": [81, 1], "member": [2], "reply": [240, 126] }},
   "programs": {{ "dump": {{ "kind": "edit_buffer", "request": [240, {{ "identity": "{part}", "index": {index} }}, 247] }} }}
-}}"#))
+}}"#
+    ))
 }
 
 #[test]
-fn a_frame_that_names_an_identity_byte_outside_the_list_of_the_model_is_not_built_and_the_error_says_it() {
+fn a_frame_that_names_an_identity_byte_outside_the_list_of_the_model_is_not_built_and_the_error_says_it(
+) {
     let dump = || msg("/box/program/dump", vec![]);
-    assert_eq!(outcome(dumping("family", 1), dump()), (vec![vec![240, 1, 247]], vec![]));
-    assert_eq!(outcome(dumping("member", 0), dump()), (vec![vec![240, 2, 247]], vec![]));
+    assert_eq!(
+        outcome(dumping("family", 1), dump()),
+        (vec![vec![240, 1, 247]], vec![])
+    );
+    assert_eq!(
+        outcome(dumping("member", 0), dump()),
+        (vec![vec![240, 2, 247]], vec![])
+    );
     for (part, index) in [("family", 2), ("family", 5), ("member", 1)] {
         let (frames, reasons) = outcome(dumping(part, index), dump());
         assert!(frames.is_empty(), "{part} {index}: {frames:?}");

@@ -26,6 +26,7 @@ is tracked explicitly under each release.
 
 ### Fixed
 
+- A `programs` message (`before`, `after` or `dump.request`) that names `member` without an `index`, on a sheet whose identity gives no `member` bytes, is no longer sent shortened: it is not sent, and the fault names the empty list. This holds for an absent or empty list. The other sheets that name an empty `family` or `member` list, in `identity.reply`, in `identity.request` or as `family` in a `programs` message, are refused when loaded, as before. A device whose list has bytes is recognised and addressed as before.
 - `detect --learn` prints the device it recognised, with its name, id, state and probability, and the devices the service names without a card. They were in the result the agent receives and not on the terminal.
 - `detect` and `detect_hardware` give no `unlisted` for a device that has a candidate, even when another of its ports is named by the service as a device without a card: the device is shown once.
 - A constant string argument written in braces, such as `{x}`, in an OSC message of a sheet is sent as written; it was taken for the argument of that name, and the message did not leave when no argument had it.

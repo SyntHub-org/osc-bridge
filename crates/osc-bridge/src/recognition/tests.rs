@@ -467,6 +467,29 @@ fn a_packed_reply_is_read_once_unpacked() {
 }
 
 #[test]
+fn a_pattern_that_names_a_list_of_identity_bytes_the_model_does_not_give_recognises_nothing() {
+    for list in ["", r#""family":[],"member":[],"#] {
+        for part in ["family", "member"] {
+            let id = ident(&format!(
+                r#"{{{list}"reply":[240,126,{{"device_id":true}},6,2,65,{{"identity":"{part}"}}]}}"#
+            ));
+            assert!(
+                recognise(&id, "x", None, &[ROLAND.to_vec()]).is_none(),
+                "{part} {list}"
+            );
+            let req = ident(&format!(
+                r#"{{{list}"request":[240,0,32,50,{{"identity":"{part}"}},247]}}"#
+            ));
+            let error = probe_of(&req).unwrap_err().to_string();
+            assert!(
+                error.contains(&format!("{part}: the model lists no bytes")),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_maker_pattern_takes_the_models_bytes_and_lua_reads_what_no_rule_covers() {
     let id = ident(
         r#"{"family":[89,1],"member":[0,0],"reply":[240,126,{"device_id":true},6,2,65,{"identity":"family"},{"identity":"member"}]}"#,
