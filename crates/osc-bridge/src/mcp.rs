@@ -2122,7 +2122,7 @@ fn detection_report(
                 "candidates": candidates,
                 "run_command": run_command,
             });
-            if !unlisted.is_empty() {
+            if candidates.is_empty() && !unlisted.is_empty() {
                 device["unlisted"] = json!(unlisted);
             }
             if let Some(why) = kept {

@@ -27,6 +27,7 @@ is tracked explicitly under each release.
 ### Fixed
 
 - `detect --learn` prints the device it recognised, with its name, id, state and probability, and the devices the service names without a card. They were in the result the agent receives and not on the terminal.
+- `detect` and `detect_hardware` give no `unlisted` for a device that has a candidate, even when another of its ports is named by the service as a device without a card: the device is shown once.
 - A constant string argument written in braces, such as `{x}`, in an OSC message of a sheet is sent as written; it was taken for the argument of that name, and the message did not leave when no argument had it.
 - On a MIDI device, a command or a parameter whose sheet gives no message sends nothing and answers `/bridge/fault`, where the bare SysEx header or an empty message left: a command with no `frame` and no script, or with an empty `frame` when it takes an argument or a capture or the device has no header, and a parameter whose `set_frame` or `get_frame` is empty. A command whose script cannot run no longer sends its untreated frame.
 - Offline, `detect` and `detect_hardware` give no run command when two candidates hold a strong proof, whatever their scores, as with a service: both are shown with their proofs.

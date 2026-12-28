@@ -1317,6 +1317,50 @@ fn the_detection_reports_catalogue_candidates_and_never_also_a_device_without_a_
     assert!(devices[0].get("unlisted").is_none(), "{devices:?}");
 }
 
+const TWO_PORTS: [&str; 2] = ["Box:Box A 20:0", "Box:Box B 20:1"];
+
+#[test]
+fn an_entry_with_a_candidate_on_one_port_shows_no_device_without_a_card_of_another() {
+    let client: fn(&Value) -> Value = |p| {
+        if p["port"] == TWO_PORTS[0] {
+            json!({ "devices": [{ "id": "acme/box", "name": "Box", "probability": 0.9,
+                "proofs": [{ "nature": "strong", "kind": "usb id", "port": TWO_PORTS[0] }] }] })
+        } else {
+            bcr_unlisted(p)
+        }
+    };
+    let devices = report_devices(client, TWO_PORTS.map(|n| probed(n, None)).to_vec());
+    assert_eq!(devices.len(), 1, "{devices:?}");
+    assert_eq!(
+        devices[0]["candidates"][0]["device"], "acme/box",
+        "{devices:?}"
+    );
+    assert!(devices[0].get("unlisted").is_none(), "{devices:?}");
+    let text = format_detection(&devices, false);
+    assert!(!text.contains("BCR32"), "{text}");
+}
+
+#[test]
+fn an_entry_with_no_candidate_gathers_the_devices_without_a_card_of_its_ports() {
+    let client: fn(&Value) -> Value = |p| {
+        let model = if p["port"] == TWO_PORTS[0] {
+            "One"
+        } else {
+            "Two"
+        };
+        json!({ "devices": [], "unlisted": [{ "model": model }, { "vendor": "Acme" }] })
+    };
+    let devices = report_devices(client, TWO_PORTS.map(|n| probed(n, None)).to_vec());
+    assert_eq!(devices.len(), 1, "{devices:?}");
+    let named: Vec<String> = devices[0]["unlisted"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(unlisted_text)
+        .collect();
+    assert_eq!(named, ["One", "Acme", "Two"], "{devices:?}");
+}
+
 const POLYSYNTH: fn(&Value) -> Value = |_| {
     json!({ "devices": [
     { "id": "polyend/synth", "name": "Synth", "proofs": [{ "nature": "weak", "kind": "name", "port": "FLUID Synth" }] }] })
