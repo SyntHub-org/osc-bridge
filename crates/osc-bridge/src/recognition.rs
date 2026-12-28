@@ -440,7 +440,9 @@ fn reply_matches(id: &osd::Identity, reply: &[u8]) -> bool {
     reply.len() >= pattern.len()
         && pattern.iter().zip(reply).all(|(t, b)| match t {
             FrameToken::Byte(l) => l == b,
-            // `any`, `device_id`, a 0.4 `{placeholder}`: one byte, whatever it is.
+            // A placeholder written as text is not read: it recognises nothing.
+            FrameToken::Placeholder(_) => false,
+            // `any`, `device_id`: one byte, whatever it is.
             _ => true,
         })
         && kept(&id.reply_text).is_none_or(|text| {

@@ -26,6 +26,7 @@ is tracked explicitly under each release.
 
 ### Fixed
 
+- A constant string argument written in braces, such as `{x}`, in an OSC message of a sheet is sent as written; it was taken for the argument of that name, and the message did not leave when no argument had it.
 - On a MIDI device, a command or a parameter whose sheet gives no message sends nothing and answers `/bridge/fault`, where the bare SysEx header or an empty message left: a command with no `frame` and no script, or with an empty `frame` when it takes an argument or a capture or the device has no header, and a parameter whose `set_frame` or `get_frame` is empty. A command whose script cannot run no longer sends its untreated frame.
 - `detect` and `detect_hardware` leave the ports of the system alone: a global client of the ALSA kernel, an IAC bus of macOS (renamed or not) and the synthesizer of Windows receive no message, are sent to no service and are listed as `system_port: true`, never as an unknown device. The system says which ports they are, not their names, so the learn mode leaves the same ports out, and a consent naming one is said to have no effect. A capture keeps them in `system_ports`.
 - `detect` says what can be done next with a device it does not recognise: « not in the catalogue yet » when the online catalogue concluded, « the online catalogue was not consulted » when it did not answer or was not asked, and consent before learning when a request is held back. The held back requests are said once, at the end, with the command `osc-bridge detect --consent <PORT>`.

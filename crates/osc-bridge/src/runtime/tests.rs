@@ -27,22 +27,8 @@ fn forward(forward: &str) -> osd::Forward {
     .unwrap()
 }
 
-// ---- expressions and paths ----
+// ---- paths ----
 
-#[test]
-fn eval_simple_add() {
-    let mut b = Bindings::new();
-    b.set_u7("pad", 10);
-    assert_eq!(eval_expr("pad + 4", &b).unwrap(), 14);
-}
-#[test]
-fn eval_ternary() {
-    let mut b = Bindings::new();
-    b.set_u7("pad", 10);
-    assert_eq!(eval_expr("pad > 7 ? 12 : 0", &b).unwrap(), 12);
-    b.set_u7("pad", 3);
-    assert_eq!(eval_expr("pad > 7 ? 12 : 0", &b).unwrap(), 0);
-}
 #[test]
 fn path_match_with_capture() {
     let parts = parse_osc_tpl("/minilab3/pad/{pad}/color");

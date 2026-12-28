@@ -15,9 +15,10 @@ use osc_bridge::orchestrator::{BenchPath, RouteRule};
 use osc_bridge::programs::Paced;
 use osc_bridge::routing::DynamicRoutes;
 use osc_bridge::runtime::{
-    dispatch_osc_to_device, handle_midi_in, run_osc_reply_loop, OscDeviceHandle, ReplyTo, ScriptCell, SendOsc,
+    dispatch_osc_to_device, handle_midi_in, run_osc_reply_loop, OscDeviceHandle, ReplyTo,
+    ScriptCell, SendOsc,
 };
-use osd::{MidiIn, MidiTemplates};
+use osd::{MidiIn, MidiType};
 use rosc::{OscMessage, OscPacket, OscType};
 
 /// A software device at `/a` whose transport passes straight through to `passthrough`.
@@ -29,7 +30,10 @@ fn software(port: u16, passthrough: &str) -> osd::Device {
 }
 
 fn msg(addr: &str) -> OscMessage {
-    OscMessage { addr: addr.into(), args: vec![OscType::Int(1)] }
+    OscMessage {
+        addr: addr.into(),
+        args: vec![OscType::Int(1)],
+    }
 }
 
 /// What the bridge said: the address of each message it gave to `send_osc`.
@@ -50,7 +54,12 @@ fn a_relative_address_that_only_starts_with_the_letters_of_the_prefix_gets_the_p
 }
 
 /// Each address a driver at `/a` may write in what it emits, with the address the clients are told at.
-const EMITTED: [(&str, &str); 4] = [("/ab/x", "/a/ab/x"), ("ab/x", "/a/ab/x"), ("/a/x", "/a/x"), ("/x", "/a/x")];
+const EMITTED: [(&str, &str); 4] = [
+    ("/ab/x", "/a/ab/x"),
+    ("ab/x", "/a/ab/x"),
+    ("/a/x", "/a/x"),
+    ("/x", "/a/x"),
+];
 
 #[test]
 fn a_sysex_reply_is_told_under_the_prefix_as_a_whole_segment() {
@@ -60,9 +69,24 @@ fn a_sysex_reply_is_told_under_the_prefix_as_a_whole_segment() {
                 "replies":[{{"match_frame":[9,"{{v}}"],"emit_osc":"{emit} {{v}}"}}]}}"#
         )));
         let (send, seen) = recording();
-        handle_midi_in(&[0xF0, 125, 9, 5, 0xF7], &dev, &send, &DynamicRoutes::handle(), &ScriptCell::default());
-        let said: Vec<(String, Vec<OscType>)> = seen.lock().unwrap().iter().map(|m| (m.addr.clone(), m.args.clone())).collect();
-        assert_eq!(said, [(expected.to_string(), vec![OscType::Int(5)])], "{emit}");
+        handle_midi_in(
+            &[0xF0, 125, 9, 5, 0xF7],
+            &dev,
+            &send,
+            &DynamicRoutes::handle(),
+            &ScriptCell::default(),
+        );
+        let said: Vec<(String, Vec<OscType>)> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|m| (m.addr.clone(), m.args.clone()))
+            .collect();
+        assert_eq!(
+            said,
+            [(expected.to_string(), vec![OscType::Int(5)])],
+            "{emit}"
+        );
     }
 }
 
@@ -82,27 +106,25 @@ fn an_osc_reply_is_told_under_the_prefix_as_a_whole_segment() {
         )));
         std::thread::spawn(move || run_osc_reply_loop(listen, dev, send));
         let bytes = rosc::encoder::encode(&OscPacket::Message(msg("/in"))).unwrap();
-        UdpSocket::bind("127.0.0.1:0").unwrap().send_to(&bytes, to).unwrap();
-        assert_eq!(rx.recv_timeout(Duration::from_secs(20)).unwrap(), expected, "{emit}");
+        UdpSocket::bind("127.0.0.1:0")
+            .unwrap()
+            .send_to(&bytes, to)
+            .unwrap();
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(20)).unwrap(),
+            expected,
+            "{emit}"
+        );
     }
 }
 
 #[test]
-fn an_incoming_midi_template_is_told_under_the_prefix_as_a_whole_segment() {
-    // A device's own template is a path: the relative spelling is not one of its forms.
-    for (template, expected) in EMITTED.into_iter().filter(|(t, _)| t.starts_with('/')) {
-        let map = MidiIn::Templates(MidiTemplates {
-            note_on: None,
-            note_off: None,
-            cc: Some(format!("{template} {{value}}")),
-            pitchbend: None,
-            aftertouch: None,
-            poly_aftertouch: None,
-            program_change: None,
-            remarks: Default::default(),
-        });
-        let m = midi_to_osc(&[0xB0, 7, 99], Some(&map), "/a").unwrap();
-        assert_eq!(m.addr, expected, "{template}");
+fn incoming_midi_of_a_listed_type_is_told_under_the_prefix_as_a_whole_segment() {
+    // The default template of a control change is `/cc/{num}`: `/c` is only the start of its letters.
+    let map = MidiIn::Types(vec![MidiType::Cc]);
+    for (prefix, expected) in [("/a", "/a/cc/7"), ("/c", "/c/cc/7"), ("/cc", "/cc/7")] {
+        let m = midi_to_osc(&[0xB0, 7, 99], Some(&map), prefix).unwrap();
+        assert_eq!(m.addr, expected, "{prefix}");
     }
 }
 
@@ -111,16 +133,25 @@ fn passed(address: &str) -> (Option<String>, Vec<OscMessage>) {
     let target = UdpSocket::bind("127.0.0.1:0").unwrap();
     // Loopback delivery is done when `send_to` returns: nothing to wait for.
     target.set_nonblocking(true).unwrap();
-    let handle = OscDeviceHandle::build(software(target.local_addr().unwrap().port(), "/live")).unwrap();
+    let handle =
+        OscDeviceHandle::build(software(target.local_addr().unwrap().port(), "/live")).unwrap();
     let told: Arc<Mutex<Vec<OscMessage>>> = Default::default();
     let sink = told.clone();
     let reply: ReplyTo = Arc::new(move |_, m| sink.lock().unwrap().push(m));
     let (send, _) = recording();
-    dispatch_osc_to_device(&handle, msg(address), &send, &reply, "127.0.0.1:9999".parse().unwrap());
+    dispatch_osc_to_device(
+        &handle,
+        msg(address),
+        &send,
+        &reply,
+        "127.0.0.1:9999".parse().unwrap(),
+    );
     let mut buf = [0u8; 1024];
-    let received = target.recv_from(&mut buf).ok().map(|(n, _)| match rosc::decoder::decode_udp(&buf[..n]).unwrap().1 {
-        OscPacket::Message(m) => m.addr,
-        other => panic!("{other:?}"),
+    let received = target.recv_from(&mut buf).ok().map(|(n, _)| {
+        match rosc::decoder::decode_udp(&buf[..n]).unwrap().1 {
+            OscPacket::Message(m) => m.addr,
+            other => panic!("{other:?}"),
+        }
     });
     let told = told.lock().unwrap().clone();
     (received, told)
@@ -149,13 +180,20 @@ fn the_passthrough_strips_its_prefix_only_as_a_whole_segment_on_the_way_back() {
     for (incoming, expected) in [("/live/x", "/a/x"), ("/liveness/x", "/a/liveness/x")] {
         let bytes = rosc::encoder::encode(&OscPacket::Message(msg(incoming))).unwrap();
         from.send_to(&bytes, to).unwrap();
-        assert_eq!(rx.recv_timeout(Duration::from_secs(20)).unwrap(), expected, "{incoming}");
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(20)).unwrap(),
+            expected,
+            "{incoming}"
+        );
     }
 }
 
 fn orchestrated() -> (BenchPath, crossbeam_channel::Receiver<Paced>) {
     let (tx, rx) = bounded::<Paced>(8);
-    (BenchPath::new(vec![(software(9, "/live"), tx)], &[] as &[RouteRule]), rx)
+    (
+        BenchPath::new(vec![(software(9, "/live"), tx)], &[] as &[RouteRule]),
+        rx,
+    )
 }
 
 #[test]
@@ -163,8 +201,16 @@ fn the_orchestrator_does_not_give_a_device_an_address_that_only_starts_with_its_
     let (path, rx) = orchestrated();
     let (send, seen) = recording();
     path.dispatch(msg("/ab/x"), &send, &no_reply());
-    let said: Vec<(String, Vec<OscType>)> = seen.lock().unwrap().iter().map(|m| (m.addr.clone(), m.args.clone())).collect();
-    let unknown = vec![OscType::String("/ab/x".into()), OscType::String("unknown address".into())];
+    let said: Vec<(String, Vec<OscType>)> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|m| (m.addr.clone(), m.args.clone()))
+        .collect();
+    let unknown = vec![
+        OscType::String("/ab/x".into()),
+        OscType::String("unknown address".into()),
+    ];
     assert_eq!(said, [("/bridge/fault".to_string(), unknown)]);
     assert!(rx.try_recv().is_err(), "no device receives a byte");
 }
@@ -179,7 +225,12 @@ fn the_orchestrator_refuses_a_link_end_that_only_starts_with_the_letters_of_a_pr
             args: vec![OscType::String(from.into()), OscType::String(to.into())],
         };
         path.dispatch(link, &send, &no_reply());
-        let said: Vec<String> = seen.lock().unwrap().iter().map(|m| m.addr.clone()).collect();
+        let said: Vec<String> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|m| m.addr.clone())
+            .collect();
         assert_eq!(said, ["/bridge/link/error"], "{from} -> {to}");
     }
 }

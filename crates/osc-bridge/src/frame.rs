@@ -341,7 +341,7 @@ fn emit_token(tok: &FrameToken, b: &Bindings, out: &mut Vec<u8>) -> Result<()> {
     match tok {
         FrameToken::Byte(v) => out.push(*v),
         FrameToken::Placeholder(s) => {
-            bail!("'{s}' is an OSD 0.4 placeholder: convert the driver to 0.5 (osd convert)")
+            bail!("'{s}' is a placeholder written as text, which the engine does not read")
         }
         FrameToken::Part(FramePart::DeviceId) => emit_arg("dev", None, None, b, out)?,
         FrameToken::Part(FramePart::Arg {

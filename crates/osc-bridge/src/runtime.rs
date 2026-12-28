@@ -1284,11 +1284,6 @@ fn match_reply(msg: &[u8], dev: &Device, pattern: &[osd::FrameToken]) -> Option<
             osd::FrameToken::Part(osd::FramePart::Any) => {}
             // A checksum is not verified on what the device sends: any byte stands for it.
             osd::FrameToken::Part(osd::FramePart::Checksum { .. }) => {}
-            // 0.4 names the byte in a `{name}` string.
-            osd::FrameToken::Placeholder(ph) => {
-                let inner = ph.trim_matches(|c| c == '{' || c == '}');
-                b.set_u7(inner.split(':').next().unwrap_or("").trim(), *byte);
-            }
             // Any other element names no byte to match.
             _ => return None,
         }
@@ -1319,10 +1314,9 @@ fn emit_reply_osc(
     prefix: &str,
     bindings: &Bindings,
 ) -> OscMessage {
-    let (tpl, emit_args) = reply_parts(tpl, emit_args);
-    let addr = prefixed(prefix, &address_text(&tpl));
+    let addr = prefixed(prefix, &address_text(tpl));
     let mut args = Vec::new();
-    for a in &emit_args {
+    for a in emit_args.unwrap_or_default() {
         let (Scalar::Capture(key) | Scalar::Arg(key)) = a else {
             continue;
         };
@@ -2156,12 +2150,14 @@ fn finish_cmd_checksums(
 }
 
 /// The value of a `pre` expression: a tree of OSD 0.5 (`add`, `sub` and
-/// `mul` bounded to 0..127, comparisons 0 or 1, `if` on a condition not 0), or
-/// a 0.4 expression string.
+/// `mul` bounded to 0..127, comparisons 0 or 1, `if` on a condition not 0).
+/// An expression written as text is refused.
 fn eval_pre(expr: &osd::Expr, b: &Bindings) -> Result<u8> {
     use osd::{BinOp, Expr};
     Ok(match expr {
-        Expr::Text(s) => eval_expr(s, b)?,
+        Expr::Text(s) => {
+            anyhow::bail!("the expression '{s}' is written as text, which the engine does not read")
+        }
         Expr::Literal(n) => *n,
         Expr::Arg(name) => match b.get(name) {
             Some(Value::U7(v)) => *v,
@@ -2188,72 +2184,6 @@ fn eval_pre(expr: &osd::Expr, b: &Bindings) -> Result<u8> {
             }
         }
     })
-}
-
-/// Extremely limited expression evaluator supporting `name + N`, `name - N`,
-/// `name * N`, `name > N ? X : Y` — enough for our declared pre-binds.
-fn eval_expr(expr: &str, b: &Bindings) -> Result<u8> {
-    let expr = expr.trim();
-    // ternary: `cond ? a : b`
-    if let Some(q) = expr.find('?') {
-        if let Some(c) = expr.find(':') {
-            let cond = expr[..q].trim();
-            let t = expr[q + 1..c].trim();
-            let f = expr[c + 1..].trim();
-            let cv = eval_expr(cond, b)?;
-            return if cv != 0 {
-                eval_expr(t, b)
-            } else {
-                eval_expr(f, b)
-            };
-        }
-    }
-    // compare: `X > Y`, `X == Y` -> 0 or 1
-    for op in [" > ", " < ", " == ", " != "] {
-        if let Some(idx) = expr.find(op) {
-            let l = eval_expr(expr[..idx].trim(), b)? as i64;
-            let r = eval_expr(expr[idx + op.len()..].trim(), b)? as i64;
-            let v = match op.trim() {
-                ">" => (l > r) as u8,
-                "<" => (l < r) as u8,
-                "==" => (l == r) as u8,
-                "!=" => (l != r) as u8,
-                _ => 0,
-            };
-            return Ok(v);
-        }
-    }
-    // additive: a+b / a-b, split at the last operator so a chain reads from the left
-    let binary = |(i, c): &(usize, char)| {
-        matches!(c, '+' | '-')
-            && expr[..*i]
-                .trim_end()
-                .chars()
-                .next_back()
-                .is_some_and(|p| !"+-*".contains(p))
-    };
-    if let Some((idx, op)) = expr.char_indices().rev().find(binary) {
-        let l = eval_expr(expr[..idx].trim(), b)? as i64;
-        let r = eval_expr(expr[idx + 1..].trim(), b)? as i64;
-        let v = if op == '+' { l + r } else { l - r };
-        return Ok(v.clamp(0, 127) as u8);
-    }
-    // multiplicative
-    if let Some(idx) = expr.find('*') {
-        let l = eval_expr(expr[..idx].trim(), b)? as i64;
-        let r = eval_expr(expr[idx + 1..].trim(), b)? as i64;
-        return Ok((l * r).clamp(0, 127) as u8);
-    }
-    // numeric literal?
-    if let Ok(n) = expr.parse::<i64>() {
-        return Ok(n.clamp(0, 127) as u8);
-    }
-    // otherwise a binding name
-    match b.get(expr) {
-        Some(Value::U7(v)) => Ok(*v),
-        Some(Value::U14(v)) => Ok((*v & 0x7F) as u8),
-        _ => anyhow::bail!("unknown identifier in expr: '{expr}'"),
-    }
 }
 
 /// The value of an entry: the number received, through its transform when it
@@ -2781,8 +2711,8 @@ fn build_forward_bindings(
 }
 
 /// Build an outgoing OscMessage from a ForwardSpec template. Literal int /
-/// float / bool args carry through; string args either literal-out, or strip
-/// the surrounding `{}` and substitute from bindings.
+/// float / bool / string args carry through as written; a named argument takes
+/// its binding.
 pub fn build_forward_msg(
     forward: &osd::Forward,
     bindings: &HashMap<String, OscType>,
@@ -2796,66 +2726,18 @@ pub fn build_forward_msg(
                 None => args.push(OscType::Float(n.as_f64().unwrap_or(0.0) as f32)),
             },
             Scalar::Bool(b) => args.push(OscType::Bool(*b)),
-            // 0.4 writes an argument taken from the message as `{name}`; in 0.5 a string is a literal.
-            Scalar::String(s) => match strip_placeholder(s) {
-                Some(name) => args.push(bindings.get(name)?.clone()),
-                None => args.push(OscType::String(s.clone())),
-            },
+            Scalar::String(s) => args.push(OscType::String(s.clone())),
             Scalar::Arg(name) | Scalar::Capture(name) => args.push(bindings.get(name)?.clone()),
         }
     }
     Some(OscMessage { addr, args })
 }
 
-/// `name` of a text written `{name}`: how 0.4 takes an argument.
-fn strip_placeholder(s: &str) -> Option<&str> {
-    s.strip_prefix('{').and_then(|r| r.strip_suffix('}'))
-}
-
-/// A 0.4 address template with each `{name}` replaced by its binding; None
-/// when one is not bound.
-fn interp_placeholders(tpl: &str, bindings: &HashMap<String, OscType>) -> Option<String> {
-    let mut out = String::with_capacity(tpl.len());
-    let mut rest = tpl;
-    while let Some(open) = rest.find('{') {
-        out.push_str(&rest[..open]);
-        let close = rest[open..].find('}')?;
-        let name = &rest[open + 1..open + close];
-        out.push_str(&osc_to_string(bindings.get(name)?));
-        rest = &rest[open + close + 1..];
-    }
-    out.push_str(rest);
-    Some(out)
-}
-
-/// What a reply is reported at and with. In 0.4 the address and its arguments
-/// are one text (`/cc/{num} {value}`); in 0.5 the address is its own value and
-/// the arguments are `emit_args`.
-fn reply_parts(tpl: &Address, emit_args: Option<&[Scalar]>) -> (Address, Vec<Scalar>) {
-    match tpl {
-        Address::Text(t) if t.contains(' ') => {
-            let (addr, rest) = t.split_once(' ').unwrap_or((t, ""));
-            let args = rest
-                .split_whitespace()
-                .map(|tok| match strip_placeholder(tok) {
-                    Some(name) => Scalar::Arg(name.to_string()),
-                    None => match tok.parse::<serde_json::Number>() {
-                        Ok(n) => Scalar::Number(n),
-                        Err(_) => Scalar::String(tok.to_string()),
-                    },
-                })
-                .collect();
-            (Address::Text(addr.to_string()), args)
-        }
-        _ => (tpl.clone(), emit_args.unwrap_or_default().to_vec()),
-    }
-}
-
 /// The address with each capture replaced by its binding; None when one is
 /// not bound.
 fn interp_address(a: &Address, bindings: &HashMap<String, OscType>) -> Option<String> {
     match a {
-        Address::Text(t) => interp_placeholders(t, bindings),
+        Address::Text(t) => Some(t.clone()),
         Address::Segments(segments) => {
             let mut out = String::new();
             for s in segments {
@@ -3142,12 +3024,11 @@ fn emit_osc_reply_typed(
     prefix: &str,
     bindings: &HashMap<String, OscType>,
 ) -> OscMessage {
-    let (tpl, emit_args) = reply_parts(tpl, emit_args);
     // Interpolate the addr (may itself hold captures).
-    let addr_interp = interp_address(&tpl, bindings).unwrap_or_else(|| address_text(&tpl));
+    let addr_interp = interp_address(tpl, bindings).unwrap_or_else(|| address_text(tpl));
     let addr = prefixed(prefix, &addr_interp);
     let mut args = Vec::new();
-    for a in &emit_args {
+    for a in emit_args.unwrap_or_default() {
         match a {
             Scalar::Capture(name) | Scalar::Arg(name) => {
                 if let Some(v) = bindings.get(name) {

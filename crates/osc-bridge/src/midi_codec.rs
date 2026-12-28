@@ -8,75 +8,149 @@ use rosc::{OscMessage, OscType};
 pub fn template(map: Option<&MidiIn>, t: MidiType) -> Option<String> {
     match map? {
         MidiIn::Types(l) => {
-            if !l.contains(&t) { return None; }
+            if !l.contains(&t) {
+                return None;
+            }
             Some(t.template().to_string())
         }
-        MidiIn::Templates(m) => match t {
-            MidiType::NoteOn => m.note_on.clone(),
-            MidiType::NoteOff => m.note_off.clone(),
-            MidiType::Cc => m.cc.clone(),
-            MidiType::Pitchbend => m.pitchbend.clone(),
-            MidiType::Aftertouch => m.aftertouch.clone(),
-            MidiType::PolyAftertouch => m.poly_aftertouch.clone(),
-            MidiType::ProgramChange => m.program_change.clone(),
-        },
+        MidiIn::Templates(_) => {
+            eprintln!(
+                "midi_in of {t:?}: templates are not read, list the message types; no address is given"
+            );
+            None
+        }
     }
 }
 
 /// Parse a channel MIDI message and produce an OSC message using the device's template.
 /// Returns None if the message isn't handled or the map has no entry.
 pub fn midi_to_osc(msg: &[u8], map: Option<&MidiIn>, osc_prefix: &str) -> Option<OscMessage> {
-    if msg.is_empty() { return None; }
+    if msg.is_empty() {
+        return None;
+    }
     let status = msg[0] & 0xF0;
     let ch = (msg[0] & 0x0F) as i32;
     let tpl = |t: MidiType| template(map, t);
     match status {
-        0x80 => tpl(MidiType::NoteOff).map(|t| fill_template(&t, osc_prefix, &[
-            ("note", OscType::Int(msg.get(1).copied().unwrap_or(0) as i32)),
-            ("velocity", OscType::Int(msg.get(2).copied().unwrap_or(0) as i32)),
-            ("channel", OscType::Int(ch)),
-        ])),
+        0x80 => tpl(MidiType::NoteOff).map(|t| {
+            fill_template(
+                &t,
+                osc_prefix,
+                &[
+                    (
+                        "note",
+                        OscType::Int(msg.get(1).copied().unwrap_or(0) as i32),
+                    ),
+                    (
+                        "velocity",
+                        OscType::Int(msg.get(2).copied().unwrap_or(0) as i32),
+                    ),
+                    ("channel", OscType::Int(ch)),
+                ],
+            )
+        }),
         0x90 => {
             let vel = msg.get(2).copied().unwrap_or(0);
             if vel > 0 {
-                tpl(MidiType::NoteOn).map(|t| fill_template(&t, osc_prefix, &[
-                    ("note", OscType::Int(msg.get(1).copied().unwrap_or(0) as i32)),
-                    ("velocity", OscType::Int(vel as i32)),
-                    ("channel", OscType::Int(ch)),
-                ]))
+                tpl(MidiType::NoteOn).map(|t| {
+                    fill_template(
+                        &t,
+                        osc_prefix,
+                        &[
+                            (
+                                "note",
+                                OscType::Int(msg.get(1).copied().unwrap_or(0) as i32),
+                            ),
+                            ("velocity", OscType::Int(vel as i32)),
+                            ("channel", OscType::Int(ch)),
+                        ],
+                    )
+                })
             } else {
-                tpl(MidiType::NoteOff).map(|t| fill_template(&t, osc_prefix, &[
-                    ("note", OscType::Int(msg.get(1).copied().unwrap_or(0) as i32)),
-                    ("velocity", OscType::Int(0)),
-                    ("channel", OscType::Int(ch)),
-                ]))
+                tpl(MidiType::NoteOff).map(|t| {
+                    fill_template(
+                        &t,
+                        osc_prefix,
+                        &[
+                            (
+                                "note",
+                                OscType::Int(msg.get(1).copied().unwrap_or(0) as i32),
+                            ),
+                            ("velocity", OscType::Int(0)),
+                            ("channel", OscType::Int(ch)),
+                        ],
+                    )
+                })
             }
         }
-        0xA0 => tpl(MidiType::PolyAftertouch).map(|t| fill_template(&t, osc_prefix, &[
-            ("note", OscType::Int(msg.get(1).copied().unwrap_or(0) as i32)),
-            ("value", OscType::Int(msg.get(2).copied().unwrap_or(0) as i32)),
-            ("channel", OscType::Int(ch)),
-        ])),
-        0xB0 => tpl(MidiType::Cc).map(|t| fill_template(&t, osc_prefix, &[
-            ("num", OscType::Int(msg.get(1).copied().unwrap_or(0) as i32)),
-            ("value", OscType::Int(msg.get(2).copied().unwrap_or(0) as i32)),
-            ("channel", OscType::Int(ch)),
-        ])),
-        0xC0 => tpl(MidiType::ProgramChange).map(|t| fill_template(&t, osc_prefix, &[
-            ("program", OscType::Int(msg.get(1).copied().unwrap_or(0) as i32)),
-            ("channel", OscType::Int(ch)),
-        ])),
-        0xD0 => tpl(MidiType::Aftertouch).map(|t| fill_template(&t, osc_prefix, &[
-            ("value", OscType::Int(msg.get(1).copied().unwrap_or(0) as i32)),
-            ("channel", OscType::Int(ch)),
-        ])),
+        0xA0 => tpl(MidiType::PolyAftertouch).map(|t| {
+            fill_template(
+                &t,
+                osc_prefix,
+                &[
+                    (
+                        "note",
+                        OscType::Int(msg.get(1).copied().unwrap_or(0) as i32),
+                    ),
+                    (
+                        "value",
+                        OscType::Int(msg.get(2).copied().unwrap_or(0) as i32),
+                    ),
+                    ("channel", OscType::Int(ch)),
+                ],
+            )
+        }),
+        0xB0 => tpl(MidiType::Cc).map(|t| {
+            fill_template(
+                &t,
+                osc_prefix,
+                &[
+                    ("num", OscType::Int(msg.get(1).copied().unwrap_or(0) as i32)),
+                    (
+                        "value",
+                        OscType::Int(msg.get(2).copied().unwrap_or(0) as i32),
+                    ),
+                    ("channel", OscType::Int(ch)),
+                ],
+            )
+        }),
+        0xC0 => tpl(MidiType::ProgramChange).map(|t| {
+            fill_template(
+                &t,
+                osc_prefix,
+                &[
+                    (
+                        "program",
+                        OscType::Int(msg.get(1).copied().unwrap_or(0) as i32),
+                    ),
+                    ("channel", OscType::Int(ch)),
+                ],
+            )
+        }),
+        0xD0 => tpl(MidiType::Aftertouch).map(|t| {
+            fill_template(
+                &t,
+                osc_prefix,
+                &[
+                    (
+                        "value",
+                        OscType::Int(msg.get(1).copied().unwrap_or(0) as i32),
+                    ),
+                    ("channel", OscType::Int(ch)),
+                ],
+            )
+        }),
         0xE0 => tpl(MidiType::Pitchbend).map(|t| {
             let v14 = ((msg.get(2).copied().unwrap_or(0) as i32) << 7)
-                      | (msg.get(1).copied().unwrap_or(0) as i32);
-            fill_template(&t, osc_prefix, &[
-                ("value_u14", OscType::Int(v14)),
-                ("channel", OscType::Int(ch)),
-            ])
+                | (msg.get(1).copied().unwrap_or(0) as i32);
+            fill_template(
+                &t,
+                osc_prefix,
+                &[
+                    ("value_u14", OscType::Int(v14)),
+                    ("channel", OscType::Int(ch)),
+                ],
+            )
         }),
         _ => None,
     }
