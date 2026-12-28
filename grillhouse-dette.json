@@ -687,11 +687,6 @@
         "count": 1
       }
     },
-    "crates/osc-bridge/tests/it/release_deposit.rs": {
-      "rustfmt": {
-        "count": 1
-      }
-    },
     "crates/osc-bridge/tests/it/script_log_and_checksum.rs": {
       "rustfmt": {
         "count": 1

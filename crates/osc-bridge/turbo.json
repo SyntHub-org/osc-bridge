@@ -39,7 +39,11 @@
         "$TURBO_ROOT$/examples/bridge.toml",
         "$TURBO_ROOT$/mcpb/manifest.json",
         "$TURBO_ROOT$/npm/README.md",
+        "$TURBO_ROOT$/npm/bin/osc-bridge.js",
         "$TURBO_ROOT$/npm/package.json",
+        "$TURBO_ROOT$/npm/scripts/postinstall.js",
+        "$TURBO_ROOT$/package.json",
+        "$TURBO_ROOT$/scripts/release.sh",
         "$TURBO_ROOT$/server.json"
       ]
     }

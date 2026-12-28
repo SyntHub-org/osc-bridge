@@ -1,4 +1,5 @@
 // @lit-source: the rule reads the installer, the launcher and the two READMEs by definition.
+// @lit README.md npm/README.md npm/bin/osc-bridge.js npm/scripts/postinstall.js
 //! No download or install link of osc-bridge points to the GitHub releases of the repository.
 
 use std::path::{Path, PathBuf};
