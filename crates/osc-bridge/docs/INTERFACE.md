@@ -129,6 +129,8 @@ A strong proof (identity reply, USB ids), without its version, that two or more 
 
 `recognition::rank` weighs a card built on a device against that device, when both are candidates. The device comes first, whatever the number and the identifiers of those cards: a proof it carries too puts none of them before it. A card comes before its device only on a proof the device does not carry (identity reply, USB ids, port name, reply to the maker's own request, maker, the version read being the card's own, a name found in the port), and only when the version read does not contradict its own: a card it contradicts stays behind its device, whatever proof it carries. The other cards sharing such a proof all come before it. Their `score` follows this order: the device takes the best score of the cards behind it, and a card before it scores above it.
 
+**The run command.** Two candidates with a strong proof are rivals when they are of two different devices: no command then, whatever their probabilities and scores, all shown with their proofs. A device and the cards built on it, or two of those cards (the device a candidate or not), are no rivals: the command is that of the one that ranks strictly above the others, by the probability, then by the score, a value that two of them do not both have parting nothing. In an equality (state `tied`, or the same probability and score; offline, the same score), no command: the order of the sources does not part them. With a service, a card absent from the local cache is linked to its device when its identifier names it a variant of a device of the cache or among the candidates. A limit: such a card linked to its device by `midi_of` alone counts as another device, so there is no command.
+
 ### The more precise identity rule
 
 Between two devices, `recognition::rank` gives a reply to the more precise rule, as an IP routing table gives a packet to the most precise route. A rule (`identity.reply`) is more precise than another when it fixes every byte the other fixes, and at least one more; a byte left free (`any`, `device_id`) is not fixed. In a Universal Identity Reply (`F0 7E <dev> 06 02`, maker of 1 or 3 bytes, family, model, 4 version bytes, `F7`) the four version bytes do not count: they tell the software's revision, not the device. In the reply to a maker's own request every fixed byte counts. A rule that fixes a version byte still checks it.
@@ -153,7 +155,7 @@ A candidate of `detect`, of the learn mode and of `detect_hardware` carries `pro
 
 | Nature | Kinds | What it allows |
 |---|---|---|
-| strong | `identity reply` (recognised by the card), `usb id` (declared by the card); the service's confirmed fingerprint | the device is "recognised", unless it is in an equality of firmwares that answer alike; a run command is proposed when no rival holds a strong proof too (two rivals: no command, both shown with their proofs) |
+| strong | `identity reply` (recognised by the card), `usb id` (declared by the card); the service's confirmed fingerprint | the device is "recognised", unless it is in an equality of firmwares that answer alike; a run command is proposed when no rival holds a strong proof too, or to the best ranked of a device and its cards (**The run command**) |
 | medium | `maker` (the maker of the identity reply) | the candidate is shown with its proof; no recognition by itself |
 | weak | `name` | at most "possible, to confirm" (`state: "possible"`), no run command, never the answer of a port |
 

@@ -1009,7 +1009,7 @@ pub fn local_tool_schemas() -> Value {
             },
             {
                 "name": "detect_hardware",
-                "description": "Find the MIDI devices plugged into this computer and match them to catalogue drivers. Lists MIDI ports and sends each port the standard MIDI Identity Request (universal, read-only by the norm), and nothing else without consent: whatever designates the port (its USB id, its name), no maker request goes out. A maker request may be a load for another maker's device, so every one is held back, port by port, and each device lists held_back, the requests not sent. Consent adds them: pass consent_ports, the ports that may receive every maker request; the person must have been asked and agreed for that port (never pass it on your own). Reads each device's manufacturer, model and firmware. Reads the USB ids (vendor_id, product_id) of each USB device's card (Linux; absent for a virtual or DIN port). Returns, per device, the devices it may be (candidates), each once, with its state_label ('recognised' with a strong proof, 'probable' with a probability and no strong proof, 'possible, to confirm' with the name alone, or the service's own label while it is being confirmed), its proofs (each proof has a nature, strong, medium or weak, and a kind such as identity reply, usb id, maker, name), its card (file) when the local catalogue has it, and its firmware when recognised. When a service matches the ports, it names the devices, each with its probability, the most probable first; offline, the cached drivers are matched, each with a score: a driver whose identity block recognises the reply, the USB ids (usb) or the port name comes first, the variant for the firmware read from it above the others; of drivers matching equally, the one the others share their MIDI with comes first. Offline, when an identity reply recognised the first driver, only the drivers of its equality (the same proofs: several firmwares answer alike) carry equally_matching, which lists the others of the equality; otherwise a recognised driver lists in equally_matching the other recognised drivers of the same score. When an identity reply recognised the first driver and others rest on the same proofs (several firmwares answer alike), none of them is recognised: each has state 'tied', the state_label 'several firmwares answer alike, confirm yours', all of them are candidates, and the person must be asked which firmware is theirs. A port with no candidate is 'unknown' and the learn mode takes over. A port of the system (a global client of the ALSA kernel, an IAC bus of macOS, the synthesizer of Windows) is no device: it receives nothing, is listed with system_port: true, and a consent naming it has no effect. A ready-to-run 'osc-bridge run' command with the right port numbers is given only for a candidate with a strong proof when no other candidate holds a strong proof too, and it is not in an equality.",
+                "description": "Find the MIDI devices plugged into this computer and match them to catalogue drivers. Lists MIDI ports and sends each port the standard MIDI Identity Request (universal, read-only by the norm), and nothing else without consent: whatever designates the port (its USB id, its name), no maker request goes out. A maker request may be a load for another maker's device, so every one is held back, port by port, and each device lists held_back, the requests not sent. Consent adds them: pass consent_ports, the ports that may receive every maker request; the person must have been asked and agreed for that port (never pass it on your own). Reads each device's manufacturer, model and firmware. Reads the USB ids (vendor_id, product_id) of each USB device's card (Linux; absent for a virtual or DIN port). Returns, per device, the devices it may be (candidates), each once, with its state_label ('recognised' with a strong proof, 'probable' with a probability and no strong proof, 'possible, to confirm' with the name alone, or the service's own label while it is being confirmed), its proofs (each proof has a nature, strong, medium or weak, and a kind such as identity reply, usb id, maker, name), its card (file) when the local catalogue has it, and its firmware when recognised. When a service matches the ports, it names the devices, each with its probability, the most probable first; offline, the cached drivers are matched, each with a score: a driver whose identity block recognises the reply, the USB ids (usb) or the port name comes first, the variant for the firmware read from it above the others; of drivers matching equally, the one the others share their MIDI with comes first. Offline, when an identity reply recognised the first driver, only the drivers of its equality (the same proofs: several firmwares answer alike) carry equally_matching, which lists the others of the equality; otherwise a recognised driver lists in equally_matching the other recognised drivers of the same score. When an identity reply recognised the first driver and others rest on the same proofs (several firmwares answer alike), none of them is recognised: each has state 'tied', the state_label 'several firmwares answer alike, confirm yours', all of them are candidates, and the person must be asked which firmware is theirs. A port with no candidate is 'unknown' and the learn mode takes over. A port of the system (a global client of the ALSA kernel, an IAC bus of macOS, the synthesizer of Windows) is no device: it receives nothing, is listed with system_port: true, and a consent naming it has no effect. A ready-to-run 'osc-bridge run' command with the right port numbers is given only for a candidate with a strong proof that is not in an equality, when no candidate of another device holds a strong proof too; between a device and the cards built on it (its firmwares), it is the command of the one ranked strictly first (probability, then score), and none when they are equal.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -1386,6 +1386,52 @@ fn service_label(c: &Value) -> Option<&str> {
     c["state_label"]
         .as_str()
         .filter(|l| ![RECOGNISED_LABEL, PROBABLE_LABEL, POSSIBLE_LABEL].contains(l))
+}
+
+/// Whether `a` ranks strictly above `b`, two candidates of one device: by the probability, then
+/// by the score. A value that both do not have parts nothing.
+fn ranks_above(a: &Value, b: &Value) -> bool {
+    let of = |k: &str| a[k].as_f64().zip(b[k].as_f64()).filter(|(a, b)| a != b);
+    of("probability")
+        .or_else(|| of("score"))
+        .is_some_and(|(a, b)| a > b)
+}
+
+/// The candidate a run command drives. Those with a strong proof are all of one device (its card
+/// and the cards built on it, linked as `recognition::rank` links them, over the cards of `index`
+/// and the candidates it has no card of), and it ranks strictly above the others, in no equality.
+fn commanded_candidate<'a>(index: &DeviceIndex, candidates: &'a [Value]) -> Option<&'a Value> {
+    let strong: Vec<&Value> = candidates.iter().filter(|c| has_strong(c)).collect();
+    let mut cards: Vec<(&str, Option<&str>)> = index
+        .entries
+        .iter()
+        .map(|e| (e.id.as_str(), e.midi_of.as_deref()))
+        .collect();
+    for id in strong.iter().filter_map(|c| c["id"].as_str()) {
+        if !cards.iter().any(|card| card.0 == id) {
+            cards.push((id, None));
+        }
+    }
+    let lineages = crate::recognition::lineages(&cards);
+    let devices: HashSet<Option<usize>> = strong
+        .iter()
+        .map(|c| {
+            let at = cards.iter().position(|card| c["id"] == card.0)?;
+            Some(lineages[at].last().copied().unwrap_or(at))
+        })
+        .collect();
+    if devices.len() != 1 {
+        return None;
+    }
+    strong
+        .iter()
+        .copied()
+        .find(|c| {
+            strong
+                .iter()
+                .all(|o| std::ptr::eq(*c, *o) || ranks_above(c, o))
+        })
+        .filter(|c| c["state"] != TIED_STATE)
 }
 
 /// The state a candidate is shown in: the service's own label, as given, else the one its
@@ -2060,9 +2106,10 @@ fn detection_report(
                     c["source_tier"] = json!(e.tier);
                 }
             }
-            // The port that carries the answer: the one of the first strong proof of the first
-            // candidate, else the first port of the device.
-            let proof_port = candidates.first().and_then(|c| {
+            let commanded = commanded_candidate(index, &candidates);
+            // The port that carries the answer: the one of the first strong proof of the candidate
+            // commanded, else of the first one, else the first port of the device.
+            let proof_port = commanded.or_else(|| candidates.first()).and_then(|c| {
                 c["proofs"].as_array().and_then(|ps| {
                     ps.iter()
                         .find(|p| p["nature"] == "strong")
@@ -2073,21 +2120,13 @@ fn detection_report(
                 .and_then(|n| group.iter().copied().find(|&i| found[i].label() == n))
                 .unwrap_or(group[0]);
             let d = &found[main];
-            // A run command needs a strong proof and no rival holding one too.
-            let driver = candidates
-                .first()
-                .filter(|first| {
-                    has_strong(first)
-                        && first["state"] != TIED_STATE
-                        && !candidates[1..].iter().any(has_strong)
-                })
-                .and_then(|c| {
-                    if by_file {
-                        c["file"].as_str()
-                    } else {
-                        c["device"].as_str()
-                    }
-                });
+            let driver = commanded.and_then(|c| {
+                if by_file {
+                    c["file"].as_str()
+                } else {
+                    c["device"].as_str()
+                }
+            });
             let run_command = match (driver, d.out_index) {
                 (Some(driver), Some(out)) => {
                     Some(run_command(driver, out, d.in_index, cfg!(windows)))

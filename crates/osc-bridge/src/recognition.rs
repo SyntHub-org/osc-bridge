@@ -711,14 +711,14 @@ impl Ranked {
     }
 }
 
-/// Per card of the catalogue, the cards it is built on, directly then through other cards, the
-/// device last. A card is built on the one its `midi_of` names, else on the one its identifier
-/// names it a variant of (`<device>.<firmware>`).
-fn lineages(catalogue: &[Candidate]) -> Vec<Vec<usize>> {
-    let ids: HashMap<&str, usize> = catalogue
+/// Per card, given by its identifier and its `midi_of`, the cards it is built on, directly then
+/// through other cards, the device last. A card is built on the one its `midi_of` names, else on
+/// the one its identifier names it a variant of (`<device>.<firmware>`).
+pub(crate) fn lineages(cards: &[(&str, Option<&str>)]) -> Vec<Vec<usize>> {
+    let ids: HashMap<&str, usize> = cards
         .iter()
         .enumerate()
-        .map(|(i, c)| (c.id.as_str(), i))
+        .map(|(i, &(id, _))| (id, i))
         .collect();
     let variant_of = |id: &str| {
         let slug = id.rfind('/').map_or(0, |at| at + 1);
@@ -728,18 +728,17 @@ fn lineages(catalogue: &[Candidate]) -> Vec<Vec<usize>> {
             .find_map(|(at, _)| ids.get(&id[..slug + at]))
     };
     let parent = |i: usize| {
-        let c = &catalogue[i];
-        c.midi_of
-            .as_deref()
+        let (id, midi_of) = cards[i];
+        midi_of
             .and_then(|m| ids.get(m))
-            .or_else(|| variant_of(&c.id))
+            .or_else(|| variant_of(id))
             .copied()
     };
-    // Bounded by the catalogue, so cards naming each other end.
-    (0..catalogue.len())
+    // Bounded by the number of cards, so cards naming each other end.
+    (0..cards.len())
         .map(|i| {
             std::iter::successors(parent(i), |&of| parent(of))
-                .take(catalogue.len())
+                .take(cards.len())
                 .collect()
         })
         .collect()
@@ -900,7 +899,11 @@ pub(crate) fn rank_asked(
         .as_ref()
         .and_then(|i| manufacturer_name(&i.manufacturer))
         .map(squash);
-    let lineages = lineages(catalogue);
+    let links: Vec<(&str, Option<&str>)> = catalogue
+        .iter()
+        .map(|c| (c.id.as_str(), c.midi_of.as_deref()))
+        .collect();
+    let lineages = lineages(&links);
     // Per card, the device it is built on and how many cards lie between them.
     let devices: Vec<(usize, usize)> = lineages
         .iter()
