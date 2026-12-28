@@ -347,7 +347,7 @@ fn cards_recognised_on_different_ports_with_the_same_proofs_are_tied() {
 }
 
 #[test]
-fn a_card_that_one_more_proof_of_another_port_sets_apart_keeps_its_state_and_command() {
+fn a_card_that_one_more_proof_of_another_port_sets_apart_keeps_its_state_and_its_rivals_give_no_command() {
     let cards = folder(&[plain("a", "FM-1 Alpha"), plain("b", "FM-1 Beta"), ("z", "FM-1", block("FM-1_900", &["FM-1 B"]))]);
     let device = detected(&cards, &[PORT_A, PORT_B], &[(PORT_A, reply("FM-1_900"))]);
     let first = &candidates(&device)[0];
@@ -355,7 +355,7 @@ fn a_card_that_one_more_proof_of_another_port_sets_apart_keeps_its_state_and_com
     assert_eq!(first["state_label"], "recognised", "{device:#}");
     assert!(first.get("equally_matching").is_none(), "{device:#}");
     assert_equality(candidates(&device), &[]);
-    assert!(device["run_command"].as_str().is_some_and(|c| c.contains("m-vave/z.json")), "{device:#}");
+    assert!(device["run_command"].is_null(), "{device:#}");
 }
 
 #[test]

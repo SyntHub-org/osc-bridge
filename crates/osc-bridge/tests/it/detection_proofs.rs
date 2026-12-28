@@ -226,6 +226,22 @@ fn two_candidates_with_a_strong_proof_on_one_port_propose_no_run_command_and_sho
     assert!(port["run_command"].is_null(), "{port}");
 }
 
+#[test]
+fn two_strong_proofs_of_different_scores_propose_no_run_command_and_show_both_proofs() {
+    let root = temp("proofs-rival-score");
+    files(root.path(), &[
+        ("acme/one.json", &device05("Minilab3", "/one", &usb_body(0x1c75, 0x020b))),
+        ("acme/two.json", &device05("Two", "/two", &usb_body(0x1c75, 0x020b))),
+    ]);
+    let devices = detect_capture(root.path(), &capture("2026-11-21.json")).unwrap();
+    let port = devices.iter().find(|d| d["port"] == "Minilab3:Minilab3 MIDI 40:0").unwrap();
+    let cands = port["candidates"].as_array().unwrap();
+    assert_eq!(cands.len(), 2, "{port}");
+    for c in cands { assert!(natures(c).contains(&"strong".to_string()), "{port}"); }
+    assert_ne!(cands[0]["score"], cands[1]["score"], "{port}");
+    assert!(port["run_command"].is_null(), "{port}");
+}
+
 // ---- the corpus ----------------------------------------------------------------------
 
 #[test]
