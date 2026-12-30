@@ -159,6 +159,24 @@ fn stand_in(script: Vec<OscMessage>) -> SocketAddr {
     addr
 }
 
+/// A bridge silent on the read it receives, while a third party answers it from another port.
+fn intruded_stand_in(forged: OscMessage, script: Vec<OscMessage>) -> SocketAddr {
+    let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+    sock.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let addr = sock.local_addr().unwrap();
+    let intruder = UdpSocket::bind("127.0.0.1:0").unwrap();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 65536];
+        let Ok((_, from)) = sock.recv_from(&mut buf) else { return };
+        let _ = intruder.send_to(&encoder::encode(&OscPacket::Message(forged)).unwrap(), from);
+        for m in script {
+            std::thread::sleep(Duration::from_millis(30));
+            let _ = sock.send_to(&encoder::encode(&OscPacket::Message(m)).unwrap(), from);
+        }
+    });
+    addr
+}
+
 fn fault(addr: &str, reason: &str) -> OscMessage {
     OscMessage { addr: "/bridge/fault".into(), args: vec![OscType::String(addr.into()), OscType::String(reason.into())] }
 }
@@ -310,4 +328,11 @@ fn get_by_role_gives_the_reason_of_a_midi_send_fault_that_came_during_its_read()
     let t = text(&r);
     assert!(t.contains("MIDI send refused: port gone"), "{t}");
     assert!(!t.contains("did not report"), "{t}");
+}
+
+#[test]
+fn get_by_role_ignores_a_value_that_does_not_come_from_the_bridge_it_asked() {
+    let addr = intruded_stand_in(int_reply("/acme/out/pan", 1), vec![int_reply("/acme/out/pan", 64)]);
+    let result = call(&catalogue(), addr, pan_args());
+    assert_eq!(result["structuredContent"]["raw"], json!(64.0), "{result}");
 }

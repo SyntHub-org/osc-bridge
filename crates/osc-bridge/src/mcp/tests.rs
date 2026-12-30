@@ -895,6 +895,64 @@ fn send_says_the_bridge_does_not_answer_at_that_address_when_nothing_replies() {
     );
 }
 
+/// A bridge whose answer a third party precedes: `forged` reaches the asker from another port,
+/// then the bridge's own `replies`, then the `/bridge/done` of the sync it was sent.
+fn intruded_bridge(forged: rosc::OscMessage, replies: Vec<rosc::OscMessage>) -> SocketAddr {
+    let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let addr = sock.local_addr().unwrap();
+    let intruder = UdpSocket::bind("127.0.0.1:0").unwrap();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 65536];
+        let Ok((n, from)) = sock.recv_from(&mut buf) else {
+            return;
+        };
+        let bytes = |m| rosc::encoder::encode(&rosc::OscPacket::Message(m)).unwrap();
+        let _ = intruder.send_to(&bytes(forged), from);
+        let mut replies = replies;
+        if let Ok((_, rosc::OscPacket::Bundle(b))) = rosc::decoder::decode_udp(&buf[..n]) {
+            for p in b.content {
+                match p {
+                    rosc::OscPacket::Message(m) if m.addr == "/bridge/sync" => {
+                        replies.push(osc("/bridge/done", m.args))
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for r in replies {
+            let _ = sock.send_to(&bytes(r), from);
+        }
+    });
+    addr
+}
+
+#[test]
+fn send_ignores_an_answer_that_does_not_come_from_the_bridge_it_asked() {
+    let forged = osc("/bridge/fault", vec![ostr("/synth/cutoff"), ostr("forged")]);
+    let addr = intruded_bridge(forged, vec![osc("/bridge/unconfirmed/done", vec![])]);
+    let res = call_tool("send", &send_args(addr), &test_opts(), &empty_index()).unwrap();
+    assert_eq!(res["structuredContent"]["sent"], json!(true), "{res}");
+}
+
+#[test]
+fn a_request_to_an_orchestrator_ignores_a_reply_that_does_not_come_from_it() {
+    let end = osc("/bridge/link/list/end", vec![]);
+    let addr = intruded_bridge(osc("/forged", vec![]), vec![end]);
+    let res = call_tool(
+        "list_links",
+        &json!({ "target": addr.to_string() }),
+        &test_opts(),
+        &empty_index(),
+    )
+    .unwrap();
+    let replies = &res["structuredContent"]["replies"];
+    assert_eq!(
+        *replies,
+        json!([{ "addr": "/bridge/link/list/end", "args": [] }]),
+        "{res}"
+    );
+}
+
 #[test]
 fn the_local_tools_that_name_a_device_take_device_and_no_slug() {
     let schemas = local_tool_schemas();

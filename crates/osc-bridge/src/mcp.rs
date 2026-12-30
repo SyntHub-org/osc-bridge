@@ -3133,24 +3133,15 @@ fn send_osc_message(
         ],
     });
     let bytes = encoder::encode(&pkt).map_err(|e| format!("osc encode: {e:?}"))?;
-    let sock = UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
-    sock.send_to(&bytes, target).map_err(|e| e.to_string())?;
-    let deadline = std::time::Instant::now() + SEND_ANSWER_GUARD;
+    let sock = open_to(target)?;
+    sock.send(&bytes).map_err(|e| e.to_string())?;
+    let deadline = Instant::now() + SEND_ANSWER_GUARD;
     let mut buf = [0u8; 65536];
     let mut judged = agreed;
     loop {
-        let left = deadline.saturating_duration_since(std::time::Instant::now());
-        let silent = || {
-            format!(
-            "osc-bridge does not answer at {target}: {addr} may not have been handled. Is osc-bridge running on that address?")
-        };
-        if left.is_zero() {
-            return Err(silent());
-        }
-        sock.set_read_timeout(Some(left))
-            .map_err(|e| e.to_string())?;
-        let Ok((n, _)) = sock.recv_from(&mut buf) else {
-            return Err(silent());
+        let Some(n) = receive_by(&sock, &mut buf, deadline)? else {
+            return Err(format!(
+            "osc-bridge does not answer at {target}: {addr} may not have been handled. Is osc-bridge running on that address?"));
         };
         let Ok((_, pkt)) = rosc::decoder::decode_udp(&buf[..n]) else {
             continue;
@@ -3200,6 +3191,37 @@ fn send_osc_message(
                     structured,
                 ));
             }
+        }
+    }
+}
+
+/// The socket of a tool towards the bridge it asks: connected, so the system hands it the
+/// datagrams of that address alone.
+fn open_to(target: SocketAddr) -> Result<UdpSocket, String> {
+    let sock = UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
+    sock.connect(target).map_err(|e| e.to_string())?;
+    Ok(sock)
+}
+
+/// The next datagram of the bridge before `deadline`, or `None`. A port nobody listens on is
+/// reported to a connected socket as an error: it is waited out like silence.
+fn receive_by(
+    sock: &UdpSocket,
+    buf: &mut [u8],
+    deadline: Instant,
+) -> Result<Option<usize>, String> {
+    use std::io::ErrorKind::{ConnectionRefused, ConnectionReset};
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(None);
+        }
+        sock.set_read_timeout(Some(left))
+            .map_err(|e| e.to_string())?;
+        match sock.recv(buf) {
+            Ok(n) => return Ok(Some(n)),
+            Err(e) if matches!(e.kind(), ConnectionRefused | ConnectionReset) => {}
+            Err(_) => return Ok(None),
         }
     }
 }
@@ -3305,25 +3327,17 @@ fn replies_of(
     target: SocketAddr,
 ) -> Result<Vec<Value>, String> {
     use rosc::{encoder, OscMessage, OscPacket};
-    let sock = UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
+    let sock = open_to(target)?;
     let pkt = OscPacket::Message(OscMessage {
         addr: addr.into(),
         args: osc_args,
     });
     let bytes = encoder::encode(&pkt).map_err(|e| format!("osc encode: {e:?}"))?;
-    sock.send_to(&bytes, target).map_err(|e| e.to_string())?;
+    sock.send(&bytes).map_err(|e| e.to_string())?;
     let mut buf = [0u8; 65536];
     let mut replies: Vec<Value> = Vec::new();
     let end = Instant::now() + REPLY_DELAY;
-    while let Some(left) = end
-        .checked_duration_since(Instant::now())
-        .filter(|left| !left.is_zero())
-    {
-        sock.set_read_timeout(Some(left))
-            .map_err(|e| e.to_string())?;
-        let Ok((n, _)) = sock.recv_from(&mut buf) else {
-            break;
-        };
+    while let Some(n) = receive_by(&sock, &mut buf, end)? {
         if let Ok((_, pkt)) = rosc::decoder::decode_udp(&buf[..n]) {
             collect_messages(pkt, &mut replies);
         }

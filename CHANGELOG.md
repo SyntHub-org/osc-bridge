@@ -26,6 +26,7 @@ is tracked explicitly under each release.
 
 ### Fixed
 
+- An MCP tool that asks a bridge takes as an answer only what comes from the address it asked: `send`, `get_by_role`, the link and status tools and the others that wait for a bridge ignore a datagram from any other address, which changes neither the result nor the time waited. A bridge on a machine with several addresses has to answer from the one given as `target`.
 - A `programs` message (`before`, `after` or `dump.request`) that names `member` without an `index`, on a sheet whose identity gives no `member` bytes, is no longer sent shortened: it is not sent, and the fault names the empty list. This holds for an absent or empty list. The other sheets that name an empty `family` or `member` list, in `identity.reply`, in `identity.request` or as `family` in a `programs` message, are refused when loaded, as before. A device whose list has bytes is recognised and addressed as before.
 - `detect --learn` prints the device it recognised, with its name, id, state and probability, and the devices the service names without a card. They were in the result the agent receives and not on the terminal.
 - `detect --learn` names, under a driver that others match equally, the ids of the others (`equally matching: …`): the terminal asked the person to confirm their firmware without saying between which to choose.

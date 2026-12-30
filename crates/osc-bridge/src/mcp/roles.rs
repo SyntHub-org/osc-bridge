@@ -3,9 +3,11 @@
 //! the `paramPath` `osd` gives it (`/Filter/Cutoff`); it resolves to the control's address, and the value an agent gives, from 0 to 1, is scaled on the range and
 //! steps `osd` gives for that control of that driver.
 
-use super::{content_structured, send_osc_message, DeviceIndex, SEND_ANSWER_GUARD};
+use super::{
+    content_structured, open_to, receive_by, send_osc_message, DeviceIndex, SEND_ANSWER_GUARD,
+};
 use serde_json::{json, Value};
-use std::net::{SocketAddr, UdpSocket};
+use std::net::SocketAddr;
 
 /// One control that carries a role, as `osd` reads it.
 struct Control {
@@ -386,25 +388,16 @@ pub(super) fn get_by_role(
             .collect(),
     });
     let bytes = encoder::encode(&msg).map_err(|e| format!("osc encode: {e:?}"))?;
-    let sock = UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
-    sock.send_to(&bytes, target).map_err(|e| e.to_string())?;
+    let sock = open_to(target)?;
+    sock.send(&bytes).map_err(|e| e.to_string())?;
     let deadline = std::time::Instant::now() + SEND_ANSWER_GUARD;
     let mut buf = [0u8; 65536];
     loop {
-        let left = deadline.saturating_duration_since(std::time::Instant::now());
-        let silent = || {
-            format!(
+        let Some(n) = receive_by(&sock, &mut buf, deadline)? else {
+            return Err(format!(
                 "{id} did not report '{role}' ({} asked at {target}).",
                 request
-            )
-        };
-        if left.is_zero() {
-            return Err(silent());
-        }
-        sock.set_read_timeout(Some(left))
-            .map_err(|e| e.to_string())?;
-        let Ok((n, _)) = sock.recv_from(&mut buf) else {
-            return Err(silent());
+            ));
         };
         let Ok((_, pkt)) = decoder::decode_udp(&buf[..n]) else {
             continue;
