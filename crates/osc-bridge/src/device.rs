@@ -9,6 +9,7 @@
 use anyhow::{anyhow, bail, Context, Result};
 use osd::{Device, FramePart, FrameToken, IdentityPart, ValueBits, Way};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// The version of OSD an earlier document is converted to.
@@ -558,12 +559,85 @@ pub(crate) fn no_message(dev: &Device, cmd: &osd::Command) -> Option<&'static st
         .then_some("an empty `frame` and no SysEx header")
 }
 
+/// The kinds of way a control of `cc_params` is sent by.
+pub(crate) const CONTROL_KINDS: [&str; 5] = ["cc", "nrpn", "rpn", "pBend", "chPress"];
+
+/// The index of the entry of `cc_params` that answers each full address: the
+/// last one written there, which hides the others.
+pub(crate) fn answering_controls(dev: &Device) -> HashMap<String, usize> {
+    dev.cc_params
+        .iter()
+        .flat_map(|t| t.entries.iter().enumerate())
+        .map(|(n, e)| (full_osc_path(dev, &e.osc), n))
+        .collect()
+}
+
+/// Whether two entries of `cc_params` are twins: whatever the value asked, the
+/// engine sends the same bytes for both. Same channel, reference scale and
+/// `transform`, and same ways it can send, in order, up to the first without a
+/// `slice`.
+pub(crate) fn twin_controls(dev: &Device, a: &osd::CcEntry, b: &osd::CcEntry) -> bool {
+    let default = dev.cc_params.as_ref().and_then(|t| t.channel).unwrap_or(0);
+    let channel = |e: &osd::CcEntry| e.channel.unwrap_or(default) & 0x0F;
+    channel(a) == channel(b)
+        && a.reference_scale() == b.reference_scale()
+        && a.transform == b.transform
+        && sent_ways(&a.ways) == sent_ways(&b.ways)
+}
+
+/// What makes the bytes of each way of a control the engine can send, up to the
+/// first without a `slice`, which no later way is chosen after.
+fn sent_ways(ways: &[Way]) -> Vec<impl PartialEq + '_> {
+    let mut out = Vec::new();
+    for w in ways.iter().filter(|w| {
+        CONTROL_KINDS.contains(&w.ctrl_type.as_str())
+            && w.recognize != Some(osd::Direction::None)
+            && w.held_in.is_none()
+            && w.byte_order.is_none()
+            && !unknown_width(w)
+    }) {
+        out.push((
+            &w.ctrl_type,
+            &w.ctrl_index,
+            w.scale(),
+            w.value_bits == Some(ValueBits::Fourteen),
+            w.sign_mode,
+            w.slice,
+            w.nrpn_lsb_range,
+        ));
+        if w.slice.is_none() {
+            break;
+        }
+    }
+    out
+}
+
 /// What `dev` describes and the engine does not play, as `(place, what)`: the
 /// place is an OSC address or a resource. The driver loads; `lint`, `inspect`
 /// and the start of the bridge say it.
 pub(crate) fn not_played(dev: &Device) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let full = |osc: &str| full_osc_path(dev, osc);
+    let answering = answering_controls(dev);
+    let mut hidden = 0;
+    let mut shared = None;
+    for (n, e) in dev
+        .cc_params
+        .iter()
+        .flat_map(|t| t.entries.iter().enumerate())
+    {
+        let address = full(&e.osc);
+        if answering.get(&address) != Some(&n) {
+            hidden += 1;
+            shared.get_or_insert(address);
+        }
+    }
+    if let Some(address) = shared {
+        out.push((
+            address,
+            format!("each control hidden by a later entry at its address ({hidden} in `cc_params`, this address among them)"),
+        ));
+    }
     for e in dev.cc_params.iter().flat_map(|t| &t.entries) {
         if e.ways.iter().any(|w| w.byte_order.is_some()) {
             out.push((

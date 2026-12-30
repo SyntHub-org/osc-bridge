@@ -20,6 +20,8 @@ struct Control {
     default: Option<i64>,
     step_count: Option<i64>,
     priority: u8,
+    /// Another entry of `cc_params` answers the address, and it is not a twin.
+    hidden: bool,
     /// A SysEx parameter: its message writes the device's memory.
     sysex: bool,
     /// The way a SysEx parameter is read by, and its `pr p c r` numbers; none without a way the
@@ -95,16 +97,24 @@ fn controls(dev: &osd::Device) -> Vec<Control> {
             .map(|(_, path)| path.clone())
             .unwrap_or_default()
     };
+    let answering = crate::device::answering_controls(dev);
     for (n, e) in dev
         .cc_params
         .iter()
         .flat_map(|t| t.entries.iter().enumerate())
     {
         let Some(role) = &e.role else { continue };
+        let address = crate::device::full_osc_path(dev, &e.osc);
+        let hidden = dev.cc_params.as_ref().is_some_and(|t| {
+            answering.get(&address).is_some_and(|&last| {
+                last != n && !crate::device::twin_controls(dev, e, &t.entries[last])
+            })
+        });
         out.push(Control {
             role: role_text(role),
             path: path_of("cc_params", n),
-            address: format!("{prefix}{}", e.osc),
+            address,
+            hidden,
             range: e.reference_scale(),
             default: e.default,
             step_count: e.step_count,
@@ -131,6 +141,7 @@ fn controls(dev: &osd::Device) -> Vec<Control> {
                 default: e.default,
                 step_count: e.step_count,
                 priority: e.priority.unwrap_or(u8::MAX),
+                hidden: false,
                 sysex: true,
                 read_way: crate::device::sendable_way(&e.ways, &["sysex"], None)
                     .ok()
@@ -336,6 +347,12 @@ pub(super) fn set_by_role(
     if c.sysex {
         return Err(format!("the role '{role}' of {id} resolves to {}, a message that writes the device's memory: \
             set_by_role never does. Use restore_presets, which asks the person's consent (confirm_overwrite).", c.address));
+    }
+    if c.hidden {
+        return Err(format!(
+            "{id}: the role '{role}' is at {}, where another setting answers: it cannot be played. Nothing sent.",
+            c.address
+        ));
     }
     let range = c.range.ok_or_else(|| no_range(&id, role))?;
     send_osc_message(

@@ -310,7 +310,7 @@ pub(crate) fn is_error(r: &Value) -> bool {
     r["isError"] == json!(true)
 }
 
-fn text(r: &Value) -> String {
+pub(crate) fn text(r: &Value) -> String {
     r["content"]
         .as_array()
         .into_iter()
@@ -329,7 +329,7 @@ pub(crate) fn roles(r: &Value) -> Vec<String> {
         .collect()
 }
 
-fn one_int(received: &[(String, Vec<OscType>)], addr: &str) -> i32 {
+pub(crate) fn one_int(received: &[(String, Vec<OscType>)], addr: &str) -> i32 {
     let hits: Vec<_> = received.iter().filter(|(a, _)| a == addr).collect();
     assert_eq!(hits.len(), 1, "{addr} in {received:?}");
     match hits[0].1.as_slice() {

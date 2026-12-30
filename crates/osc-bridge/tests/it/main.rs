@@ -36,6 +36,7 @@ mod export_formats;
 mod fingerprint_sharing;
 mod first_driver_path;
 mod forms_not_read;
+mod hidden_controls;
 mod identity_request_fault;
 mod identity_usb_only;
 mod inspect_sysex_product_id;

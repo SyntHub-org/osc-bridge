@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use crate::args;
 use crate::device::{
     address_text, attached_docs, emitted, full_osc_path, osc_arg_played, prefixed, sendable_way,
-    sent_message, under_prefix, Carried,
+    sent_message, under_prefix, Carried, CONTROL_KINDS,
 };
 use crate::frame::{self, Bindings, Value};
 use crate::midi_codec;
@@ -2206,9 +2206,6 @@ fn entry_value(
         "transformed value",
     )
 }
-
-/// The kinds of way a control of `cc_params` is sent by.
-const CONTROL_KINDS: [&str; 5] = ["cc", "nrpn", "rpn", "pBend", "chPress"];
 
 /// The messages that send `value` (already in the scale of
 /// `way`) by a way of `CONTROL_KINDS`: a Pitch Bend, a Channel Pressure, a CC

@@ -342,7 +342,7 @@ fn reading_a_parameter_with_an_empty_get_frame_sends_nothing_and_is_a_fault() {
 }
 
 /// The warning lines of `inspect` and those of the start of the bridge.
-fn load_warnings(document: &Value) -> [Vec<String>; 2] {
+pub(crate) fn load_warnings(document: &Value) -> [Vec<String>; 2] {
     let start = osc_bridge::runtime::fault_lines(&loaded(document.clone()));
     [warnings(document), start]
 }

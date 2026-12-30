@@ -13,6 +13,7 @@ is tracked explicitly under each release.
 
 ### Added
 
+- A driver where several settings of `cc_params` share an address has its hidden settings warned of, once, by `lint`, `inspect` and the start of the bridge: their number and one of the addresses. `set_by_role` no longer plays another setting in place of a hidden one: it sends nothing and says that another setting answers at that address. A hidden setting that sends the same bytes as the one that answers is still sent.
 - `docs/SECURITY.md` says what osc-bridge protects, what it opens, what it accepts without protection, and where to report a flaw privately.
 - `backup_presets` with `out_port` sends the driver's dump request only with the person's consent: a request that is a SysEx other than the Identity Request is refused, opening no port, without `confirm_overwrite: true`. This argument is new for a caller that passes `out_port`. It replaces no file (`replace_file` does). `get_by_role` still sends without consent the request that reads one setting.
 
