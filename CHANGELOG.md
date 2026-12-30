@@ -13,6 +13,7 @@ is tracked explicitly under each release.
 
 ### Added
 
+- `docs/SECURITY.md` says what osc-bridge protects, what it opens, what it accepts without protection, and where to report a flaw privately.
 - `backup_presets` with `out_port` sends the driver's dump request only with the person's consent: a request that is a SysEx other than the Identity Request is refused, opening no port, without `confirm_overwrite: true`. This argument is new for a caller that passes `out_port`. It replaces no file (`replace_file` does). `get_by_role` still sends without consent the request that reads one setting.
 
 - An agent replaces nothing without the person's consent. `send`, `set_by_role` and `add_link` are judged by the running bridge, on the bytes it would send (`/bridge/unconfirmed`): without `confirm_overwrite: true`, nothing of a message that may change what a device keeps leaves, and no link that would play such a message is made. A bridge that predates this answers with a request to update it and restart it. `backup_presets` and `take_sound` replace an existing file only with `replace_file: true`; `confirm_overwrite` of `take_sound` agrees to the requests to the synth and replaces no file. A sound received while a file appeared at its place is kept in a new temporary file, which the result names. The description and the refusals of `load_preset` say that its `confirm_overwrite` covers both the requests to the synth and the replacement of the sound the device holds. The account files are readable by their owner alone (Linux and macOS).
@@ -26,6 +27,7 @@ is tracked explicitly under each release.
 
 ### Fixed
 
+- The help of `mcp --offline` no longer says that MIDI ports are never shared: by default a detection sends SyntHub the names of the MIDI ports, except those marked private, and nothing is sent offline.
 - An MCP tool that asks a bridge takes as an answer only what comes from the address it asked: `send`, `get_by_role`, the link and status tools and the others that wait for a bridge ignore a datagram from any other address, which changes neither the result nor the time waited. A bridge on a machine with several addresses has to answer from the one given as `target`.
 - A `programs` message (`before`, `after` or `dump.request`) that names `member` without an `index`, on a sheet whose identity gives no `member` bytes, is no longer sent shortened: it is not sent, and the fault names the empty list. This holds for an absent or empty list. The other sheets that name an empty `family` or `member` list, in `identity.reply`, in `identity.request` or as `family` in a `programs` message, are refused when loaded, as before. A device whose list has bytes is recognised and addressed as before.
 - `detect --learn` prints the device it recognised, with its name, id, state and probability, and the devices the service names without a card. They were in the result the agent receives and not on the terminal.

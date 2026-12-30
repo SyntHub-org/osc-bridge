@@ -218,7 +218,8 @@ enum Cmd {
         /// server — as other users and agents fixed and confirmed it — and
         /// keeps it in its cache, shows how far each driver is confirmed, and sends report_result
         /// and the contribution tools there, under an anonymous account kept
-        /// on this machine. MIDI ports are never shared.
+        /// on this machine. By default a detection also sends the names of the MIDI
+        /// ports, except those marked private; offline, nothing is sent.
         #[arg(long)]
         offline: bool,
     },
