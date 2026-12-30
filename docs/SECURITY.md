@@ -24,7 +24,7 @@ osc-bridge runs on a person's machine, with that person's rights, and drives the
 
 It connects out to:
 
-- **SyntHub** (`https://mcp.synthub.org`), for the catalogue, the recognition of devices and the shared knowledge. By default a detection sends the names of the MIDI ports and what the devices answered. `privacy --private` keeps a port or a device out of it; `privacy --offline on`, `OSC_BRIDGE_OFFLINE=1` or `mcp --offline` cuts the link.
+- **SyntHub** (`https://mcp.synthub.org`), for the catalogue, the recognition of devices and the shared knowledge. By default a detection sends the names of the MIDI ports and what the devices answered. `privacy --private` keeps a device, and its ports, out of it; `privacy --offline on`, `OSC_BRIDGE_OFFLINE=1` or `mcp --offline` cuts the link.
 - **The SyntHub relay**, only while `connect` runs. It sends the names of the ports that are not private and what those ports receive, records the model and firmware of the devices unless `--no-share` is given, and plays what the paired agent asks. The offline setting does not stop it: starting it is the choice.
 - **The OSC software** a driver or a request names.
 
