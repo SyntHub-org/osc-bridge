@@ -61,7 +61,7 @@ On a MIDI device, a command whose sheet gives no message sends nothing: no `fram
 - **Ranges.** The reference scale of a control or parameter; the `range` of a command argument, else the width of its type (a capture follows the argument of its name, else 0 to 127); the `nrpn_lsb_range` block; 1 to 127 for a trigger velocity; 0 to 1 as a float or 0 to 127 as an int for a dynamic route; 0 to 127 for note, velocity, pressure, program change, the number and value of `/cc/<n>` and the four numbers of `/param/get`; 0 to 16383 for `/pitchbend`; 0 to 15 for a channel, on `/program/recall` and `/program/dump` too, whose program number stays within its bank.
 - **Types.** A float is judged on the number received (NaN and the infinities are refused); within the range a fraction is truncated, except for a channel, a note or a number, which is whole. A `Long` reads as an `Int`. A boolean is 0 or 1 where a value accepts it, never a channel, a note or a number. An `enum` number follows its table when it has that key, else a whole number from 0 to 127 leaves as it is.
 - **A call without its value.** A parameter or control address called without an argument is a fault.
-- **A frame.** An element that does not hold on 7 bits, a non-ASCII character in an `ascii` or `bytes` string, or an identity `index` outside the model's list: the frame is not built.
+- **A frame.** An element that does not hold on 7 bits, a non-ASCII character in an `ascii` or `bytes` string, an identity `index` outside the model's list, or a whole `family` or `member` whose list is absent or empty: the frame is not built.
 - **A prefix** is a whole segment: `/ab/x` is not under `/a`.
 
 ## How a control is sent
